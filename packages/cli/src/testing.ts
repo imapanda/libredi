@@ -166,6 +166,7 @@ export interface JsonReport {
     outcome: string;
     messages: { status: string; code: string | null; segment: string | null }[];
   }[];
+  acknowledgementsStopped: { code: string; message: string; tag: string | null } | null;
 }
 
 /** An item the test knows is there, for the compiler that does not. */

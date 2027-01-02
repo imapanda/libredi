@@ -2,6 +2,7 @@
  * StAEDI as a test oracle (#53): an independent reader, in Java, of the same files.
  *
  *   node oracle/oracle.ts build <folder>        # writes the interchanges Libredi builds
+ *   node oracle/oracle.ts generate <folder> <how many> <seed>
  *   node oracle/oracle.ts compare <results.jsonl> [known-differences.json]
  *
  * `build` writes, for every valid sample of the corpus but CONTRL, the interchange that
@@ -12,6 +13,9 @@
  * - the verdict of the layers StAEDI checks without message schemas (the tokenizer and the
  *   envelopes), as findings such as `count@UNT` or `character@NAD`;
  * - the segments and their elements, when both read the whole file.
+ *
+ * `generate` writes interchanges at random (generated.ts), for which the verdict alone is compared, and
+ * the segments when both take the file: the two readers name a missing segment in other words.
  *
  * A difference must be listed, with its reason, in oracle/known-differences.json; one that is not,
  * or a listed one that no longer happens, fails. scripts/staedi-oracle.sh runs the whole thing.
@@ -26,6 +30,7 @@ import { readSample, samples } from "../src/testing/corpus.ts";
 import { corpusRegistries } from "../src/testing/corpus-registry.ts";
 import type { Message } from "../src/tree.ts";
 import { validate } from "../src/validate.ts";
+import { generated } from "./generated.ts";
 
 /** What Oracle.java prints for a file. */
 interface Seen {
@@ -201,14 +206,24 @@ export interface FileComparison {
   readonly differences: readonly string[];
 }
 
+/** What one of the two finds and the other does not: for a file written at random, a refusal. */
+function unshared(file: string, theirs: Set<string>, ours: Set<string>): string[] {
+  const only = (who: string, a: Set<string>, b: Set<string>) =>
+    isGenerated(file)
+      ? a.size > 0 && b.size === 0
+        ? [`${who}-only: ${[...a].join(", ")}`]
+        : []
+      : [...a].filter((finding) => !b.has(finding)).map((f) => `${who}-only: ${f}`);
+  return [...only("staedi", theirs, ours), ...only("libredi", ours, theirs)];
+}
+
+const isGenerated = (file: string): boolean => /\/generated-[0-9]+\.edi$/.test(file);
+
 /** The differences between StAEDI and Libredi for one file. */
 export function compareFile(seen: Seen, bytes: Uint8Array): FileComparison {
   const theirs = staediFindings(seen);
   const ours = librediFindings(bytes);
-  const differences = [
-    ...[...theirs].filter((finding) => !ours.has(finding)).map((f) => `staedi-only: ${f}`),
-    ...[...ours].filter((finding) => !theirs.has(finding)).map((f) => `libredi-only: ${f}`),
-  ];
+  const differences = unshared(seen.file, theirs, ours);
   if (seen.fatal === null && ours.size === 0) {
     const a = normalSegments(seen.segments);
     const b = librediSegments(bytes);
@@ -226,15 +241,25 @@ export function compareFile(seen: Seen, bytes: Uint8Array): FileComparison {
 const shown = (file: string): string => file.replace(/^.*\/built\//, "built/");
 
 function main(args: readonly string[]): number {
-  const [command, first, second] = args;
+  const [command, first, second, third] = args;
   if (command === "build" && first !== undefined) {
     mkdirSync(first, { recursive: true });
     for (const [name, bytes] of builtInterchanges())
       writeFileSync(join(first, `${name}.edi`), bytes);
     return 0;
   }
+  if (command === "generate" && first !== undefined) {
+    mkdirSync(first, { recursive: true });
+    for (let i = 0; i < Number(second); i++) {
+      const { name, bytes } = generated(Number(third) + i);
+      writeFileSync(join(first, `${name}.edi`), bytes);
+    }
+    return 0;
+  }
   if (command !== "compare" || first === undefined) {
-    console.error("usage: oracle.ts build <folder> | compare <results.jsonl> [known.json]");
+    console.error(
+      "usage: oracle.ts build <folder> | generate <folder> <how many> <seed> | compare <results.jsonl> [known.json]",
+    );
     return 2;
   }
   const knownPath = second ?? new URL("known-differences.json", import.meta.url).pathname;

@@ -26,7 +26,7 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   },
   INVALID_CHARACTER: {
     title: "Un caractère n’est pas permis par le jeu de caractères",
-    hint: "Réencoder le fichier dans le jeu de caractères que déclare UNB, ou en déclarer un plus large dans UNB : UNOB pour les minuscules, UNOC pour les accents d’Europe de l’Ouest, UNOW (UTF-8) pour tout caractère.",
+    hint: "Réencoder le fichier dans le jeu de caractères que déclare UNB, ou en déclarer un plus large dans UNB : UNOC pour les accents d’Europe de l’Ouest, UNOW (UTF-8) pour tout caractère.",
   },
   UNSUPPORTED_CHARSET: {
     title: "Le jeu de caractères n’est pas pris en charge",
@@ -39,6 +39,10 @@ export const VALIDATION_GUIDE_FR: Record<IssueCode, Guide> = {
   SUSPECT_ENCODING: {
     title: "Le fichier est probablement en UTF-8, et UNB dit autre chose",
     hint: "Demander à l’expéditeur d’écrire le fichier dans le jeu de caractères que nomme UNB, ou de nommer UNOW, qui est l’UTF-8.",
+  },
+  CHARACTER_OUTSIDE_UNOA: {
+    title: "UNB nomme UNOA, et les valeurs ont d’autres caractères",
+    hint: "Rien n’est perdu : une minuscule ou un signe comme # se lit d’une seule façon. Demander à l’expéditeur de nommer UNOB, qui a les minuscules. Un flux strict peut en faire une erreur.",
   },
   UNNEEDED_RELEASE_CHARACTER: {
     title: "Un caractère d’échappement précède un caractère qui n’en a pas besoin",

@@ -19,6 +19,10 @@ export interface ErrorNote {
   readonly tag: string | null;
   readonly element: number | null;
   readonly component: number | null;
+  /** The repetition of the element, from the second; null for the element itself. */
+  readonly repetition: number | null;
+  /** For a segment that occurs too often: it opens a group of segments, which does. */
+  readonly group: boolean;
   /** Offset in the file of the byte at fault. */
   readonly offset: number;
 }
@@ -30,10 +34,24 @@ export interface MessageSummary {
   readonly identifier: readonly string[];
   /** The number in the interchange of its UNH segment. */
   readonly firstSegment: number;
+  /** The group that holds it: its index in `groups` of the interchange, null for none. */
+  readonly group: number | null;
   /** Offsets of the first byte of the message, and of the one after its UNT (end excluded). */
   readonly start: number;
   readonly end: number;
   /** Errors found in the message, all of them, and the first. */
+  readonly errorCount: number;
+  readonly firstError: ErrorNote | null;
+}
+
+/** A group (UNG to UNE), and the errors of these two segments. */
+export interface GroupSummary {
+  /** The group reference number (UNG, fifth element), and its parties as the components written. */
+  readonly reference: string;
+  readonly sender: readonly string[] | null;
+  readonly recipient: readonly string[] | null;
+  /** The number in the interchange of its UNG segment. */
+  readonly firstSegment: number;
   readonly errorCount: number;
   readonly firstError: ErrorNote | null;
 }
@@ -54,6 +72,8 @@ export interface InterchangeSummary {
   readonly una: boolean;
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
+  /** UNB asks to be told that the interchange was received, and no more: its element 0031 is 2. */
+  readonly receiptRequest: boolean;
   /**
    * UNB says that the interchange is a test, of whatever kind: its element 0035 is 1 to 5, or T. Its
    * messages are not to be processed as real ones.
@@ -63,8 +83,12 @@ export interface InterchangeSummary {
   readonly end: number;
   /** The interchange was read to its UNZ. False for one that is cut off or has no UNZ. */
   readonly closed: boolean;
+  readonly groups: readonly GroupSummary[];
   readonly messages: readonly MessageSummary[];
-  /** Errors in the interchange as a whole (its envelope, the file), all of them, and the first. */
+  /**
+   * Errors in the interchange as a whole (its UNA, UNB and UNZ, the file), all of them, and the
+   * first. Those of a UNG or a UNE are its group's.
+   */
   readonly errorCount: number;
   readonly firstError: ErrorNote | null;
 }
@@ -81,7 +105,9 @@ interface Counting {
   firstError: ErrorNote | null;
 }
 type MessageRecord = { -readonly [K in keyof MessageSummary]: MessageSummary[K] } & Counting;
+type GroupRecord = { -readonly [K in keyof GroupSummary]: GroupSummary[K] } & Counting;
 type InterchangeRecord = { -readonly [K in keyof InterchangeSummary]: InterchangeSummary[K] } & {
+  groups: GroupRecord[];
   messages: MessageRecord[];
 };
 
@@ -108,28 +134,30 @@ export class Summaries {
   #interchange: InterchangeRecord | null = null;
   #target: Counting | null = null;
   /** Issues found in values since the last item was handed out: they belong to that item. */
-  #pending: { count: number; first: ErrorNote | null } = { count: 0, first: null };
+  #pending: Counting = { errorCount: 0, firstError: null };
+  /** Those of them found in a UNG or a UNE, by the number of the segment: they belong to its group. */
+  readonly #pendingInGroups = new Map<number, Counting>();
+  /** The group being read: its index in the interchange. */
+  #group: number | null = null;
 
   /** An issue found in a value, as it is read. */
   pending(code: IssueCode, position: Position, offset: number): void {
-    this.#pending.count++;
-    const first = this.#pending.first;
-    if (first === null || offset < first.offset) {
-      this.#pending.first = {
-        code,
-        segment: position.segment,
-        tag: position.tag,
-        element: position.element,
-        component: position.component,
-        offset,
-      };
+    const { segment, tag, element, component } = position;
+    let pending = this.#pending;
+    if (tag === "UNG" || tag === "UNE") {
+      pending = this.#pendingInGroups.get(segment) ?? { errorCount: 0, firstError: null };
+      this.#pendingInGroups.set(segment, pending);
     }
+    const note = { code, segment, tag, element, component, repetition: null, group: false, offset };
+    this.#count(pending, note);
   }
 
   /** How many records the next item adds: one for a message, and one for a new interchange. */
   adds(item: Message | Envelope): number {
     const known = this.#interchange?.index === item.interchange.index;
-    return (item.kind === "message" ? 1 : 0) + (known ? 0 : 1);
+    const own =
+      item.kind === "message" ? 1 : item.segments.filter((segment) => segment.tag === "UNG").length;
+    return own + (known ? 0 : 1);
   }
 
   /** The next item of the file: a message or the segments between messages. */
@@ -141,6 +169,7 @@ export class Summaries {
         reference: unh.excerpt(1, 1, MAX_KEPT_TEXT) ?? "",
         identifier: components(unh, 2) ?? [],
         firstSegment: unh.number,
+        group: this.#group,
         start: item.start,
         end: item.end,
         errorCount: 0,
@@ -151,8 +180,8 @@ export class Summaries {
       this.#target = record;
     } else {
       this.#target = interchange;
-      if (item.segments.some((segment) => segment.tag === "UNZ")) {
-        interchange.closed = true;
+      for (const segment of item.segments) {
+        this.#envelopeSegment(interchange, segment);
       }
     }
     interchange.end = Math.max(interchange.end, item.end);
@@ -164,14 +193,52 @@ export class Summaries {
     this.#unreadable(una.start, una.end, interchange.separators, true);
   }
 
+  /** What a segment between messages opens or closes, with the issues found in its values. */
+  #envelopeSegment(interchange: InterchangeRecord, segment: Segment): void {
+    const { tag } = segment;
+    if (tag === "UNG") {
+      this.#group = interchange.groups.length;
+      interchange.groups.push({
+        reference: segment.excerpt(5, 1, MAX_KEPT_TEXT) ?? "",
+        sender: components(segment, 2),
+        recipient: components(segment, 3),
+        firstSegment: segment.number,
+        errorCount: 0,
+        firstError: null,
+      });
+      this.records++;
+    } else if (tag === "UNZ") {
+      interchange.closed = true;
+      this.#group = null;
+    }
+    const pending = this.#pendingInGroups.get(segment.number);
+    if (pending !== undefined) {
+      this.#pendingInGroups.delete(segment.number);
+      const group = this.#group === null ? undefined : interchange.groups[this.#group];
+      this.#merge(group ?? interchange, pending);
+    }
+    if (tag === "UNE") {
+      this.#group = null;
+    }
+  }
+
+  /** The last group that starts at a segment or before it. */
+  #groupOf(interchange: InterchangeRecord, segment: number): GroupRecord | null {
+    for (let i = interchange.groups.length - 1; i >= 0; i--) {
+      const group = interchange.groups[i] as GroupRecord;
+      if (group.firstSegment <= segment) {
+        return group;
+      }
+    }
+    return null;
+  }
+
   /** An issue of the checkers: it belongs to what is being checked, or to what it says. */
   note(draft: IssueDraft): void {
     const note = this.#noteOf(draft);
     // A missing UNT is found when the segment after the message arrives, and a missing UNE, UNZ
-    // or UNB when the interchange is over: they say whom they are about. That messages and groups
-    // are mixed is found at a message that has no fault of its own.
-    const about =
-      draft.code === "GROUPS_AND_MESSAGES_MIXED" ? this.#interchange : this.#about(draft);
+    // or UNB when the interchange is over: they say whom they are about.
+    const about = this.#about(draft, note);
     this.#count(about ?? this.#target, note);
   }
 
@@ -206,6 +273,8 @@ export class Summaries {
       tag: missing ? (draft.expected ?? draft.tag) : draft.tag,
       element: draft.element ?? null,
       component: draft.component ?? null,
+      repetition: draft.repetition ?? null,
+      group: draft.group === true,
       offset: draft.offset,
     };
   }
@@ -228,7 +297,9 @@ export class Summaries {
       separators,
       una,
       acknowledgementRequest: false,
+      receiptRequest: false,
       testIndicator: false,
+      groups: [],
       start,
       end,
       closed: false,
@@ -260,7 +331,9 @@ export class Summaries {
       separators: interchange.separators,
       una: interchange.una !== null,
       acknowledgementRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "1",
+      receiptRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "2",
       testIndicator: TEST.test(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
+      groups: [],
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,
@@ -271,12 +344,22 @@ export class Summaries {
     this.list.push(record);
     this.records++;
     this.#interchange = record;
+    this.#group = null;
     return record;
   }
 
-  #about(draft: IssueDraft): Counting | null {
+  #about(draft: IssueDraft, note: ErrorNote): Counting | null {
+    if (draft.code === "GROUPS_AND_MESSAGES_MIXED") {
+      return this.#interchange; // found at a message, or a group, that has no fault of its own
+    }
     if (draft.code !== "MISSING_ENVELOPE_SEGMENT") {
-      return null;
+      // The data, the counts and the references of a group, and a group that is empty. A UNE that
+      // closes nothing is in no group.
+      const inGroup =
+        draft.code !== "UNEXPECTED_SEGMENT" && (note.tag === "UNG" || note.tag === "UNE");
+      return inGroup && this.#interchange !== null
+        ? this.#groupOf(this.#interchange, draft.segment)
+        : null;
     }
     // A missing UNB is found at the first message of the interchange, which is where it starts; the
     // others at the end of the interchange they close, which may be where the next one starts.
@@ -290,6 +373,10 @@ export class Summaries {
         owner = record;
         break;
       }
+    }
+    if (owner !== null && draft.expected === "UNE") {
+      // Of the group before the segment found in its place, which may be the UNG of the next one.
+      return this.#groupOf(owner, draft.segment - 1) ?? owner;
     }
     if (owner === null || draft.expected !== "UNT") {
       return owner;
@@ -305,12 +392,20 @@ export class Summaries {
   }
 
   #drain(): void {
-    const { count, first } = this.#pending;
-    if (count > 0 && this.#target !== null) {
-      this.#target.errorCount += count;
-      this.#first(this.#target, first);
+    // A UNG or a UNE that no item holds: the file stopped in it, and so did its interchange.
+    for (const pending of this.#pendingInGroups.values()) {
+      this.#merge(this.#pending, pending);
     }
-    this.#pending = { count: 0, first: null };
+    this.#pendingInGroups.clear();
+    if (this.#pending.errorCount > 0 && this.#target !== null) {
+      this.#merge(this.#target, this.#pending);
+    }
+    this.#pending = { errorCount: 0, firstError: null };
+  }
+
+  #merge(target: Counting, { errorCount, firstError }: Counting): void {
+    target.errorCount += errorCount;
+    this.#first(target, firstError);
   }
 
   #count(target: Counting | null, note: ErrorNote): void {

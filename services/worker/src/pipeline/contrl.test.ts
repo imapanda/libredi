@@ -90,9 +90,13 @@ const send = (
     payload: { fileSha256 },
   });
 
-/** An order confirmation sent to the distributor and delivered by the connectors: its interchange. */
+/**
+ * An order confirmation sent to the distributor and delivered by the connectors: its interchange.
+ * `null`: their result is still to come; `failed`: they could not tell that it arrived.
+ */
 async function sentAndDelivered(
   environment: "test" | "production" = "test",
+  result: "delivered" | "failed" | null = "delivered",
 ): Promise<{ id: string; edifact: Uint8Array }> {
   const id = randomUUID();
   const fileSha256 = await archive.put(
@@ -109,8 +113,17 @@ async function sentAndDelivered(
   });
   await send("message.parse", id, fileSha256, environment);
   await drain();
-  // The connectors confirm the delivery.
-  await store.record(db, id, move("mapped", "delivered", { component: "connectors" }));
+  if (result !== null) {
+    const error = { code: "DELIVERY_FAILED", message: "No answer from the server." };
+    await store.record(
+      db,
+      id,
+      move("mapped", result, {
+        component: "connectors",
+        ...(result === "failed" ? { error } : {}),
+      }),
+    );
+  }
   const rows = (await db.query<{ message: Job }>(`SELECT message FROM pgmq.q_${DELIVER_QUEUE}`))
     .rows;
   const job = rows.find((row) => row.message.messageId === id)?.message as Job;
@@ -330,6 +343,44 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     expect(store.messages.get(contrl)?.state).toBe("acknowledged");
   });
 
+  it("applies the answer once when a receipt stands beside it, in whatever order and state", async () => {
+    const states = [
+      ["delivered", sentAndDelivered],
+      // The delivery result is still to come, or the connectors could not tell.
+      ["mapped", () => sentAndDelivered("test", null)],
+      ["failed", () => sentAndDelivered("test", "failed")],
+    ] as const;
+    for (const [state, sentIn] of states) {
+      for (const [says, to] of [
+        ["87", "acknowledged"],
+        ["78", "acknowledged"],
+        ["84", "failed"],
+        ["48", "failed"],
+        ["88", "delivered"],
+      ] as const) {
+        const sent = await sentIn();
+        expect(store.messages.get(sent.id)?.state).toBe(state);
+        // One CONTRL message with two UCI for the same interchange, as a network gathers them.
+        const text = new TextDecoder().decode(partnerContrl(sent.edifact));
+        const uci = /UCI\+.*(?=\+7')/.exec(text)?.[0] as string;
+        const answers = [...says].map((action) => `${uci}+${action}'`).join("\n");
+        const both = text
+          .replace(/UCI\+[\s\S]*(?=UNT\+)/, `${answers}\n`)
+          .replace(/UNT\+\d+/, "UNT+4");
+        const contrl = await receiveContrl(new TextEncoder().encode(both));
+        const where = `${state}, ${says}`;
+        expect(store.messages.get(sent.id)?.state, where).toBe(to);
+        if (to === "failed") {
+          expect(store.transitions.get(sent.id)?.at(-1)?.error?.code, where).toBe(
+            "CONTRL_REJECTED",
+          );
+        }
+        expect(store.messages.get(contrl)?.state, where).toBe("acknowledged");
+        store.messages.delete(sent.id);
+      }
+    }
+  });
+
   it("fails a CONTRL whose answer it does not understand, and leaves what was sent waiting (#651)", async () => {
     const sent = await sentAndDelivered();
     for (const [from, to] of [
@@ -352,6 +403,7 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
     );
     const last = store.transitions.get(contrl)?.at(-1);
     expect([last?.to, last?.error?.code]).toEqual(["failed", "CONTRL_NOT_UNDERSTOOD"]);
+    expect(last?.error?.message).toMatch(/The UCM segment here does not say .* \(line \d+, /);
     expect(store.messages.get(sent.id)?.state).toBe("delivered");
   });
 

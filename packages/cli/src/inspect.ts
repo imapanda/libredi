@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   type CodeListCheck,
-  type InterchangeAcknowledgement,
+  type ContrlReading,
   readContrl,
   type ValidationReport,
   validate,
@@ -207,6 +207,8 @@ export async function inspect(argv: readonly string[], context: CliContext): Pro
   try {
     report = validate(bytes, {
       summary: true,
+      // A person looks at one file: as many messages as the engine reads, and not those of a service.
+      maxRecords: 1_000_000,
       registries,
       overrides: overrides.map((loaded) => loaded.overrides),
       ...(args.maxIssues === undefined ? {} : { maxIssues: args.maxIssues }),
@@ -230,12 +232,11 @@ export async function inspect(argv: readonly string[], context: CliContext): Pro
     overrides: overrides.map(({ path, name }) => ({ file: path, name })),
   };
   // What a CONTRL in the file says is worth showing; reading the file again is only done for one.
-  const found: readonly InterchangeAcknowledgement[] = report.interchanges.some((one) =>
+  const found: ContrlReading | null = report.interchanges.some((one) =>
     one.messages.some((message) => message.identifier[0] === "CONTRL"),
   )
     ? readContrl(bytes, args.memoryBudget === undefined ? {} : { memoryBudget: args.memoryBudget })
-        .acknowledgements
-    : [];
+    : null;
   const events = walk(bytes, report.interchanges, args.tree, args.memoryBudget);
   await emit(
     args.json ? jsonReport(head, report, events, found) : textReport(head, report, events, found),

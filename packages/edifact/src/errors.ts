@@ -73,9 +73,13 @@ export const ParseErrorCode = {
   SegmentTooLong: "SEGMENT_TOO_LONG",
   /** A file has more interchanges and messages than are read, or kept to answer it, of one file. */
   TooManyRecords: "TOO_MANY_RECORDS",
+  /** The envelopes of a CONTRL file say that a part of it is missing (`readContrl`). */
+  NotWhole: "ACKNOWLEDGEMENT_NOT_WHOLE",
+  /** A CONTRL message says something of no interchange, or of no message (`readContrl`). */
+  ResponseOfNothing: "RESPONSE_OF_NOTHING",
   /** A validation has found more issues than are worth counting. */
   TooManyIssues: "TOO_MANY_ISSUES",
-  /** A file has more UCI, UCM, UCS and UCD segments than `readContrl` reads. */
+  /** A file has more UCI, UCF, UCM, UCS and UCD segments than `readContrl` reads. */
   TooManyAcknowledgements: "TOO_MANY_ACKNOWLEDGEMENTS",
 } as const;
 

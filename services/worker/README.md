@@ -254,7 +254,8 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   same moment goes before or after, never in between;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
-  (the syntax error codes 0085, the segment and element at fault);
+  (the syntax error codes 0085, the segment and element at fault); so it is when a group of the
+  interchange is rejected, though its messages are not named;
 - one that only says it was received stops at `delivered`;
 - the same answer again changes nothing, and the CONTRL is `acknowledged`: a CONTRL can be replayed.
   The contrary of an answer already applied fails the CONTRL with `CONTRL_NOT_MATCHED`, and leaves
@@ -277,12 +278,12 @@ file is kept as long as the message it acknowledges, even when retention has rem
 own message. The api gives them with the history of the message (`GET /messages/{id}/history`,
 `acknowledgements`), and their files.
 
-The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
-CONTRL in the `message.parse` step, whatever its check found: written by
-[`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
-rejected with the syntax error codes), numbered by the `References` port (only interchanges that
-will be answered take a number), archived, and sent as `<reference>.contrl.edi`
-([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
+The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1, or 2 for a
+receipt: action 8, unless it is rejected) gets its CONTRL in the `message.parse` step, whatever its
+check found: written by [`acknowledge`](../../packages/edifact/README.md) with the registries of
+the flow (accepted, or rejected with the syntax error codes), numbered by the `References` port
+(only interchanges that will be answered take a number), archived, and sent as
+`<reference>.contrl.edi` ([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
 `acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
 none.
 

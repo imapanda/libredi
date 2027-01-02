@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   type Acknowledged,
   acknowledge,
+  type Correlation,
   type CorrelationProblem,
   checkParties,
   correlate,
@@ -401,9 +402,8 @@ const UNMATCHED: Readonly<Record<CorrelationProblem, string>> = {
     "no interchange sent to this partner has this reference (or retention removed it since)",
   PARTIES_DIFFER: "the interchange of this reference was sent between other parties",
   DUPLICATE_ACKNOWLEDGEMENT: "the CONTRL answers it twice",
-  // Of a matched interchange: the messages of what was sent are not kept, so these never come.
+  // Of a matched interchange: the messages of what was sent are not kept, so this never comes.
   UNKNOWN_MESSAGE: "it names a message the interchange did not have",
-  MESSAGE_NOT_ACKNOWLEDGED: "it does not name each message of the interchange",
 };
 
 /** The code of a message whose interchange the partner rejected, by CONTRL. */
@@ -1795,7 +1795,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: "CONTRL_NOT_UNDERSTOOD",
           message: `The CONTRL cannot be understood: ${
             unclear.length === 0
-              ? (reading.stopped?.message ?? "a part of it names no interchange it answers (UCI)")
+              ? (reading.stopped?.message ?? "a part of it does not say what it answers")
               : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
           }. Nothing of it is applied. Ask the partner what its answer is.`,
         },
@@ -1885,10 +1885,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       }
     }
+    // A receipt may stand beside the answer of the same interchange, before or after it, and says
+    // nothing more: one of them is applied to a message, and the answer if there is one.
+    const applied = new Map<SentInterchange | null, Correlation>();
+    for (const correlation of correlations) {
+      const { sent, acknowledgement } = correlation;
+      if (sent !== null && (acknowledgement.outcome !== "received" || !applied.has(sent))) {
+        applied.set(sent, correlation);
+      }
+    }
     const problems: string[] = [];
     const answers: AcknowledgementReceived[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;
+      if (correlation.sent !== null && applied.get(correlation.sent) !== correlation) continue;
       if (correlation.sent === null) {
         const why = correlation.problems.map((problem) => UNMATCHED[problem]).join(", ");
         problems.push(`interchange ${acknowledgement.reference}: ${why}`);

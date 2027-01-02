@@ -1,6 +1,6 @@
 import type {
+  ContrlReading,
   ErrorNote,
-  InterchangeAcknowledgement,
   InterchangeSummary,
   MessageSummary,
   ValidationReport,
@@ -42,10 +42,19 @@ function interchangeOf(one: InterchangeSummary) {
     characterSet: one.characterSet,
     una: one.una,
     acknowledgementRequest: one.acknowledgementRequest,
+    receiptRequest: one.receiptRequest,
     test: one.testIndicator,
     closed: one.closed,
     errorCount: one.errorCount,
     firstError: note(one.firstError),
+    groups: one.groups.map((group) => ({
+      reference: group.reference,
+      sender: party(group.sender),
+      recipient: party(group.recipient),
+      firstSegment: group.firstSegment,
+      errorCount: group.errorCount,
+      firstError: note(group.firstError),
+    })),
   };
 }
 
@@ -61,6 +70,7 @@ function* messageJson(event: Extract<Event, { kind: "message" }>): Generator<str
     release: release ?? null,
     agency: agency ?? null,
     associationCode: associationCode ?? null,
+    group: message.group,
     firstSegment: message.firstSegment,
     start: message.start,
     end: message.end,
@@ -96,7 +106,7 @@ export function* jsonReport(
   head: Head,
   report: ValidationReport,
   events: Iterable<Event>,
-  found: readonly InterchangeAcknowledgement[],
+  found: ContrlReading | null,
 ): Generator<string> {
   yield `{"schemaVersion":${JSON_SCHEMA_VERSION},"file":${J(head.file)},"bytes":${head.bytes},`;
   yield `"valid":${report.valid && report.interchanges.length > 0},"complete":${report.complete},`;
@@ -131,5 +141,18 @@ export function* jsonReport(
   if (open) {
     yield "]}";
   }
-  yield `],"acknowledgements":${J(found)}}\n`;
+  const stopped = found?.stopped ?? null;
+  yield `],"acknowledgements":${J(found?.acknowledgements ?? [])},"acknowledgementsStopped":${J(
+    stopped === null
+      ? null
+      : {
+          code: stopped.code,
+          message: stopped.detail,
+          segment: stopped.segment,
+          tag: stopped.tag,
+          offset: stopped.offset,
+          line: stopped.line,
+          column: stopped.column,
+        },
+  )}}\n`;
 }

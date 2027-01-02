@@ -1,5 +1,7 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
+import { EnvelopeChecker } from "./envelope.ts";
 import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
+import { type IssueCode, type IssueDraft, makeIssue } from "./issues.ts";
 import { MAX_KEPT_TEXT, MAX_PARTS, MAX_RESPONSES } from "./limits.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
@@ -10,9 +12,9 @@ import {
   serializeData,
 } from "./serialize.ts";
 import { isSimpleElement } from "./service-segments.ts";
-import type { ErrorNote, InterchangeSummary, MessageSummary } from "./summary.ts";
-import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE } from "./syntax-errors.ts";
-import type { Message, Segment } from "./tree.ts";
+import type { ErrorNote, GroupSummary, InterchangeSummary, MessageSummary } from "./summary.ts";
+import { CONTRL_ERROR_CODES, DEFAULT_CONTRL_ERROR_CODE, TOO_MANY_GROUPS } from "./syntax-errors.ts";
+import type { Envelope, Message, Segment } from "./tree.ts";
 import { type ValidateOptions, type ValidationReport, validate } from "./validate.ts";
 
 /*
@@ -26,15 +28,16 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  *           indicator (0035) when the interchange answered has it
  *     UNH   CONTRL:D:3:UN (syntax 3) or CONTRL:4:2:UN (syntax 4)
  *     UCI   reference, sender and recipient of the interchange answered, action [error, tag, position]
+ *     UCF   one per group, when there are some: reference, parties, action [error, tag, position]
  *     UCM   one per message: reference, identifier, action [error, tag, position]
  *     UNT, UNZ
  *
- * An error in a service segment (UNB, UNH, UNT, UNZ...) is said in the UCI or UCM itself, as in the
- * samples: error code, tag, position. An error in the body of a message cannot name a service
- * segment, and is said the way ISO 9735 has it: the UCM is rejected, a UCS gives the position of
- * the segment in the message (and the error, when it concerns the whole segment) and a UCD the
- * error and the position of the data element. Messages inside a group (UNG/UNE) are answered under
- * the UCI like any other: there is no UCF. The error codes are those of syntax-errors.ts.
+ * Each level says its own errors, and no other: the UCI those of UNA, UNB and UNZ, the UCF those of
+ * UNG and UNE, the UCM those of UNH and UNT. An error in the body of a message is told by a UCS, which
+ * gives the position of the segment in the message (and the error, when it concerns the whole
+ * segment), and a UCD, which gives the error and the position of the data element. A level that is
+ * rejected takes what is below with it, and nothing below is then named. The error codes are those
+ * of syntax-errors.ts.
  *
  * Positions follow the counting of the acknowledgement, which is not that of Libredi's issues:
  *
@@ -65,7 +68,10 @@ export interface ContrlOptions {
   readonly reference: string;
   /** Date and time of preparation, in UTC. Default: now. */
   readonly now?: Date;
-  /** Character set of the CONTRL. Default: that of the interchange answered, UNOA if unknown. */
+  /**
+   * Character set of the CONTRL. Default: that of the interchange answered, UNOA if unknown, and
+   * UNOB for one that says UNOA and has lowercase letters in its references or its parties.
+   */
   readonly characterSet?: CharacterSet;
   /** Syntax version of the CONTRL. Default: that of the interchange answered, 3 if unknown. */
   readonly syntaxVersion?: "3" | "4";
@@ -83,8 +89,8 @@ export interface ContrlOptions {
    * Reject the interchange whatever its own validation says: the file it came in is not taken. A
    * receiver that processes a file whole or not at all, as the worker does, must not accept the
    * good messages of a file it fails. The UCI says 4, with the interchange's own error if it has
-   * one; the UCMs name the messages at fault only, since a rejected interchange rejects all of its
-   * messages. Default false.
+   * one; below it come the groups and the messages at fault only, each with its error, since a
+   * rejected interchange rejects all of its messages. Default false.
    */
   readonly rejected?: boolean;
   /**
@@ -100,18 +106,31 @@ export interface ContrlOptions {
   readonly refusedInterchange?: (interchange: InterchangeSummary) => string | null;
 }
 
-/** How the interchange was received: accepted whole, in part, or rejected. */
+/**
+ * How the interchange was received: accepted whole, in part, or rejected. A CONTRL message at fault
+ * counts here, for the receiver to know, though no answer says it to the partner.
+ */
 export function outcomeOf(summary: InterchangeSummary): AcknowledgementOutcome {
   if (summary.errorCount > 0) {
     return "rejected";
   }
-  return summary.messages.some((message) => message.errorCount > 0)
-    ? "partially_rejected"
-    : "accepted";
+  const bad = ({ errorCount }: { readonly errorCount: number }) => errorCount > 0;
+  return summary.groups.some(bad) || summary.messages.some(bad) ? "partially_rejected" : "accepted";
 }
 
-/** Why an interchange gets no CONTRL: nobody to send it to, or it did not ask for one. */
-export type NotAnswered = "no_address" | "not_requested";
+/**
+ * Why an interchange gets no CONTRL: nobody to send it to, it did not ask for one, or it holds
+ * nothing but CONTRL messages, which are never answered: two systems would thank each other for ever.
+ */
+export type NotAnswered = "no_address" | "not_requested" | "only_acknowledgements";
+
+const isContrl = (message: MessageSummary): boolean => message.identifier[0] === "CONTRL";
+
+/** The messages that a CONTRL answers: an interchange is answered as if it held no CONTRL. */
+const answerable = (summary: InterchangeSummary): readonly MessageSummary[] =>
+  summary.messages.some(isContrl)
+    ? summary.messages.filter((message) => !isContrl(message))
+    : summary.messages;
 
 /** A party that is named: UNB gives the identification (its first component) of it. */
 const named = (party: readonly string[] | null): boolean => (party?.[0] ?? "") !== "";
@@ -120,20 +139,21 @@ function notAnswered(summary: InterchangeSummary, always: boolean | undefined): 
   if (summary.reference === null || !named(summary.sender) || !named(summary.recipient)) {
     return "no_address";
   }
-  return !summary.acknowledgementRequest && always !== true ? "not_requested" : null;
+  if (summary.messages.length > 0 && summary.messages.every(isContrl)) {
+    return "only_acknowledgements";
+  }
+  const requested = summary.acknowledgementRequest || summary.receiptRequest;
+  return !requested && always !== true ? "not_requested" : null;
 }
 
 // --- Writing ------------------------------------------------------------------------------
 
-const SERVICE_TAGS: ReadonlySet<string> = new Set([
-  "UNA",
-  "UNB",
-  "UNZ",
-  "UNG",
-  "UNE",
-  "UNH",
-  "UNT",
-]);
+/** The segments that each level may name: the error of another segment is said by its code alone. */
+const NAMED = {
+  UCI: new Set(["UNA", "UNB", "UNZ"]),
+  UCF: new Set(["UNG", "UNE"]),
+  UCM: new Set(["UNH", "UNT"]),
+} as const;
 
 /** Whether a value can be written in these service characters: it needs no release character, or there is one. */
 function writable(value: string, separators: Separators): boolean {
@@ -179,31 +199,41 @@ function echoer(set: CharacterSet, separators: Separators): (value: string) => s
 
 /**
  * The S011 of an error: the data element position counting the segment tag as 1 (one more than the
- * element number of the issue), then the component position, for a component of a composite.
+ * element number of the issue), then the component position, for a component of a composite, and in
+ * syntax version 4 the repetition of the data element, from the second.
  */
-function position(note: ErrorNote): ElementData | null {
+function position(note: ErrorNote, version: "3" | "4"): ElementData | null {
   if (note.element === null) {
     return null;
   }
   // A simple data element of a service segment has no component to name, not even one too many.
   const simple = note.tag !== null && isSimpleElement(note.tag, note.element);
   const element = String(note.element + 1);
-  return note.component === null || simple ? [element] : [element, String(note.component)];
+  const component = note.component === null || simple ? "" : String(note.component);
+  if (version === "4" && note.repetition !== null) {
+    return [element, component, String(note.repetition)];
+  }
+  return component === "" ? [element] : [element, component];
 }
 
-/** The error code, the tag and the position that a UCI or a UCM says about an error. */
-function why(note: ErrorNote): ElementData[] {
-  const code = CONTRL_ERROR_CODES[note.code] ?? DEFAULT_CONTRL_ERROR_CODE;
-  // The tag of a UCI or a UCM is a service segment tag (0013): a segment of the body is not one.
-  if (note.tag === null || !SERVICE_TAGS.has(note.tag)) {
+/** The error code, the tag and the position that a UCI, a UCF or a UCM says about an error. */
+function why(note: ErrorNote, level: keyof typeof NAMED, version: "3" | "4"): ElementData[] {
+  const code = codeOf(note);
+  if (note.code === "UNEXPECTED_END_OF_FILE") {
+    return [code, "UNZ"]; // wherever the file stops, what the interchange lacks is its end
+  }
+  const named: ReadonlySet<string> = NAMED[level];
+  if (note.tag === null || !named.has(note.tag)) {
     return [code];
   }
-  const at = position(note);
+  const at = position(note, version);
   return at === null ? [code, note.tag] : [code, note.tag, at];
 }
 
 function codeOf(note: ErrorNote): string {
-  return CONTRL_ERROR_CODES[note.code] ?? DEFAULT_CONTRL_ERROR_CODE;
+  return note.group
+    ? TOO_MANY_GROUPS
+    : (CONTRL_ERROR_CODES[note.code] ?? DEFAULT_CONTRL_ERROR_CODE);
 }
 
 /**
@@ -213,6 +243,7 @@ function codeOf(note: ErrorNote): string {
 function messageSegments(
   summary: MessageSummary,
   echo: (value: string) => string,
+  version: "3" | "4",
   refused: string | null = null,
 ): SegmentData[] {
   const identifier = summary.identifier.slice(0, MOST_OF_IDENTIFIER.length);
@@ -230,14 +261,13 @@ function messageSegments(
       },
     ];
   }
-  const inBody = bad.tag !== null && !SERVICE_TAGS.has(bad.tag);
-  if (!inBody) {
-    return [{ tag: "UCM", elements: [...head, ACTION.rejected, ...why(bad)] }];
+  if (bad.tag === null || NAMED.UCM.has(bad.tag)) {
+    return [{ tag: "UCM", elements: [...head, ACTION.rejected, ...why(bad, "UCM", version)] }];
   }
   // UNH is 1. A missing segment is placed at the segment before the one the issue names.
   const found = bad.segment - summary.firstSegment + 1;
   const place = String(bad.code === "MISSING_MANDATORY_SEGMENT" ? Math.max(1, found - 1) : found);
-  const at = position(bad);
+  const at = position(bad, version);
   return [
     { tag: "UCM", elements: [...head, ACTION.rejected] },
     // An error in a segment as a whole is told by the UCS; one in a data element by a UCD.
@@ -271,6 +301,30 @@ function dateAndTime(now: Date, version: "3" | "4"): [string, string] {
   const year = String(now.getUTCFullYear()).padStart(4, "0");
   const date = `${version === "4" ? year : year.slice(2)}${two(now.getUTCMonth() + 1)}${two(now.getUTCDate())}`;
   return [date, `${two(now.getUTCHours())}${two(now.getUTCMinutes())}`];
+}
+
+/** Printable ASCII that UNOA does not have: a lowercase letter, a sign such as `#`. */
+const OUTSIDE_UNOA = /[#$@[\\\]^_`a-z{|}~]/;
+
+/**
+ * The character set that answers an interchange: its own. One that says UNOA and has lowercase
+ * letters in what the answer repeats (`CHARACTER_OUTSIDE_UNOA`) is answered in UNOB, which has them:
+ * in UNOA its references could not be written, and the sender would not know its interchange.
+ */
+function setOf(summary: InterchangeSummary): CharacterSet {
+  const set = summary.characterSet ?? "UNOA";
+  if (set !== "UNOA") {
+    return set;
+  }
+  const outside = (texts: readonly string[] | null) =>
+    texts?.some((text) => OUTSIDE_UNOA.test(text)) === true;
+  const named = ({ reference, sender, recipient }: GroupSummary | InterchangeSummary) =>
+    outside([reference ?? ""]) || outside(sender) || outside(recipient);
+  return named(summary) ||
+    summary.groups.some(named) ||
+    summary.messages.some((message) => outside([message.reference, ...message.identifier]))
+    ? "UNOB"
+    : "UNOA";
 }
 
 /** The options are the caller's: a reference that cannot be written, or a date that is not one, is refused. */
@@ -317,7 +371,7 @@ export function contrlData(
   const sender = summary.sender as readonly string[];
   const recipient = summary.recipient as readonly string[];
   const version = options.syntaxVersion ?? (summary.syntaxVersion === "4" ? "4" : "3");
-  const set = options.characterSet ?? summary.characterSet ?? "UNOA";
+  const set = options.characterSet ?? setOf(summary);
   checkOptions(options, set, summary);
   const [date, time] = dateAndTime(options.now ?? new Date(), version);
   const outcome = options.rejected === true ? "rejected" : outcomeOf(summary);
@@ -326,7 +380,9 @@ export function contrlData(
     parts.slice(0, MOST_OF_PARTY.length).map((part, i) => echo(cut(part, MOST_OF_PARTY[i])));
 
   // The interchange: accepted, or rejected with the first thing that was wrong with it, if anything
-  // was (a file not taken for a fault of another interchange, or of a message, rejects it as is).
+  // was (a file not taken for a fault of another interchange, or of a message, rejects it as is). One
+  // that asked for a receipt and has no fault gets that; a rejection is never hidden behind one.
+  const receipt = summary.receiptRequest && options.always !== true && outcome === "accepted";
   const uci: SegmentData = {
     tag: "UCI",
     elements: [
@@ -334,22 +390,46 @@ export function contrlData(
       party(sender),
       party(recipient),
       ...(outcome !== "rejected"
-        ? [ACTION.accepted]
+        ? [receipt ? ACTION.received : ACTION.accepted]
         : summary.errorCount > 0 && summary.firstError !== null
-          ? [ACTION.rejected, ...why(summary.firstError)]
+          ? [ACTION.rejected, ...why(summary.firstError, "UCI", version)]
           : [ACTION.rejected, ...refusedHere(options, summary)]),
     ],
   };
-  // Each message, unless the interchange itself is at fault; of a rejected interchange, only the
-  // messages at fault, which say why.
+  // Each group and message, unless the interchange itself is at fault; of a rejected interchange,
+  // only those at fault, which say why.
   const refusal = (m: MessageSummary) =>
     options.rejected === true ? (options.refusedMessage?.(m) ?? null) : null;
+  const said = new Map<number | null, SegmentData[]>();
+  for (const m of summary.errorCount > 0 || receipt ? [] : answerable(summary)) {
+    const refused = refusal(m);
+    if (outcome !== "rejected" || m.errorCount > 0 || refused !== null) {
+      const segments = said.get(m.group) ?? [];
+      segments.push(...messageSegments(m, echo, version, refused));
+      said.set(m.group, segments);
+    }
+  }
+  const grouped = (group: GroupSummary, index: number): SegmentData[] => {
+    const bad = group.errorCount > 0 ? group.firstError : null;
+    // A group that is rejected takes its messages with it.
+    const below = bad === null ? (said.get(index) ?? []) : [];
+    if (outcome === "rejected" && bad === null && below.length === 0) {
+      return [];
+    }
+    const action =
+      bad !== null
+        ? [ACTION.rejected, ...why(bad, "UCF", version)]
+        : [outcome === "rejected" ? ACTION.rejected : ACTION.accepted];
+    const reference = echo(cut(group.reference, MAX_REFERENCE));
+    const parties = [party(group.sender ?? []), party(group.recipient ?? [])];
+    return [{ tag: "UCF", elements: [reference, ...parties, ...action] }, ...below];
+  };
+  // Messages outside the groups of an interchange that has some are an error of the interchange,
+  // unless a partner's rules let them through: they are then named before the groups.
   const messages =
-    summary.errorCount > 0
+    summary.errorCount > 0 || receipt
       ? []
-      : summary.messages
-          .filter((m) => outcome !== "rejected" || m.errorCount > 0 || refusal(m) !== null)
-          .flatMap((m) => messageSegments(m, echo, refusal(m)));
+      : [...(said.get(null) ?? []), ...summary.groups.flatMap(grouped)];
   const body: SegmentData[] = [
     {
       tag: "UNH",
@@ -461,6 +541,8 @@ export interface ErrorReport {
    */
   readonly element: number | null;
   readonly component: number | null;
+  /** The repetition of the data element, from the second (syntax version 4); null for none. */
+  readonly repetition: number | null;
 }
 
 /** What a UCS and the UCDs after it say: a segment of the message, and the data elements at fault in it. */
@@ -478,6 +560,7 @@ export interface ElementError {
   /** In Libredi's numbering, as in {@link ErrorReport}. */
   readonly element: number | null;
   readonly component: number | null;
+  readonly repetition: number | null;
 }
 
 export interface MessageAcknowledgement extends ErrorReport {
@@ -485,22 +568,35 @@ export interface MessageAcknowledgement extends ErrorReport {
   readonly identifier: readonly string[];
   readonly action: string;
   readonly status: AcknowledgementStatus;
+  /** The reference of the group that it is in, by the UCF above it; null without one. */
+  readonly group: string | null;
   /** The segments of the body that the CONTRL says are wrong (UCS and UCD). */
   readonly segmentErrors: readonly SegmentError[];
 }
 
-/** The answer to one interchange: what a UCI and the UCMs after it say. */
+/** What a UCF says of a group: when it is rejected, so are its messages, named or not. */
+export interface GroupAcknowledgement extends ErrorReport {
+  readonly reference: string;
+  readonly sender: readonly string[];
+  readonly recipient: readonly string[];
+  readonly action: string;
+  readonly status: AcknowledgementStatus;
+}
+
+/** The answer to one interchange: what a UCI, and the UCFs and UCMs after it, say. */
 export interface InterchangeAcknowledgement extends ErrorReport {
   readonly reference: string;
   readonly sender: readonly string[];
   readonly recipient: readonly string[];
   readonly action: string;
   readonly status: AcknowledgementStatus;
+  readonly groups: readonly GroupAcknowledgement[];
+  /** The messages that it names. One that is not named shares the fate of its group or interchange. */
   readonly messages: readonly MessageAcknowledgement[];
   /**
-   * Accepted whole, in part, or rejected: from the action of the UCI and of its UCMs. An interchange
-   * only received (8) whose UCMs reject a message is rejected in part. `unknown` when the action of
-   * the UCI, or of a UCM that decides, is not 4, 7 or 8.
+   * Accepted whole, in part, or rejected: from the action of the UCI, its UCFs and its UCMs. An
+   * interchange that is only received (8), with a group or a message that is rejected, is rejected in
+   * part. `unknown` when the action of the UCI, or of a UCF or a UCM that decides, is not 4, 7 or 8.
    */
   readonly outcome: AcknowledgementOutcome | "received" | "unknown";
 }
@@ -550,7 +646,8 @@ function errorOf(segment: Segment, first: number): ErrorReport {
     code: code === "" ? null : code,
     segment: tag === "" ? null : tag,
     element: elementOf(segment.text(first + 2, 1)),
-    component: whole(segment.text(first + 2, 2)),
+    component: whole(segment.excerpt(first + 2, 2, MAX_KEPT_TEXT)),
+    repetition: whole(segment.excerpt(first + 2, 3, MAX_KEPT_TEXT)),
   };
 }
 
@@ -558,113 +655,228 @@ export interface ContrlReading {
   /** The acknowledgements found, in file order. */
   readonly acknowledgements: readonly InterchangeAcknowledgement[];
   /**
-   * The whole file was read. False when it is damaged: what comes before the damage is here. False
-   * too when a CONTRL message says something of no interchange (it has no UCI, or a UCM before it).
+   * The whole file was read, and all of it understood. False when it is damaged: what comes before
+   * the damage is here, and after a message that is not whole (it has no UNT, or a UNT that counts
+   * more segments), what follows it. False when the envelopes say that something is missing, or
+   * cannot tell: no UNZ, a count or a reference that is wrong or not there, a segment outside the
+   * messages, a message without a type. False too when a part of a CONTRL is about nothing: it has
+   * no UCI, or a UCM comes before it, or a UCS before any UCM. What is missing or not understood
+   * could be a rejection. Segments that no CONTRL has are passed over, and a file without a CONTRL is
+   * complete.
    */
   readonly complete: boolean;
-  /** What stopped the reading, and where; null when the file was read to its end. */
+  /** What is wrong, first of all, and where; null when `complete`. */
   readonly stopped: TokenizeError | ParseError | null;
 }
 
 /**
  * The acknowledgements in the CONTRL messages of a file, in file order: one for each UCI, with the
- * UCM segments that follow it and the UCS and UCD segments under those. Other messages are left
- * alone, and so is the group a message may be in. A file that is damaged does not throw: what was
- * read before the damage is returned, and `complete` is false. So does a file of more than 100,000
- * responses (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not
- * returned: it might accept what the rest of it rejects.
+ * UCF and UCM segments that follow it and the UCS and UCD segments under those. Other messages are
+ * left alone. A file that is damaged does not throw: what was read before the damage is returned,
+ * and `complete` is false. So it is for a file of more than 100,000 responses
+ * (`TOO_MANY_ACKNOWLEDGEMENTS`). An acknowledgement that was not read to its end is not returned: it
+ * might accept what the rest of it rejects.
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
   const reader = new ResponseReader();
-  let whole = true;
+  const whole = new Wholeness();
   let stopped: TokenizeError | ParseError | null = null;
   try {
-    for (const message of parseMessages(bytes, options)) {
-      if (message.unh.text(2, 1) === "CONTRL") {
-        if (!reader.read(message)) whole = false;
+    for (const item of parseMessages(bytes, options).items()) {
+      // Every message is read, whatever was wrong with one before it.
+      const isWhole = whole.item(item);
+      stopped ??= whole.found;
+      if (isWhole && item.kind === "message") {
+        const type = item.unh.excerpt(2, 1, MAX_KEPT_TEXT) ?? "";
+        const wrong = type === "CONTRL" ? reader.read(item) : type === "" ? noType(item) : null;
+        stopped ??= wrong;
       }
     }
   } catch (error) {
     if (!(error instanceof TokenizeError || error instanceof ParseError)) {
       throw error;
     }
-    stopped = error;
+    stopped ??= error;
   }
-  return { acknowledgements: reader.found, complete: whole && stopped === null, stopped };
+  whole.end(stopped === null);
+  stopped ??= whole.found;
+  return { acknowledgements: reader.found, complete: stopped === null, stopped };
+}
+
+/** It could be a CONTRL as well as anything else. */
+function noType({ unh, interchange }: Message): ParseError {
+  return new ParseError(
+    ParseErrorCode.NotWhole,
+    "The message that starts here has no type: it could be a CONTRL, and what it says is not read",
+    {
+      offset: unh.start,
+      ...interchange.locate(unh.start),
+      segment: unh.number,
+      tag: unh.tag,
+    },
+  );
+}
+
+/** The issues of an envelope that say that a part of the file is missing, or not where it was. */
+const NOT_WHOLE: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_ENVELOPE_SEGMENT",
+  "UNEXPECTED_SEGMENT",
+  // UNZ then counts the groups, and not the messages outside them.
+  "GROUPS_AND_MESSAGES_MIXED",
+  "UNT_COUNT_MISMATCH",
+  "UNT_REFERENCE_MISMATCH",
+  "UNE_COUNT_MISMATCH",
+  "UNE_REFERENCE_MISMATCH",
+  "UNZ_COUNT_MISMATCH",
+  "UNZ_REFERENCE_MISMATCH",
+]);
+
+/** ... or that nobody can tell, since a closing segment lacks its count or its reference. */
+const NOT_COUNTED: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_MANDATORY_ELEMENT",
+  "INVALID_DATA_TYPE",
+]);
+const CLOSING: ReadonlySet<string | null> = new Set(["UNT", "UNE", "UNZ"]);
+
+const isNotWhole = ({ code, tag }: IssueDraft): boolean =>
+  NOT_WHOLE.has(code) || (NOT_COUNTED.has(code) && CLOSING.has(tag));
+
+/**
+ * Whether the file is whole, by its envelopes: one cut between two segments reads well to its end,
+ * and the segment that rejects may have been after the cut.
+ */
+class Wholeness {
+  /** What is wrong, first of all. */
+  found: ParseError | null = null;
+  /** The UNT of the message being read does not agree with it. */
+  #wrongUnt = false;
+  readonly #envelopes = new EnvelopeChecker({
+    add: (draft, locate) => {
+      const notWhole = isNotWhole(draft);
+      this.#wrongUnt ||= notWhole && draft.tag === "UNT";
+      if (this.found === null && notWhole) {
+        const { offset, segment, tag } = draft;
+        const detail = `${makeIssue(draft, locate).message} What the CONTRL says may not be all that it had to say`;
+        const at = { offset, ...locate(offset), segment, tag };
+        this.found = new ParseError(ParseErrorCode.NotWhole, detail, at);
+      }
+    },
+  });
+
+  /** Reads the next item, and says whether it is whole itself. */
+  item(item: Message | Envelope): boolean {
+    this.#wrongUnt = false;
+    if (item.kind === "message") {
+      this.#envelopes.message(item);
+      return item.closed && !this.#wrongUnt;
+    }
+    this.#envelopes.envelope(item);
+    return true;
+  }
+
+  end(complete: boolean): void {
+    this.#envelopes.finish(complete);
+  }
+}
+
+/** The segments of a CONTRL that say something of an interchange, or of a part of it. */
+const RESPONSES: ReadonlySet<string> = new Set(["UCI", "UCF", "UCM", "UCS", "UCD"]);
+
+/** What is said with nothing above to say it of: the UCI, or for a UCS or a UCD the UCM. */
+function ofNothing({ start, number, tag }: Segment, message: Message, what: string): ParseError {
+  return new ParseError(
+    ParseErrorCode.ResponseOfNothing,
+    `${what} does not say what it answers: no segment before it names the interchange, or the message`,
+    { offset: start, ...message.interchange.locate(start), segment: number, tag },
+  );
 }
 
 /** An acknowledgement while its segments are read: each segment adds to a list, and copies none. */
 class ResponseReader {
   readonly found: InterchangeAcknowledgement[] = [];
   #head: InterchangeAcknowledgement | null = null;
+  #groups: GroupAcknowledgement[] = [];
   #messages: MessageAcknowledgement[] = [];
   /** Where a UCS goes: the errors of the last UCM; null before the first. */
   #segmentErrors: SegmentError[] | null = null;
   /** Where a UCD goes: the data elements of the last UCS; null before the first of a UCM. */
   #elements: ElementError[] | null = null;
   #responses = 0;
-  /** A UCM came before any UCI. */
-  #orphan = false;
 
-  /** False when a part of the message is under no UCI. */
-  read(message: Message): boolean {
+  /** Reads a CONTRL message, and gives the error of a part of it that is about nothing. */
+  read(message: Message): ParseError | null {
+    let orphan: ParseError | null = null;
     const before = this.found.length;
-    this.#orphan = false;
     for (let i = 1; i < message.segmentCount; i++) {
-      this.#segment(message.segment(i) as Segment, message);
+      const segment = message.segment(i) as Segment;
+      if (!this.#segment(segment, message)) {
+        orphan ??= ofNothing(segment, message, `The ${segment.tag} segment here`);
+      }
     }
     this.#close();
-    return !this.#orphan && this.found.length > before;
+    if (this.found.length === before) {
+      orphan ??= ofNothing(message.unh, message, "The CONTRL message that starts here");
+    }
+    return orphan;
   }
 
   #close(): void {
     if (this.#head !== null) {
-      this.found.push(withOutcome(this.#head, this.#messages));
+      this.found.push(withOutcome(this.#head, this.#groups, this.#messages));
     }
     this.#head = null;
+    this.#groups = [];
     this.#messages = [];
     this.#segmentErrors = null;
     this.#elements = null;
   }
 
-  #segment(segment: Segment, message: Message): void {
+  /** False when the segment says something of nothing: no segment above it says of what. */
+  #segment(segment: Segment, message: Message): boolean {
+    if (!RESPONSES.has(segment.tag)) {
+      return true;
+    }
+    this.#count(segment, message);
+    if (segment.tag === "UCI") {
+      this.#close();
+      this.#head = interchangeResponse(segment);
+      return true;
+    }
+    if (this.#head === null) {
+      return false;
+    }
     switch (segment.tag) {
-      case "UCI":
-        this.#count(segment, message);
-        this.#close();
-        this.#head = interchangeResponse(segment);
-        break;
-      case "UCM":
-        this.#count(segment, message);
-        if (this.#head === null) {
-          this.#orphan = true;
-        } else {
-          const segmentErrors: SegmentError[] = [];
-          this.#messages.push(messageResponse(segment, segmentErrors));
-          this.#segmentErrors = segmentErrors;
-          this.#elements = null;
-        }
-        break;
-      case "UCS":
-        this.#count(segment, message);
-        if (this.#segmentErrors !== null) {
-          const elements: ElementError[] = [];
-          this.#segmentErrors.push({
-            position: whole(segment.text(1)),
-            code: keptText(segment, 2) || null,
-            elements,
-          });
-          this.#elements = elements;
-        }
-        break;
-      case "UCD":
-        this.#count(segment, message);
+      case "UCF":
+        this.#groups.push(groupResponse(segment));
+        this.#segmentErrors = null;
+        this.#elements = null;
+        return true;
+      case "UCM": {
+        const segmentErrors: SegmentError[] = [];
+        const group = this.#groups.at(-1)?.reference ?? null;
+        this.#messages.push(messageResponse(segment, group, segmentErrors));
+        this.#segmentErrors = segmentErrors;
+        this.#elements = null;
+        return true;
+      }
+      case "UCS": {
+        const elements: ElementError[] = [];
+        this.#elements = this.#segmentErrors === null ? null : elements;
+        this.#segmentErrors?.push({
+          position: whole(segment.text(1)),
+          code: keptText(segment, 2) || null,
+          elements,
+        });
+        return this.#segmentErrors !== null;
+      }
+      default:
         this.#elements?.push({
           code: keptText(segment, 1) || null,
           element: elementOf(segment.text(2, 1)),
           component: whole(segment.text(2, 2)),
+          repetition: whole(segment.text(2, 3)),
         });
-        break;
+        return this.#elements !== null;
     }
   }
 
@@ -673,7 +885,7 @@ class ResponseReader {
     if (this.#responses > MAX_RESPONSES) {
       throw new ParseError(
         ParseErrorCode.TooManyAcknowledgements,
-        `The file holds more than ${MAX_RESPONSES} UCI, UCM, UCS and UCD segments, the most that are read of one file`,
+        `The file holds more than ${MAX_RESPONSES} UCI, UCF, UCM, UCS and UCD segments, the most that are read of one file`,
         {
           offset: segment.start,
           ...message.interchange.locate(segment.start),
@@ -685,27 +897,38 @@ class ResponseReader {
   }
 }
 
-function interchangeResponse(uci: Segment): InterchangeAcknowledgement {
-  const action = keptText(uci, 4);
+/** UCF and UCI say the same things, in the same places: of a group, and of an interchange. */
+function groupResponse(segment: Segment): GroupAcknowledgement {
+  const action = keptText(segment, 4);
   return {
-    reference: keptText(uci, 1),
-    sender: parts(uci, 2),
-    recipient: parts(uci, 3),
+    reference: keptText(segment, 1),
+    sender: parts(segment, 2),
+    recipient: parts(segment, 3),
     action,
     status: statusOf(action),
-    messages: [],
-    outcome: "unknown",
-    ...errorOf(uci, 5),
+    ...errorOf(segment, 5),
   };
 }
 
-function messageResponse(ucm: Segment, segmentErrors: SegmentError[]): MessageAcknowledgement {
+const interchangeResponse = (uci: Segment): InterchangeAcknowledgement => ({
+  ...groupResponse(uci),
+  groups: [],
+  messages: [],
+  outcome: "unknown",
+});
+
+function messageResponse(
+  ucm: Segment,
+  group: string | null,
+  segmentErrors: SegmentError[],
+): MessageAcknowledgement {
   const action = keptText(ucm, 3);
   return {
     reference: keptText(ucm, 1),
     identifier: parts(ucm, 2),
     action,
     status: statusOf(action),
+    group,
     segmentErrors,
     ...errorOf(ucm, 4),
   };
@@ -713,17 +936,22 @@ function messageResponse(ucm: Segment, segmentErrors: SegmentError[]): MessageAc
 
 function withOutcome(
   head: InterchangeAcknowledgement,
+  groups: GroupAcknowledgement[],
   messages: MessageAcknowledgement[],
 ): InterchangeAcknowledgement {
   let outcome: InterchangeAcknowledgement["outcome"] = head.status;
-  // A rejected or an unknown interchange is that, whatever is said of its messages.
+  // A rejected or an unknown interchange is that, whatever is said of its groups and messages.
   if (head.status === "accepted" || head.status === "received") {
-    const any = (status: AcknowledgementStatus) =>
-      messages.some((message) => message.status === status);
-    if (any("rejected")) outcome = "partially_rejected";
-    else if (any("unknown")) outcome = "unknown";
+    const any = (wanted: AcknowledgementStatus) =>
+      groups.some(({ status }) => status === wanted) ||
+      messages.some(({ status }) => status === wanted);
+    if (any("rejected")) {
+      outcome = "partially_rejected";
+    } else if (any("unknown")) {
+      outcome = "unknown";
+    }
   }
-  return { ...head, messages, outcome };
+  return { ...head, groups, messages, outcome };
 }
 
 // --- Correlation --------------------------------------------------------------------------
@@ -766,9 +994,7 @@ export type CorrelationProblem =
   /** The interchange sent was already acknowledged by an earlier acknowledgement. */
   | "DUPLICATE_ACKNOWLEDGEMENT"
   /** The CONTRL names a message that the interchange did not have. */
-  | "UNKNOWN_MESSAGE"
-  /** The interchange had a message that the CONTRL does not name, though it accepts or partly rejects. */
-  | "MESSAGE_NOT_ACKNOWLEDGED";
+  | "UNKNOWN_MESSAGE";
 
 export interface Correlation {
   readonly acknowledgement: InterchangeAcknowledgement;
@@ -779,7 +1005,7 @@ export interface Correlation {
 
 export interface CorrelationResult {
   readonly correlations: readonly Correlation[];
-  /** The interchanges that were sent and that no acknowledgement named. */
+  /** The interchanges that were sent and that no acknowledgement accepted or rejected. */
   readonly pending: readonly SentInterchange[];
 }
 
@@ -818,6 +1044,10 @@ class SentAlike {
     );
   }
 
+  last(): SentInterchange | undefined {
+    return this.#sent.at(-1)?.one;
+  }
+
   /** The first that no acknowledgement has matched; one that is listed twice is matched once. */
   open(matched: ReadonlySet<SentInterchange>): { one: SentInterchange; at: number } | undefined {
     while (this.#next < this.#sent.length && matched.has(this.#sent[this.#next]?.one as never)) {
@@ -834,7 +1064,8 @@ const nameOf = (reference: string, sender: string, recipient: string): string =>
 /**
  * Matches acknowledgements with the interchanges that were sent, by reference and parties. Each
  * sent interchange is matched once; a second acknowledgement of it is a problem, and what no
- * acknowledgement names is `pending`.
+ * acknowledgement names is `pending`. One that only says that the interchange was received may come
+ * before the one that says what became of it, or after, and takes the place of neither.
  */
 export function correlate(
   acknowledgements: readonly InterchangeAcknowledgement[],
@@ -859,14 +1090,23 @@ export function correlate(
     const { reference, sender, recipient } = acknowledgement;
     const groups = byName.get(nameOf(reference, sender[0] ?? "", recipient[0] ?? ""));
     const fitting = [...(groups?.values() ?? [])].filter((alike) => alike.fits(acknowledgement));
+    const { outcome } = acknowledgement;
+    // Neither a receipt nor an action that nobody knows is an answer: the interchange waits for one.
+    const answers = outcome !== "received" && outcome !== "unknown";
     const [open] = fitting
       .map((alike) => alike.open(matched))
       .filter((first) => first !== undefined)
       .sort((a, b) => a.at - b.at);
     if (open !== undefined) {
-      matched.add(open.one);
+      if (answers) {
+        matched.add(open.one);
+      }
       const problems = messageProblems(acknowledgement, open.one);
       return { acknowledgement, sent: open.one, problems };
+    }
+    const last = outcome === "received" ? fitting.at(-1)?.last() : undefined;
+    if (last !== undefined) {
+      return { acknowledgement, sent: last, problems: [] };
     }
     const problem =
       fitting.length > 0
@@ -888,17 +1128,10 @@ function messageProblems(
   if (known === undefined) {
     return problems;
   }
-  const named = new Set(acknowledgement.messages.map((message) => message.reference));
+  // A message that is not named is no problem: it shares the fate of the interchange.
   const knownSet = new Set(known);
   if (acknowledgement.messages.some((message) => !knownSet.has(message.reference))) {
     problems.push("UNKNOWN_MESSAGE");
-  }
-  if (
-    acknowledgement.status === "accepted" &&
-    acknowledgement.messages.length > 0 &&
-    known.some((reference) => !named.has(reference))
-  ) {
-    problems.push("MESSAGE_NOT_ACKNOWLEDGED");
   }
   return problems;
 }

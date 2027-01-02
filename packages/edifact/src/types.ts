@@ -56,6 +56,8 @@ export const ParseIssueCode = {
   InvalidCharacter: "INVALID_CHARACTER",
   /** UNB names a character set, or an encoding of it, that is not supported. */
   UnsupportedCharset: "UNSUPPORTED_CHARSET",
+  /** UNB names UNOA, and a value has other printable characters of ASCII. A warning. */
+  OutsideUnoa: "CHARACTER_OUTSIDE_UNOA",
   /** UNB names a character set of Western Europe, and a value is probably UTF-8. A warning. */
   SuspectEncoding: "SUSPECT_ENCODING",
   /** A UTF-8 byte order mark stands before the interchange, and UNB names another set. */

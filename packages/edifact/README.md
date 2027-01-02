@@ -177,7 +177,9 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
 | `SEGMENT_TOO_LONG` | A segment has more than 65,536 bytes, tag and terminator included. |
 | `TOO_MANY_RECORDS` | The file has more than 1,000,000 messages and runs of segments between messages; or, for `validate` with `summary` and `acknowledge`, more than 100,000 interchanges and messages together. |
 | `TOO_MANY_ISSUES` | `validate`: the file has more than 1,000,000 issues. |
-| `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 100,000 `UCI`, `UCM`, `UCS` and `UCD` segments together. |
+| `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 100,000 `UCI`, `UCF`, `UCM`, `UCS` and `UCD` segments together. |
+| `ACKNOWLEDGEMENT_NOT_WHOLE` | `readContrl`: the envelopes of the file say that a part of it is missing or out of its place: no `UNT` or `UNZ`, a count or a reference that is wrong or not there, a segment outside the messages, a message without a type. |
+| `RESPONSE_OF_NOTHING` | `readContrl`: a CONTRL message, or a segment of one, does not say what it answers: no `UCI` is above it, or no `UCM` for a `UCS` or a `UCD`. |
 
 ### Limits
 
@@ -550,13 +552,13 @@ const { interchanges, report } = acknowledge(bytes, {
 for (const { summary, outcome, contrl, notAnswered } of interchanges) {
   outcome; // "accepted", "partially_rejected" or "rejected"
   contrl; // the CONTRL as bytes, or null: see notAnswered
-  notAnswered; // null, "not_requested" (UNB 0031 is not 1) or "no_address" (nobody to answer to)
+  notAnswered; // null, or why there is none: "not_requested", "no_address", "only_acknowledgements"
 }
 
 // A CONTRL came in: what does it say, and about which interchange that we sent?
 const [ours] = validate(sentBytes, { summary: true }).interchanges;
 const sent = [sentFrom(ours)].filter((one) => one !== null); // null: no reference or parties
-// complete: the file was read whole; if not, `stopped` is the error that says why, and where.
+// complete: the file was read whole, and all of it understood; if not, `stopped` says why, and where.
 const { acknowledgements, complete, stopped } = readContrl(contrlBytes);
 const { correlations, pending } = correlate(acknowledgements, sent);
 ```
@@ -567,40 +569,46 @@ same as data to change before it is written with `serializeData`). The layout is
 CONTRL samples of the corpus, and the generated CONTRL is, byte for byte, the sample for the
 interchange it answers (a test for each of the four): `UNB` (sender and recipient swapped, its own
 reference, date and time), `UNH` (`CONTRL:D:3:UN` in syntax 3, which answers versions 1 and 2 too,
-`CONTRL:4:2:UN` in syntax 4), `UCI`
-(the reference, sender and recipient of the interchange answered, and the action), one `UCM` for
-each message (reference, identifier, action), `UNT`, `UNZ`.
+`CONTRL:4:2:UN` in syntax 4), then a segment for each level, each with an action (7 accepted, 4
+rejected) and, when that level is at fault, its first error:
 
-- **Accepted**: `UCI` action 7 and every `UCM` 7.
-- **Partly rejected**: `UCI` 7; a message with an error gets `UCM` action 4, and the others 7. An
-  error in the UNH or UNT of the message goes in the `UCM`: the error code, the tag of the segment
-  and the position of the element (`element`, or `element:component`). An error in a segment of
-  the body is told as ISO 9735 does: a `UCS` with the position of the segment in the message (UNH
-  is 1) and, when the segment as a whole is at fault, the error code; when a data element is, a
-  `UCS` with the position only and a `UCD` with the error code and the position of the element.
-  Only the first error of a message is told.
+| Segment | About | The errors it tells |
+| --- | --- | --- |
+| `UCI` | The interchange: its reference, sender and recipient | UNA, UNB and UNZ, a file that is cut off, groups and messages mixed |
+| `UCF` | A group, when there are some: its reference and its parties | UNG and UNE |
+| `UCM` | A message: its reference and its type | UNH and UNT |
+| `UCS` | A segment in the body of the message above, by its position | One of the segment as a whole: missing, unknown, repeated too often |
+| `UCD` | A data element of the segment above, by its position | One of the data element |
+
+- **What is rejected takes what is below it**: a rejected `UCI` has nothing after it, and a rejected
+  `UCF` no `UCM`. What is accepted names what is below it, accepted or rejected. An interchange with
+  groups is answered by its groups.
 - **Positions are counted as the acknowledgement counts them (#541)**, not as the issues do: the
-  data element position (in `UCI`, `UCM` and `UCD`) counts the segment tag as 1, so the first data
-  element after the tag is 2, one more than the `element` of an issue; the component position
-  counts the first component as 1. A missing segment is placed at the last segment processed
-  before the place where it was expected (an issue names the segment found there, the next one).
-  `readContrl` takes the element position back to the issues' numbering, one less, so that a
-  partner's CONTRL is shown as Libredi counts (0 is the tag itself).
-- **Rejected**: the interchange itself has an error (its UNB, UNG, UNE or UNZ, a file that is cut
-  off, an unsupported syntax version): `UCI` action 4, the first error (the tag of the segment is
-  said only when it is a service segment), and no `UCM`. A file that is cut off or stops being
-  readable rejects the interchange it stopped in; if every interchange before it was whole, it is a
-  new one, which is rejected without a record of what it was (`notAnswered: "no_address"`).
-- **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or not
-  at all, as the worker does. Every interchange answered is rejected, whatever its own validation
-  says: `UCI` action 4, with the interchange's own first error if it has one, and a `UCM` only for
-  the messages at fault, which say why as above. A message without fault is not accepted: a
-  rejected interchange rejects all of its messages, and the partner sends it again whole.
+  data element position counts the segment tag as 1, so the first data element after the tag is 2,
+  one more than the `element` of an issue; the component position counts the first component as 1,
+  and syntax 4 adds the repetition. `UNH` is segment 1 of its message, and a segment that is missing
+  is placed at the last one processed before it (an issue names the next one). `readContrl` takes the
+  element position back to the issues' numbering, one less, so that a partner's CONTRL is shown as
+  Libredi counts (0 is the tag itself).
+- **A file that cannot be read to its end** rejects the interchange it stopped in, for the UNZ that
+  it lacks; if every interchange before it was whole, it is a new one, which is rejected without a
+  record of what it was (`notAnswered: "no_address"`).
+- **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or
+  not at all, as the worker does. Every interchange answered is rejected, whatever its own
+  validation says: `UCI` action 4, with the interchange's own first error if it has one, and below
+  it only the groups and the messages at fault, each with its own error. A message without fault is
+  not accepted: a rejected interchange rejects all of its messages, and the partner sends it again
+  whole.
 - **UNB 0031 is honoured**: a CONTRL is written for an interchange whose UNB asks for one (its ninth
-  element, 0031, is `1`; any other value, or none, does not); without that `contrl()` gives null
-  and `notAnswered` is `"not_requested"`, unless `always: true`. An interchange whose UNB does not
-  say who sent it or who it is for cannot be answered either (`"no_address"`). It is `rejected`
-  all the same, and its `summary` is there to log.
+  element is `1`). With `2`, of syntax 4, the sender only wants to know that it arrived: a `UCI` with
+  action 8, or the rejection when there is one. Otherwise `contrl()` gives null and `notAnswered` is
+  `"not_requested"`, unless `always: true`. An interchange whose UNB does not say who sent it or who
+  it is for cannot be answered either (`"no_address"`). It is `rejected` all the same, and its
+  `summary` is there to log.
+- **An acknowledgement is not acknowledged**: an interchange that holds CONTRL messages only is never
+  answered (`"only_acknowledgements"`), whatever it asks and whatever is wrong with it, or two
+  systems would answer each other for ever. One with other messages too is answered for
+  those. An error in a CONTRL message is in the report and in the `outcome`, for the receiver.
 - **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is 1 to 5,
   or T: `summary.testIndicator`) is marked too. `test: true` marks the others, for a
   receiver whose every file is a test, as the worker's in the test environment.
@@ -608,19 +616,36 @@ each message (reference, identifier, action), `UNT`, `UNZ`.
   version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and
   come from `now`; one line feed follows each segment, as in the corpus (`lineBreak`). Values taken
   from the interchange answered are copied as they came, with `?` for a character that the set of
-  the CONTRL cannot hold. The `reference` of the CONTRL and `now` are checked: a reference that the
-  set does not allow, or a date that is not one, is a `RangeError`.
-- **The error codes** (UCI/UCM/UCS/UCD, `0085`) are in one module, `syntax-errors.ts`:
-  `CONTRL_ERROR_CODES` for what is written, `DEFAULT_CONTRL_ERROR_CODE` (12) for an issue the
-  table does not know, and `SYNTAX_ERROR_WORDS` (`syntaxErrorWords`) for what a code means when a
-  CONTRL is read, the worker's included, so that writing and reading agree. A value too long is 39
-  and too short 40, a segment or data element repeated too often 35 (a segment group would be 36,
-  which an issue does not tell apart yet), a character of the wrong type 37. The words are
-  Libredi's own (ADR 7). **28 and 29 are those of the corpus, 39 the one a partner's translator
-  expects, and 22, 23, 32, 35, 36 and 37 were checked against the service code list; the other
-  values are written from memory of ISO 9735.** Check them before relying on a CONTRL in
-  production, and change the table, its tests and the corpus together. The `UCS` and `UCD` layout
-  is from memory too, and the four samples have none.
+  the CONTRL cannot hold, and at the end of one that is cut to its place. The `reference` of the
+  CONTRL and `now` are checked: a reference that the set does not allow, or a date that is not one,
+  is a `RangeError`.
+- **The error codes** (`0085`) are in one module, `syntax-errors.ts`: `CONTRL_ERROR_CODES` for what
+  is written, `DEFAULT_CONTRL_ERROR_CODE` (18, an error that is not specified) for an issue that no
+  code describes, such as a limit of Libredi, and `SYNTAX_ERROR_WORDS` (`syntaxErrorWords`) for what
+  a code means when a CONTRL is read, the worker's included, so that writing and reading agree. The
+  words are Libredi's own (ADR 7). The codes and the layout were checked on 2027-01-01 against what
+  the joint working group of ISO and UN/ECE publishes of the syntax.
+
+**Reading (#50).** `readContrl(bytes)` gives one acknowledgement per `UCI`, with the groups and the
+messages it names, each with its action and its error, and an `outcome`:
+
+- `accepted`: what is not named is accepted too, since a partner may name only what it rejects;
+- `partially_rejected`: a group or a message is rejected. The messages of a rejected group are
+  rejected with it, and are often not named;
+- `rejected`; `received` (action 8), which says nothing of what became of it;
+- `unknown`: an action is none of 4, 7 and 8. It could be a rejection.
+
+A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is when
+the envelopes say that something is missing, or cannot tell (no UNT or UNZ, a count or a reference
+that is wrong or not there), and when a part does not say what it answers. Do not apply such a file
+without a person: what is missing could reject what the rest accepts. A cut between two whole
+interchanges cannot be seen. Segments that no CONTRL has are passed over, and a file without a CONTRL
+is `complete`, with no acknowledgement.
+
+`correlate(acknowledgements, sent)` finds the interchange that each one answers, by its reference and
+its parties (`UNKNOWN_INTERCHANGE`, `PARTIES_DIFFER`), once: a second answer is a
+`DUPLICATE_ACKNOWLEDGEMENT`, and a receipt or an unknown action is no answer, before or after one. A
+message that was not sent is `UNKNOWN_MESSAGE`. What nothing accepted or rejected is `pending`.
 
 ## Character sets
 
@@ -638,6 +663,11 @@ The first component of S001 in UNB names the character set of the values:
 
 - A byte that the set does not have is an issue, `INVALID_CHARACTER`, at that byte; it is never read
   as something else. When the byte is part of a character of UTF-8, the message shows which.
+- UNOA is the set that most translators name, and many senders leave it there and write names in
+  lowercase letters. What UNOA lacks of the printable ASCII is the same in every set, so it is read,
+  with a warning, `CHARACTER_OUTSIDE_UNOA`, once per interchange (#933). The engine never writes it:
+  `serializeData` refuses it in UNOA, and the CONTRL that answers such an interchange is in UNOB when
+  its references or its parties have some.
 - A file often names UNOC and is written in UTF-8. The bytes of "é" in UTF-8 are two letters of
   ISO 8859-1, so nothing is invalid and the value reads "Ã©": that is `SUSPECT_ENCODING`, a warning,
   once per interchange (UNOC, UNOK and UNOL). The value is still read as UNB says. It is a guess: a
@@ -791,18 +821,22 @@ part of the checks of a pull request) has [StAEDI](https://github.com/xlate/stae
 - the sample corpus, valid and invalid;
 - the fixtures of the reference flows (`examples/flows/*/fixtures/*.edi`);
 - what the engine **writes**: the interchange `buildInterchange` makes back from each valid sample
-  but CONTRL (`oracle/oracle.ts build`, as the document tests do).
+  but CONTRL (`oracle/oracle.ts build`, as the document tests do);
+- 2,000 interchanges written at random, others every night (`oracle/generated.ts`): any service
+  characters, versions 1 to 4, UNOA to UNOC, groups, and one fault of the envelope in a third of
+  them. `LIBREDI_ORACLE_SEED` gives the files of an earlier run again.
 
 StAEDI is given no message schema (they would come from the UN directories, which the repository
 does not hold, [ADR 7](../../docs/adr/0007-standards-licensing.md)), so it judges the file and the
 envelopes: the service string, the characters, a file cut short, the values of UNB, and the counts
 and references of UNT, UNE and UNZ. `oracle/oracle.ts compare` puts both verdicts in the same words
 (`count@UNT`, `character@NAD`, `end-of-file`...) and, when both read the whole file, compares every
-segment and element (trailing empty components and elements aside). It reads each file in the
-encoding its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
+segment and element (trailing empty components and elements aside). Of the files written at random
+it compares the verdict, accepted or refused, and the segments. It reads each file in the encoding
+its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
 
-When this was written, 59 of the 65 files agreed in full; the 6 others are the UNOW files, and
-each difference is listed with its reason in
+On 2027-01-02, 66 of the 72 other files agreed in full, and all of 10,000 written at random; the 6
+are the UNOW files, and each difference is listed with its reason in
 [`oracle/known-differences.json`](oracle/known-differences.json): all three are limits of StAEDI
 (no UNOW in its syntax 4 control schema, no character outside the Basic Multilingual Plane, and
 malformed UTF-8 replaced without a word). A difference that is not listed,

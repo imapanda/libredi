@@ -138,9 +138,18 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A character is not allowed in the character set",
     meaning:
-      "A value holds a byte that the character set named in UNB does not allow, such as a lowercase letter in UNOA, a control character (a line break inside a segment is one), or a broken UTF-8 sequence in UNOW.",
-    message: 'Invalid character in UNOA: "p" is not a character of UNOA.',
-    hint: "Re-encode the file in the character set that UNB declares, or declare a wider one in UNB: UNOB for lowercase letters, UNOC for Western European accents, UNOW (UTF-8) for any character.",
+      "A value holds a byte that the character set named in UNB does not allow, such as an accented letter in UNOB, a control character (a line break inside a segment is one), or a broken UTF-8 sequence in UNOW.",
+    message: "Invalid character in UNOB: byte 0xC9 is not a character of UNOB.",
+    hint: "Re-encode the file in the character set that UNB declares, or declare a wider one in UNB: UNOC for Western European accents, UNOW (UTF-8) for any character.",
+  },
+  CHARACTER_OUTSIDE_UNOA: {
+    layer: "tokenizer",
+    severity: "warning",
+    title: "UNB names UNOA, and the values have other characters",
+    meaning:
+      "UNOA has capital letters, digits and some signs, and a value has a lowercase letter, or a sign such as # or @. Many senders leave UNOA in UNB and write names as they are. The character is the same in every character set, so the value is read as it was meant. Reported once per interchange, at the first value.",
+    message: 'UNB names UNOA, which does not have "p": the value is read as it is written.',
+    hint: "Nothing is lost. Ask the sender to name UNOB, which has lowercase letters; a strict flow can make this an error.",
   },
   UNSUPPORTED_CHARSET: {
     layer: "tokenizer",
@@ -569,6 +578,8 @@ export interface IssueDraft {
   /** The message and the hint, when the finder has better ones than the catalogue's. */
   readonly message?: string;
   readonly hint?: string;
+  /** The segment opens a group of segments, and it is the group that the issue is about. */
+  readonly group?: boolean;
   /** Fills `{unit}` of a message. */
   readonly unit?: string;
   /** Fills `{name}` of a message: how the registry names the element, "quantity (6060)". */

@@ -153,6 +153,7 @@ export class StructureChecker {
     this.#sink.add(
       {
         code: "TOO_MANY_REPETITIONS",
+        group: node.kind === "group",
         segment: number,
         tag: node.tag,
         expected: node.max === 1 ? "1 occurrence" : `${node.max} occurrences`,

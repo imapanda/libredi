@@ -73,7 +73,7 @@ that stays unavailable makes the promotion answer 503 with the reason, never a p
 | `TRANSLATOR_ARCHIVE_TIMEOUT_MS` | `10000` | Most time for one read or one write of the archive, 10 to 25000 |
 | `TRANSLATOR_MAX_IN_FLIGHT` | 32 × pool size | Calls held at once, running or waiting for their turn, 1 to 1024; the next one is a 503 |
 | `TRANSLATOR_MAX_WAIT_MS` | `5000` | Longest a call waits for its turn, up to 25000; then it is a 503 |
-| `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive, at most 64 MiB |
+| `TRANSLATOR_MAX_INPUT_BYTES` | 8 MiB | Largest input read from the archive, at most 64 MiB. The default holds the document of the largest EDIFACT message that the worker reads, about 4 MB: more is of use only for a large file of an ERP |
 
 A wrong value, or one out of its bounds, stops the service at start. The times stay under the 30 s
 after which the worker gives a call up and sends it again; the calls to the archive of one document

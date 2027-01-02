@@ -263,6 +263,8 @@ function utf8Letter(bytes: Uint8Array, start: number, end: number): number {
 
 /** What {@link CharacterChecker.scan} returns for a value that is valid and probably in UTF-8. */
 export const SUSPECT = -2;
+/** ... and for one that has printable ASCII that UNOA lacks: there is one way to read it. */
+export const OUTSIDE = -3;
 
 /**
  * Checks values against a character set, for one interchange: the table of valid bytes is made
@@ -270,8 +272,8 @@ export const SUSPECT = -2;
  */
 export class CharacterChecker {
   readonly set: CharacterSet;
-  /** After {@link scan} returned `SUSPECT`: the offset of the first character that is probably UTF-8. */
-  suspectAt = -1;
+  /** After {@link scan} returned `SUSPECT` or `OUTSIDE`: the offset of the first such character. */
+  notedAt = -1;
   readonly #valid: Uint8Array;
   readonly #latin: boolean;
 
@@ -293,7 +295,7 @@ export class CharacterChecker {
       if (valid[bytes[i] as number] === 0) {
         // Not plainly valid: it may be all the same.
         const found = this.scan(bytes, start, end);
-        return found === SUSPECT ? -1 : found;
+        return found === SUSPECT ? -1 : found === OUTSIDE ? this.notedAt : found;
       }
     }
     return -1;
@@ -301,14 +303,19 @@ export class CharacterChecker {
 
   /**
    * {@link find}, which also returns `SUSPECT` for a value that the set allows and that is probably
-   * UTF-8 (in a set of Western Europe): one number to test for a value with nothing to say.
+   * UTF-8 (in a set of Western Europe), and `OUTSIDE` for one that only has characters of ASCII that
+   * UNOA lacks: one number to test for a value with nothing to say.
    */
   scan(bytes: Uint8Array, start: number, end: number): number {
     const valid = this.#valid;
     if (this.set !== "UNOW") {
       for (let i = start; i < end; i++) {
         if (valid[bytes[i] as number] === 0) {
-          return this.#latin ? this.#look(bytes, start, i, end) : i;
+          return this.#latin
+            ? this.#look(bytes, start, i, end)
+            : this.set === "UNOA"
+              ? this.#beyond(bytes, i, end)
+              : i;
         }
       }
       return -1;
@@ -343,8 +350,20 @@ export class CharacterChecker {
         return i;
       }
     }
-    this.suspectAt = utf8Letter(bytes, start, end);
-    return this.suspectAt < 0 ? -1 : SUSPECT;
+    this.notedAt = utf8Letter(bytes, start, end);
+    return this.notedAt < 0 ? -1 : SUSPECT;
+  }
+
+  /** The rest of a scan in UNOA, from a byte it lacks: one that no part of ASCII has is worse. */
+  #beyond(bytes: Uint8Array, from: number, end: number): number {
+    for (let i = from; i < end; i++) {
+      const byte = bytes[i] as number;
+      if (byte < 0x20 || byte > 0x7e) {
+        return i;
+      }
+    }
+    this.notedAt = from;
+    return OUTSIDE;
   }
 }
 

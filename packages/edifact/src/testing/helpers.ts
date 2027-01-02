@@ -85,3 +85,12 @@ export function failure(input: Uint8Array | string, batchSize?: number): Tokeniz
   }
   return error;
 }
+
+/** An interchange of one CONTRL message with these segments, and the counts that make it whole. */
+export function contrlOf(body: string, unb = "UNB+UNOA:3+THEM+US+300101:0830+C1'"): string {
+  let segments = 2;
+  for (let at = body.indexOf("'"); at !== -1; at = body.indexOf("'", at + 1)) {
+    segments++;
+  }
+  return `${unb}UNH+1+CONTRL:D:3:UN'${body}UNT+${segments}+1'UNZ+1+C1'`;
+}

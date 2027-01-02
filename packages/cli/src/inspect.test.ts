@@ -826,6 +826,92 @@ describe("the JSON", () => {
     expect((await json(`${UNB}${MSG}UNZ+1+R1'`)).acknowledgements).toEqual([]);
   });
 
+  it("gives the groups, their errors with them, and the group of each message", async () => {
+    const group = (reference: string, count: number) =>
+      `UNG+ORDERS+A:1+B:1+301015:0830+${reference}+UN+D:96A'${MSG}UNE+${count}+${reference}'`;
+    const file = `${UNB}${group("G1", 1)}${group("G2", 2)}UNZ+2+R1'`;
+    const interchange = must((await json(file)).interchanges[0]);
+    expect(interchange).toMatchObject({
+      errorCount: 0,
+      groups: [
+        {
+          reference: "G1",
+          sender: { id: "A", qualifier: "1", address: null },
+          firstSegment: 2,
+          errorCount: 0,
+          firstError: null,
+        },
+        { reference: "G2", errorCount: 1, firstError: { code: "UNE_COUNT_MISMATCH", tag: "UNE" } },
+      ],
+      messages: [
+        { reference: "1", group: 0 },
+        { reference: "1", group: 1 },
+      ],
+    });
+    expect(must((await json(`${UNB}${MSG}UNZ+1+R1'`)).interchanges[0])).toMatchObject({
+      groups: [],
+      messages: [{ group: null }],
+    });
+
+    const { out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toContain("  Group 1: G1, A:1 -> B:1\n  Group 2: G2, A:1 -> B:1  [1 error]\n");
+    expect(out).toMatch(/Message 2: ORDERS D\.96A \(UN\), reference 1, group 2/);
+  });
+
+  it("says which groups a CONTRL rejects, for a person and for a program", async () => {
+    const file = `${UNB}UNH+1+CONTRL:D:3:UN'UCI+R9+B:1+A:1+7'UCF+G1+A:1+B:1+4+29+UNE+2'UCF+G2+A:1+B:1+7'UCM+1+ORDERS:D:96A:UN+7'UNT+6+1'UNZ+1+R1'`;
+    expect((await json(file)).acknowledgements).toMatchObject([
+      {
+        outcome: "partially_rejected",
+        groups: [{ reference: "G1", status: "rejected", code: "29" }, { reference: "G2" }],
+        messages: [{ reference: "1", group: "G2" }],
+      },
+    ]);
+    const { out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toContain(
+      [
+        "  Interchange R9 (B:1 -> A:1): partially rejected",
+        "    Group G1: rejected, error 29 in UNE",
+        "    Group G2: accepted",
+        "    Message 1 of group G2: accepted",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("reads a valid file of more messages than a service answers for", async () => {
+    const n = 100_001;
+    const file = `${UNB}${"UNH+1+ORDERS:D:96A:UN'UNT+2+1'".repeat(n)}UNZ+${n}+R1'`;
+    const { status, out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toContain(`${n} messages`);
+    expect(status).toBe(0);
+  }, 60_000);
+
+  it("says when a CONTRL is not whole, or has a part that answers nothing", async () => {
+    const file = `${UNB}UNH+1+CONTRL:D:3:UN'UCM+1+ORDERS:D:96A:UN+4+12'UCI+R9+B:1+A:1+7'UNT+4+1'UNZ+1+R1'`;
+    const report = await json(file);
+    expect(report.acknowledgements).toMatchObject([{ reference: "R9", outcome: "accepted" }]);
+    expect(report.acknowledgementsStopped).toMatchObject({
+      code: "RESPONSE_OF_NOTHING",
+      segment: 3,
+      tag: "UCM",
+      line: 1,
+    });
+    const { out } = await cli(["inspect", "-", "--no-tree"], {
+      stdin: new TextEncoder().encode(file),
+    });
+    expect(out).toMatch(
+      /Not all of it could be read: The UCM segment here .* \(line 1, column \d+\)/,
+    );
+    expect((await json(`${UNB}${MSG}UNZ+1+R1'`)).acknowledgementsStopped).toBeNull();
+  });
+
   it("names the registries it used", async () => {
     const { out } = await cli([
       "inspect",

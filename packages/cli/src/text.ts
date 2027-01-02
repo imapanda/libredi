@@ -1,6 +1,8 @@
 import {
+  type ContrlReading,
+  type ErrorReport,
   formatIssue,
-  type InterchangeAcknowledgement,
+  type GroupSummary,
   type InterchangeSummary,
   type MessageSummary,
   type Segment,
@@ -61,6 +63,13 @@ function interchangeLine(interchange: InterchangeSummary): string {
   ].join(" ");
 }
 
+/** The groups of an interchange (UNG), which hold its messages. */
+function* groupLines(groups: readonly GroupSummary[]): Generator<string> {
+  for (const [index, group] of groups.entries()) {
+    yield `  Group ${index + 1}: ${plain(group.reference)}, ${party(group.sender)} -> ${party(group.recipient)}${problems(group.errorCount)}\n`;
+  }
+}
+
 function messageLine(number: number, message: MessageSummary, segments: number | null): string {
   const [type = "?", version = "", release = "", agency = ""] = message.identifier;
   const kind = [
@@ -70,8 +79,9 @@ function messageLine(number: number, message: MessageSummary, segments: number |
   ]
     .filter((part) => part !== "")
     .join(" ");
+  const group = message.group === null ? "" : `, group ${message.group + 1}`;
   const size = segments === null ? "" : `, ${count(segments, "segment")}`;
-  return `  Message ${number}: ${plain(kind)}, reference ${plain(message.reference)}${size}${problems(message.errorCount)}`;
+  return `  Message ${number}: ${plain(kind)}, reference ${plain(message.reference)}${group}${size}${problems(message.errorCount)}`;
 }
 
 /** The number of the segment in a column, then its tag (indented under its message) and values. */
@@ -80,20 +90,26 @@ function segmentLine(segment: Segment, indent: string): string {
   return `${line.trimEnd()}\n`;
 }
 
-function* acknowledgements(found: readonly InterchangeAcknowledgement[]): Generator<string> {
+/** The error that a CONTRL gives for an interchange, a group or a message. */
+function reason({ code, segment }: ErrorReport): string {
+  return code === null
+    ? ""
+    : `, error ${plain(code)}${segment === null ? "" : ` in ${plain(segment)}`}`;
+}
+
+function* acknowledgements({ acknowledgements, stopped }: ContrlReading): Generator<string> {
   yield "\nAcknowledgements (CONTRL)\n";
-  for (const one of found) {
-    const error =
-      one.code === null
-        ? ""
-        : `, error ${plain(one.code)}${one.segment === null ? "" : ` in ${plain(one.segment)}`}`;
-    yield `  Interchange ${plain(one.reference)} (${party(one.sender)} -> ${party(one.recipient)}): ${one.outcome.replace("_", " ")}${error}\n`;
+  if (stopped !== null) {
+    yield `  Not all of it could be read: ${plain(stopped.detail)} (line ${stopped.line}, column ${stopped.column})\n`;
+  }
+  for (const one of acknowledgements) {
+    yield `  Interchange ${plain(one.reference)} (${party(one.sender)} -> ${party(one.recipient)}): ${one.outcome.replace("_", " ")}${reason(one)}\n`;
+    for (const group of one.groups) {
+      yield `    Group ${plain(group.reference)}: ${group.status}${reason(group)}\n`;
+    }
     for (const message of one.messages) {
-      const why =
-        message.code === null
-          ? ""
-          : `, error ${plain(message.code)}${message.segment === null ? "" : ` in ${plain(message.segment)}`}`;
-      yield `    Message ${plain(message.reference)}: ${message.status}${why}\n`;
+      const group = message.group === null ? "" : ` of group ${plain(message.group)}`;
+      yield `    Message ${plain(message.reference)}${group}: ${message.status}${reason(message)}\n`;
     }
   }
 }
@@ -103,7 +119,7 @@ export function* textReport(
   head: Head,
   report: ValidationReport,
   events: Iterable<Event>,
-  found: readonly InterchangeAcknowledgement[],
+  found: ContrlReading | null,
 ): Generator<string> {
   yield `${plain(head.file)}: ${count(head.bytes, "byte")}, ${count(report.interchanges.length, "interchange")}, ${count(report.messageCount, "message")}\n`;
   const tail = [
@@ -145,6 +161,7 @@ export function* textReport(
     switch (event.kind) {
       case "interchange":
         yield `${interchangeLine(event.interchange)}\n`;
+        yield* groupLines(event.interchange.groups);
         break;
       case "message":
         yield `${messageLine(event.number, event.message, event.segments?.length ?? null)}\n`;
@@ -159,7 +176,7 @@ export function* textReport(
         break;
     }
   }
-  if (found.length > 0) {
+  if (found !== null) {
     yield* acknowledgements(found);
   }
 }

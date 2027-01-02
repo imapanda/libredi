@@ -218,8 +218,8 @@ to send both again. A replay fails the same way.
 
 An acknowledgement gives an action (0083) for each interchange it answers, and for the messages of
 it: 7 accepted, 4 rejected, 8 received. The worker applies none of a CONTRL that gives another one,
-or none, or that says something of no interchange (a UCM before any UCI): it could be a rejection.
-The interchanges you sent still wait for their acknowledgement.
+or none, or that does not say what it answers (a UCM before any UCI, a UCS before any UCM): it could
+be a rejection. The interchanges you sent still wait for their acknowledgement.
 
 Message: The CONTRL cannot be understood: the action it gives for interchange IC000900, or for a
 message of it, is not accepted (7), rejected (4) or received (8). Nothing of it is applied. Ask the

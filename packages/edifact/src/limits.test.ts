@@ -11,7 +11,7 @@ import {
   validate,
 } from "./index.ts";
 import { readSample, samples } from "./testing/corpus.ts";
-import { bytesOf } from "./testing/helpers.ts";
+import { bytesOf, contrlOf } from "./testing/helpers.ts";
 import { LIMIT_FILES, type LimitResult } from "./testing/limits-run.ts";
 
 /*
@@ -39,8 +39,8 @@ describe("a file of a few megabytes made of one thing only", () => {
     // The last one begins an interchange that is not read, and is counted as such.
     interchanges: { stop: "TOO_MANY_RECORDS", records: 100_001 },
     messages: { stop: "TOO_MANY_RECORDS", records: 100_000 },
-    "units of four bytes": { stop: "TOO_MANY_RECORDS", stopped: "TOO_MANY_RECORDS" },
-    "groups of nothing": { stop: "TOO_MANY_ISSUES" },
+    "units of four bytes": { stop: "TOO_MANY_RECORDS", parse: "TOO_MANY_RECORDS" },
+    "groups of nothing": { stop: "TOO_MANY_RECORDS" },
     "long values of an envelope": { stop: null },
     "long values of a CONTRL": { stop: null, stopped: null },
     "invalid characters": { stop: "TOO_MANY_ISSUES" },
@@ -90,8 +90,7 @@ describe("the work for a CONTRL grows as its size", () => {
     return count;
   }
 
-  const file = (body: string) =>
-    bytesOf(`UNB+UNOA:3+S:14+R:14+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${body}UNT+1+1'UNZ+1+C1'`);
+  const file = (body: string) => bytesOf(contrlOf(body));
 
   it.each([
     ["UCD", "UCI+1+A+B+7'UCM+1+A+4'UCS+2'", "UCD+12+3:1'"],
@@ -121,8 +120,8 @@ describe("the work for a CONTRL grows as its size", () => {
         position: 3,
         code: null,
         elements: [
-          { code: "12", element: 1, component: 1 },
-          { code: "39", element: 2, component: null },
+          { code: "12", element: 1, component: 1, repetition: null },
+          { code: "39", element: 2, component: null, repetition: null },
         ],
       },
     ]);
@@ -169,9 +168,7 @@ describe("what is kept of a file", () => {
   it("is, of a CONTRL, its references whatever their length up to there", () => {
     const reference = "R".repeat(100);
     const body = `UCI+${reference}+A+B+7'UCM+${reference}TOO-LONG+ORDERS:D:96A:UN+7'`;
-    const [answer] = readContrl(
-      bytesOf(`UNB+UNOA:3+A+B+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${body}UNT+4+1'`),
-    ).acknowledgements;
+    const [answer] = readContrl(bytesOf(contrlOf(body))).acknowledgements;
     expect(answer?.reference).toBe(reference);
     expect(answer?.messages[0]?.reference).toBe(reference);
   });
@@ -191,6 +188,14 @@ describe("the records of a summary", () => {
       code: "TOO_MANY_RECORDS",
       position: { segment: 2 * MOST, tag: "UNH" },
     });
+    // Whoever asks for more gets it, up to what the parser reads.
+    const more = validate(bytesOf(messages(MOST)), { summary: true, maxRecords: MOST + 1 });
+    expect(more).toMatchObject({ valid: true, complete: true, messageCount: MOST });
+    for (const maxRecords of [0, 1.5, 1_000_001, Number.NaN]) {
+      expect(() => validate(bytesOf(messages(1)), { summary: true, maxRecords })).toThrow(
+        RangeError,
+      );
+    }
     // Without a summary nothing is kept, and the file is checked to its end.
     expect(validate(bytesOf(messages(MOST)))).toMatchObject({ valid: true, messageCount: MOST });
   });
@@ -222,6 +227,8 @@ describe("the work to match acknowledgements grows with their number", () => {
       segment: null,
       element: null,
       component: null,
+      repetition: null,
+      groups: [],
     });
     const work = (n: number): number => {
       const all = Array.from({ length: n }, (_unused, i) => i);
@@ -252,9 +259,7 @@ describe("the work to match acknowledgements grows with their number", () => {
         }),
       );
       const file = `UCI+1+US:ZZ+THEM:14+7'`.repeat(n);
-      const { acknowledgements } = readContrl(
-        bytesOf(`UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${file}UNT+3+1'`),
-      );
+      const { acknowledgements } = readContrl(bytesOf(contrlOf(file)));
       reads = 0;
       const { correlations, pending } = correlate(acknowledgements, sent);
       expect(correlations.every((c) => c.problems[0] === "PARTIES_DIFFER")).toBe(true);
@@ -277,9 +282,7 @@ describe("the work to match acknowledgements grows with their number", () => {
     const answers = ["US:1", "US:14", "US", "US:14", "US:14"].map(
       (sender) => `UCI+1+${sender}+THEM+7'`,
     );
-    const { acknowledgements } = readContrl(
-      bytesOf(`UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'${answers.join("")}UNT+3+1'`),
-    );
+    const { acknowledgements } = readContrl(bytesOf(contrlOf(answers.join(""))));
     const { correlations } = correlate(acknowledgements, sent);
     expect(correlations.map((c) => c.sent?.messages?.[0])).toEqual([
       "M1",
@@ -292,9 +295,9 @@ describe("the work to match acknowledgements grows with their number", () => {
 
   it("and matches once an interchange that is listed twice", () => {
     const sent = { reference: "1", sender: "US", recipient: "THEM" };
-    const [answer] = readContrl(
-      bytesOf("UNB+UNOA:3+THEM+US+300101:0830+C1'UNH+1+CONTRL:D:3:UN'UCI+1+US+THEM+7'UNT+3+1'"),
-    ).acknowledgements as [InterchangeAcknowledgement];
+    const [answer] = readContrl(bytesOf(contrlOf("UCI+1+US+THEM+7'"))).acknowledgements as [
+      InterchangeAcknowledgement,
+    ];
     const { correlations, pending } = correlate([answer, answer], [sent, sent]);
     expect(correlations.map((c) => c.problems)).toEqual([[], ["DUPLICATE_ACKNOWLEDGEMENT"]]);
     expect(pending).toEqual([]);

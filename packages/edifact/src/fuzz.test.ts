@@ -425,7 +425,8 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
           // without one has that one error and nothing to sum up.
           const inSummary = report.interchanges.reduce(
             (n, one) =>
-              n + one.errorCount + one.messages.reduce((m, message) => m + message.errorCount, 0),
+              [...one.groups, ...one.messages].reduce((m, part) => m + part.errorCount, n) +
+              one.errorCount,
             0,
           );
           const nothing = report.issues[0]?.code === "NO_INTERCHANGE";

@@ -230,6 +230,18 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 
   A warning is new too, and worth a look: `SUSPECT_ENCODING` names the partners whose accents reach
   the ERP garbled.
+- **The CONTRLs your partners receive**: they say more, and a partner that reads them with a
+  program of its own may have to know. Tell those partners before you upgrade:
+  - an interchange with groups is answered with a `UCF` for each, above the `UCM`s of its messages;
+    a wrong UNG or UNE rejects its group, and no longer the whole interchange;
+  - some error codes (0085) are others: 12 for a code that is not in its list (it was 14), 33 for a
+    segment between messages (15), 36 for a group of segments repeated too often (35), 20 for a wrong
+    UNA string, and 18 where no code says what is wrong (12);
+  - an interchange that only asks for a receipt (UNB 0031 is 2, syntax version 4) now gets one, with
+    the action 8, or its rejection;
+  - a CONTRL that a partner sends is never answered, even when it asks.
+
+  Lowercase letters under UNOA, which were refused, are read (`CHARACTER_OUTSIDE_UNOA`, a warning).
 - **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
   and a partner with `active: false` still let files in. From this version on, the api takes none
   ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
