@@ -393,6 +393,57 @@ describe("the filesystem archive on a disk that fails", () => {
     });
   });
 
+  it("goes on past the folders that the disk cannot give, for who asks to be told", async () => {
+    const disk = mounted.disk;
+    const archive = await FilesystemArchive.open(ROOT);
+    for (let i = 0; i < 40; i++) await archive.put(Buffer.from(`file ${i}`));
+    const all = [...disk.files(`${ROOT}/objects`).keys()].map((path) => path.slice(-64)).sort();
+    // A folder of each level, and one that gives its names and no more, as without the right to
+    // search it.
+    const [upper, lower, names] = [all[3], all[11], all[27]] as [string, string, string];
+    const at = (sha256: string) => `${sha256.slice(0, 2)}/${sha256.slice(2, 4)}`;
+    const failing = (path: string) =>
+      Object.assign(new Error(`EIO: i/o error, ${path}`), { code: "EIO" });
+    const { readdir, lstat } = { readdir: disk.readdir.bind(disk), lstat: disk.lstat.bind(disk) };
+    disk.readdir = async (path) => {
+      if (path.endsWith(`objects/${upper.slice(0, 2)}`) || path.endsWith(`objects/${at(lower)}`)) {
+        throw failing(path);
+      }
+      return readdir(path);
+    };
+    disk.lstat = async (path) => {
+      if (path.endsWith(names)) throw failing(path);
+      return lstat(path);
+    };
+    const told: [string, string][] = [];
+    const found: string[] = [];
+    const unlisted = (path: string, error: ArchiveError) => void told.push([path, error.code]);
+    for await (const { sha256 } of archive.list({ unlisted })) found.push(sha256);
+    expect(told).toEqual(
+      [upper.slice(0, 2), at(lower), at(names)].map((path) => [`objects/${path}`, "UNAVAILABLE"]),
+    );
+    expect(found).toEqual(
+      all.filter((a) => !a.startsWith(upper.slice(0, 2)) && at(a) !== at(lower) && a !== names),
+    );
+
+    // Who does not ask has the error, whichever the folder: a list with a hole is not the list.
+    const after = async (sha256: string) => {
+      const before = `${(Number.parseInt(sha256.slice(0, 4), 16) - 1).toString(16).padStart(4, "0")}${"f".repeat(60)}`;
+      return archive.list({ after: before })[Symbol.asyncIterator]().next();
+    };
+    for (const sha256 of [upper, lower, names]) {
+      await expect(after(sha256), at(sha256)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    }
+    // And the volume that goes is not a folder that fails.
+    const listing = archive.list({ unlisted })[Symbol.asyncIterator]();
+    await listing.next();
+    mount(new CrashDisk());
+    const rest = async () => {
+      while (!(await listing.next()).done);
+    };
+    await expect(rest()).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
   it("does not bring back an object that was removed", async () => {
     const disk = mount(await existing(ORDER, OTHER));
     const archive = await FilesystemArchive.open(ROOT);
