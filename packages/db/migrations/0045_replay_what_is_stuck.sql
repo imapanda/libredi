@@ -14,6 +14,7 @@
 SET LOCAL ROLE libredi_owner;
 SET LOCAL lock_timeout = '5s';
 
+-- lint: allow contract-step: made again below; the calls of the release before find it, by its defaults
 DROP FUNCTION api.replay_message(uuid, text, text, bigint[], text, text);
 CREATE FUNCTION api.replay_message(
   p_message_id uuid,
