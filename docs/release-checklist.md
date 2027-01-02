@@ -60,8 +60,11 @@ whose files or images are missing:
    gh run list --workflow bundle.yml --limit 1 --json databaseId,headSha,createdAt,status
    ```
 
-   It is the run you just started (`createdAt`), and its `headSha` must be the commit of the release
-   pull request. If it is not, `main` moved: stop, and release the later commit in its turn.
+   It is the run you just started (`createdAt`), and its `headSha` is the commit to release. When it
+   is not that of the release pull request, `main` moved in between: the release then also holds what
+   was merged since (`git log --oneline <release pull request>..<headSha>`). Check that as you checked
+   the rest, and write it in the notes by hand: no changelog will have it, as the next one starts
+   after the tag.
 2. **Check them**: the signature of `SHA256SUMS`, the checksums and the attestations
    ([CI/CD](ci-cd.md#the-files-of-a-release)).
 
@@ -75,13 +78,15 @@ whose files or images are missing:
    (cd bundle && sha256sum --check SHA256SUMS)
    for file in bundle/libredi-X.Y.Z.tar.gz bundle/install.sh; do
      gh attestation verify "$file" --repo imapanda/libredi \
-       --signer-workflow imapanda/libredi/.github/workflows/bundle.yml --source-digest <headSha>
+       --signer-workflow imapanda/libredi/.github/workflows/bundle.yml \
+       --source-ref refs/heads/main --source-digest <headSha>
    done
    ```
 
-3. **Tag that commit.** This starts `images.yml`, which builds, tests, signs and publishes the eight
-   images under `X.Y.Z` (and, when it is not a pre-release, `X.Y`, `X` and `latest`). If the tag is
-   already there, somebody else made it: do not go on before you know why.
+3. **Tag that commit.** This starts `images.yml`, which builds and tests the eight images, waits for
+   your approval in the environment `release`, then signs and publishes them under `X.Y.Z` (and, when
+   it is not a pre-release, `X.Y`, `X` and `latest`, unless they have a later version). If the tag is
+   already there, somebody else made it: do not go on, nor approve its run, before you know why.
 
    ```bash
    gh api repos/imapanda/libredi/git/refs -f ref=refs/tags/vX.Y.Z -f sha=<headSha>
@@ -99,7 +104,8 @@ whose files or images are missing:
    ```
 
    If the run fails for a passing reason, run its failed jobs again. If it cannot pass, do not
-   publish: the tag stays, unused. Do step 6, and the fix is the next version.
+   publish: the tag stays, unused. Do step 6, and the fix is the next version, to prepare at once: until
+   it is out, the guides on `main` name one that nobody can install.
 5. **Publish**, with the notes of the changelog. `--prerelease` is for `-rc.N` only: without it, a
    candidate becomes the latest release, the one that `install.sh` takes without `--version`.
 
