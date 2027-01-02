@@ -153,6 +153,20 @@ function suspects(
   return found.sort((a, b) => a.at - b.at);
 }
 
+const WARNINGS: readonly string[] = [
+  "CHARACTER_OUTSIDE_UNOA",
+  "SUSPECT_ENCODING",
+  "UNNEEDED_RELEASE_CHARACTER",
+];
+
+/** The errors, then the warnings as far as there is room for them, in the order of the file. */
+function firstOf(issues: readonly RefIssue[], most: number): RefIssue[] {
+  const isWarning = ({ code }: RefIssue) => WARNINGS.includes(code);
+  const errors = issues.filter((issue) => !isWarning(issue)).slice(0, most);
+  const kept = new Set([...errors, ...issues.filter(isWarning).slice(0, most - errors.length)]);
+  return issues.filter((issue) => kept.has(issue));
+}
+
 function lineColumn(bytes: Uint8Array, offset: number): { line: number; column: number } {
   let line = 1;
   let lineStart = 0;
@@ -216,10 +230,8 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
   let suspectedIn = -1;
   const report = (code: RefIssue["code"], offset: number | null, at: number): void => {
     issueCount++;
-    if (issues.length < maxIssues) {
-      const { line, column } = lineColumn(bytes, at);
-      issues.push({ code, offset, line, column, position: { segment, tag, element, component } });
-    }
+    const { line, column } = lineColumn(bytes, at);
+    issues.push({ code, offset, line, column, position: { segment, tag, element, component } });
   };
 
   tokens.forEach((token, i) => {
@@ -359,5 +371,5 @@ export function referenceSplit(bytes: Uint8Array, check = true, maxIssues = 100)
   if (error === null) {
     finish(false);
   }
-  return { slices, issues, issueCount, failed: error !== null };
+  return { slices, issues: firstOf(issues, maxIssues), issueCount, failed: error !== null };
 }

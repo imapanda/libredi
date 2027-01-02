@@ -358,11 +358,18 @@ describe("flags of UNB", () => {
         codes: [],
       });
     }
-    // Not what the syntax allows, and not to be taken for a real order either.
-    expect(summaryOf(put(SOUND.UNB, 11, 1, "T"))).toMatchObject({
-      testIndicator: true,
-      codes: ["warning INVALID_DATA_TYPE"],
-    });
+    // Not what the syntax allows: a T is a test all the same, and the P of production is not.
+    for (const [letter, testIndicator] of [
+      ["T", true],
+      ["P", false],
+      ["N", false],
+      ["9", false],
+    ] as const) {
+      expect(summaryOf(put(SOUND.UNB, 11, 1, letter)), letter).toMatchObject({
+        testIndicator,
+        codes: letter === "9" ? [] : ["warning INVALID_DATA_TYPE"],
+      });
+    }
   });
 
   it("mark the CONTRL of a test interchange as a test, and no other", () => {
@@ -471,16 +478,17 @@ describe("an interchange rejected for the data of its envelope", () => {
     }
   });
 
-  it("writes of a party that is accepted what its version has the place for", () => {
-    // A routing address of version 3 has 14 characters: one of 35 is only a warning here.
-    const unb = put(SOUND.UNB, 2, 3, "R".repeat(35));
+  it("never cuts the internal address of a party, which a network delivers by", () => {
+    const address = "VAN-MAILBOX-OF-00412";
+    const unb = put(SOUND.UNB, 2, 3, address);
     const [answer] = acknowledge(bytesOf(interchange({ UNB: unb })), {
       reference: "C1",
       always: true,
     }).interchanges;
     expect(answer?.outcome).toBe("accepted");
     const contrl = answer?.contrl as Uint8Array;
-    expect(textOf(contrl)).toContain(`UCI+REF1+SENDER:14:${"R".repeat(13)}??+RECEIVER:14+7'`);
+    expect(textOf(contrl)).toContain(`+RECEIVER:14+SENDER:14:${address}+`);
+    expect(textOf(contrl)).toContain(`UCI+REF1+SENDER:14:${address}+RECEIVER:14+7'`);
     expect(validate(contrl).issues).toEqual([]);
   });
 

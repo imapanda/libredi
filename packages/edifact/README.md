@@ -605,8 +605,8 @@ rejected) and, when that level is at fault, its first error:
   answered (`"only_acknowledgements"`), whatever it asks and whatever is wrong with it, or two
   systems would answer each other for ever. One with other messages too is answered for
   those. An error in a CONTRL message is in the report and in the `outcome`, for the receiver.
-- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is there
-  and is not `0`, `summary.testIndicator`) is marked too. `test: true` marks the others, for a
+- **A test is answered by a test**: the CONTRL of an interchange marked as one (UNB 0035 is 1 to 5,
+  or T: `summary.testIndicator`) is marked too. `test: true` marks the others, for a
   receiver whose every file is a test, as the worker's in the test environment.
 - It takes the service characters of the interchange answered, and its character set and syntax
   version unless `characterSet` and `syntaxVersion` say otherwise; the date and time are UTC and

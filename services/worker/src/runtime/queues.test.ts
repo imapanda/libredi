@@ -32,12 +32,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
   });
 
   it("reads the jobs waiting in the worker's queues, and how old the oldest is", async () => {
-    // Two jobs that can be taken, sent a minute ago, and one that waits for its retry.
+    // Two jobs that can be taken for a minute, sent an hour ago, and one that waits for its retry.
     await owner.query("SELECT pgmq.send($1, '{}'::jsonb) FROM generate_series(1, 3)", [
       MESSAGES_QUEUE,
     ]);
     await owner.query(
-      `UPDATE pgmq.q_${MESSAGES_QUEUE} SET enqueued_at = now() - interval '1 minute'`,
+      `UPDATE pgmq.q_${MESSAGES_QUEUE}
+        SET enqueued_at = now() - interval '1 hour', vt = now() - interval '1 minute'`,
     );
     await owner.query(
       `UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = now() + interval '1 hour'
