@@ -284,7 +284,8 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
 
   beforeAll(() => {
     for (const name of names) rendered.set(name, template(["minimal.yaml", `${name}.yaml`]));
-  });
+    // Helm starts three times: the limit of the tests above is not that of this step.
+  }, 60_000);
   afterAll(() => rendered.clear());
 
   it("is tested with every set of values of infra/helm/tests", () => {
