@@ -420,10 +420,9 @@ function writeGroup(
 const codeOf = (codes: ErrorCodes | undefined, code: IssueCode): string =>
   codes?.[code] ?? codes?.default ?? "";
 
-/** The codes of a list of errors, each once: two errors can have the same one. */
-const codesOf = (codes: ErrorCodes | undefined, errors: readonly IssueCode[]): string[] => [
-  ...new Set(errors.map((code) => codeOf(codes, code)).filter((code) => code !== "")),
-];
+/** The codes of a list of errors: two errors can have the same one. */
+const codesOf = (codes: ErrorCodes | undefined, errors: readonly IssueCode[]): string[] =>
+  errors.map((code) => codeOf(codes, code)).filter((code) => code !== "");
 
 const some = (code: string | undefined): string[] => (code === undefined ? [] : [code]);
 

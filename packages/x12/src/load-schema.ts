@@ -289,9 +289,6 @@ function checkStructure(
       add(at, `loops are nested more than ${MAX_DEPTH} deep`);
       return;
     }
-    if (count > MAX_NODES) {
-      return; // reported at the end
-    }
     const loops = new Set<string>();
     nodes.forEach((node, n) => {
       const here = `${at}/${n}`;

@@ -302,6 +302,11 @@ describe("the meaning of a document", () => {
         Object.assign(d.transactionSets.Q50.structure[1], { required: true });
         d.transactionSets.Q50.structure.splice(2, 0, { segment: "QTX", required: true });
       },
+      // The first one takes a buyer only, and leaves the others to the second.
+      (d) => {
+        d.transactionSets.Q50.structure[2].required = false;
+        d.transactionSets.Q50.structure[3].required = true;
+      },
       // The one that opens a loop is there once, and the next is another one.
       (d) =>
         d.transactionSets.Q50.structure[4].structure.splice(1, 0, {

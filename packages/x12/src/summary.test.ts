@@ -47,6 +47,18 @@ describe("an error is told of what it is about", () => {
     ]);
   });
 
+  it("and with the loop that comes too often, for the segment that opens it", () => {
+    const body = [
+      ...ORDER.slice(0, 2),
+      ...Array<string>(6).fill("QPT*SELLER*A"),
+      ...ORDER.slice(2),
+    ];
+    const one = only(interchange([GS, "ST*Q50*0001", ...body, "SE*12*0001", "GE*1*1"]));
+    expect(one.groups[0]?.transactionSets[0]?.details).toMatchObject([
+      { code: "TOO_MANY_REPETITIONS", tag: "QPT", position: 9, loop: "party" },
+    ]);
+  });
+
   it("of a transaction set in a group of another kind, of the transaction set", () => {
     const one = only(interchange([GS.replace("QQQ", "QXX"), ...SET, "GE*1*1"]));
     expect(one.groups).toMatchObject([

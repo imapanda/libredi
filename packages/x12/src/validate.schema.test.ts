@@ -155,6 +155,18 @@ describe("the structure", () => {
     ]);
   });
 
+  it("looks at the next 50 places only to tell what could come", () => {
+    const elements = [{ element: "any" }];
+    const places = Array.from({ length: 30 }, () => [{ segment: "QA" }, { segment: "QB" }]).flat();
+    const schema = schemaOf({
+      segments: { QA: { elements }, QB: { elements }, QC: { elements }, QD: { elements } },
+      transactionSets: { Q1: { structure: [{ segment: "QD" }, ...places, { segment: "QC" }] } },
+    });
+    const [message] = wrong(["QA", "QD"], schema);
+    expect(message).toMatch(/can go on with (QA or QB|QB or QA)\.$/);
+    expect(wrong(["QA", "QC"], schema)).toEqual([]);
+  });
+
   it("says which value is at fault when the segment could come with another", () => {
     const text = [HEADER, BUYER.replace("BUYER", "BUYR"), LINE, "QTL*1"];
     const schema = structuredClone(fictitious.document) as never as Loose;

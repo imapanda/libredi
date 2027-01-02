@@ -227,6 +227,11 @@ describe("what it says of the transaction sets", () => {
     const errorCodes = { transactionSet: { default: "ANY" } };
     const same = answer(text, { layout: { ...layout, errorCodes } });
     expect(told(same).slice(-2)).toEqual(["QRT*0001*REFUSED*Q50*ANY", "QRF**0*1*1*REFUSED"]);
+    // One without a code leaves its place to the next.
+    const one = answer(text, {
+      layout: { ...layout, errorCodes: { transactionSet: { SE_CONTROL_NUMBER_MISMATCH: "NUM" } } },
+    });
+    expect(told(one).at(-2)).toBe("QRT*0001*REFUSED*Q50*NUM");
   });
 
   it("can open each transaction set, before its errors, and say how many there are", () => {
