@@ -238,10 +238,10 @@ func sweepSetup(t *testing.T) (*fakeSFTPGo, *recordingIntake, *Sweeper, *bytes.B
 	old := now.Add(-time.Hour)
 	fake := &fakeSFTPGo{key: "apikeyid.apikeysecret", files: map[string]map[string]fakeFile{
 		"retail": {
-			"/in":                  {dir: true},
-			"/in/po-0100.edi":      {body: "UNB+UNOA:3+RETAIL'", modified: old},
-			"/in/po-0101.edi":      {body: "UNB+UNOA:3+FRESH'", modified: now.Add(-time.Minute)},
-			"/in/.upload.tmp":      {body: "partial", modified: old},
+			"/in":             {dir: true},
+			"/in/po-0100.edi": {body: "UNB+UNOA:3+RETAIL'", modified: old},
+			"/in/po-0101.edi": {body: "UNB+UNOA:3+FRESH'", modified: now.Add(-time.Minute)},
+			"/in/.sftpgo-upload.cv7abcdefghijklmnopq.po-0102.edi": {body: "partial", modified: old},
 			"/in/.processed":       {dir: true},
 			"/in/sub":              {dir: true},
 			"/in/refused.edi":      {body: "not edifact", modified: old},
@@ -292,7 +292,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 		_ = b.Close()
 	}
 	left := strings.Join(fake.in("retail", "/in"), ",")
-	if left != ".upload.tmp,po-0101.edi" && left != "po-0101.edi,.upload.tmp" {
+	if upload := ".sftpgo-upload.cv7abcdefghijklmnopq.po-0102.edi"; left != upload+",po-0101.edi" && left != "po-0101.edi,"+upload {
 		t.Fatalf("left in /in: %s", left)
 	}
 	processed := fake.in("retail", ProcessedDir)

@@ -70,7 +70,7 @@ for _ in 1 2; do
   scripts/sftp-gateway.sh rules --hook "http://connectors:$hook_port/hooks/sftpgo/upload" --keep-processed 30 --keep-out 90
   scripts/sftp-gateway.sh sweeper
 done
-for user in renames fixed-name lost-answer no-overwrite collects apart never-collects; do
+for user in renames fixed-name lost-answer no-overwrite collects apart never-collects gives-up; do
   scripts/sftp-gateway.sh user "$user" --key "$work/partner.pub"
 done
 scripts/sftp-gateway.sh user one-session --key "$work/partner.pub"

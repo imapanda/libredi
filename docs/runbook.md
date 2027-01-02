@@ -158,8 +158,7 @@ names the endpoint and its environment, as `connectors.json` does.
   or every sweep has failed for a user or a file for three hours. They are not messages.
 - **Confirm**: `docker compose logs --since 1d connectors | grep 'sftp-gateway-sweep'`: the user, the
   file and the reason.
-- **Do**: a temporary name (`.part`, `.filepart`): an upload that never ended; ask the partner to
-  send it again, and remove it. A name with control characters: ask for another name. A user that
+- **Do**: a name with control characters: ask for another name. A user that
   cannot be read: its permissions ([files left in `in`](sftp-gateway.md#files-left-in-in)). The
   partner's quota: [what a partner may send](operations.md#what-a-partner-may-send).
 - **Resolved when**: no file has stayed for more than a day, and a sweep ends without an error.
@@ -179,7 +178,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediFilesSetAside
 
 - **Means**: files that came in during the last day were set aside: too large, refused by the intake,
-  failed several polls in a row, or a mail without a file that can be taken. They are not messages,
+  failed several polls in a row, uploaded to our SFTP gateway and never renamed from a temporary name
+  (`.part`, `.filepart`), or a mail without a file that can be taken. They are not messages,
   the console does not show them, and nothing takes them again by itself. `sftp-gateway` is our SFTP
   gateway.
 - **Confirm**: `docker compose logs --since 1d connectors | grep -E 'set aside|over the maximum|no

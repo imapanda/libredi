@@ -318,11 +318,14 @@ the protocols of clients only (SFTP, SCP, FTP, WebDAV): a move made through SFTP
 sweeper's, is not a client's rename. The moves of the rules themselves fire no event. The partner's
 user needs the `rename_files` permission in `in/` ([install](install.md)).
 
-The sweeper leaves temporary names too: a client that gave up before its rename did not send a
-whole file. A file that keeps a temporary name for more than a day is logged once, at the `warn`
-level (`a file has kept a temporary name in the in folder`), and stays where it is: the client did
-not rename it, or its real name is one Libredi takes for a temporary one (`report.part`), and a
-person must look. So is a folder that a client made in `in/`, where nothing looks for files.
+The sweeper does not record a file under a temporary name: a client that gave up before its rename may
+not have sent the whole of it. It leaves the file for 30 minutes from when it first saw it, then sets
+it aside in `in/.rejected/` (#928): nobody may replace a file of `in/`, so the client's next upload
+under the same temporary name is refused while the first one is there. The line of the connectors' log
+names the user and the file (`its client never renamed it`), and the alert `LibrediFilesSetAside`
+fires: ask whether the whole file came since. A real name that Libredi takes for a temporary one
+(`report.part`) ends there too: ask the partner for another name. A folder that a client made in `in/`,
+where nothing looks for files, is logged once, at the `warn` level, and a person must look.
 
 A client that resumes a broken upload starts again: with atomic uploads, what a broken upload wrote
 is removed, whatever its name.

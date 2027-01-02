@@ -582,6 +582,35 @@ func TestGatewayAFileTakenHasTheTimeItWasTaken(t *testing.T) {
 	}
 }
 
+// A client whose connection drops between its upload and its rename (#928): its next upload under the
+// temporary name is refused, until the sweeper set the first one aside.
+func TestGatewayAnUploadNeverRenamedDoesNotBlockTheNext(t *testing.T) {
+	g := testGateway(t)
+	in := &ledger{}
+	hook, sweeper, logs := g.intakeOf(in, "gives-up")
+	g.hookServer(t, hook)
+	c := g.login(t, "gives-up")
+	if err := put(c, "/in/orders.edi.filepart", "UNB+1'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := put(c, "/in/orders.edi.filepart", "UNB+1'"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("the same name again: %v, want it refused: the test proves nothing otherwise", err)
+	}
+	for _, after := range []time.Duration{0, neverRenamed} {
+		sweeper.Now = func() time.Time { return time.Now().Add(after) }
+		if report, err := sweeper.Sweep(t.Context()); err != nil || report.Rejected != int(after/neverRenamed) {
+			t.Fatalf("after %v: %+v, %v\n%s", after, report, err, logs)
+		}
+	}
+	if err := errors.Join(put(c, "/in/orders.edi.filepart", "UNB+1'"), c.Rename("/in/orders.edi.filepart", "/in/orders.edi")); err != nil {
+		t.Fatalf("its next try: %v", err)
+	}
+	eventually(t, "the order is recorded", func() bool { return len(in.of("gives-up")) == 1 })
+	if got := names(t, c, RejectedDir); len(got) != 1 || !strings.HasSuffix(got[0], "-orders.edi.filepart") {
+		t.Errorf("set aside: %v", got)
+	}
+}
+
 // The connectors' account reaches the in and out folders of the users, for what it does there: in in/ it
 // reads and moves, in out/ it writes and deletes too. Nothing else, and not over SSH.
 func TestGatewayTheConnectorsAccountDoesNoMoreThanItNeeds(t *testing.T) {
