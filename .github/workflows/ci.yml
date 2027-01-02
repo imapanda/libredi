@@ -333,6 +333,10 @@ jobs:
               # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
               - 'services/api/**'
+              # What the last release stored, which tests of the api and the worker read, and the
+              # contracts that its answers and documents must follow.
+              - 'packages/compatibility/**'
+              - 'packages/contracts/**'
             # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
@@ -413,6 +417,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # And main before this change, which the compatibility tests compare it with.
+          fetch-depth: 2
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -423,6 +429,9 @@ jobs:
       - name: Node.js, pnpm, Go and Biome versions agree across files
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
+      # packages/compatibility runs the files of the last release, read from its commit.
+      - name: Fetch the last release
+        run: git fetch --no-tags --depth=1 origin "$(jq -er .commit packages/compatibility/baseline.json)"
       - run: pnpm --filter "./packages/*" test
       # The other tests of the services run when a service changes, not when a page of docs/ does.
       - name: The pages of docs/ that tests of the services keep

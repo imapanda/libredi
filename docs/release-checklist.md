@@ -18,6 +18,10 @@ cannot be moved or deleted, and a published release cannot be changed, so the ch
       (`docs/upgrades.md`, #272).
 - [ ] **Migrations** follow the rules of that page: none changed once merged, expand before
       contract, no long lock.
+- [ ] **What breaks**: [`accepted-breaks.yaml`](../packages/compatibility/accepted-breaks.yaml) lists
+      what this release breaks since the last one, and the release notes say each of them, with
+      what to do. From v1.0, a minor or a patch release has none that a user meets
+      ([compatibility tests](../packages/compatibility/README.md)).
 - [ ] **The mapping engine**: when the release changes `jsonata` in the catalog of
       `pnpm-workspace.yaml`, a promoted mapping version (frozen) may give another output on the
       new engine. Run `libredi recheck --api <url>` from the release candidate against an instance
@@ -127,6 +131,8 @@ whose files or images are missing:
 - [ ] **Upgrade between releases**: run it again with `upgrade_from` the previous release and
       `version` this one: the upgrade a user makes, release to release.
 - [ ] The images can be pulled without a login ([visibility](ci-cd.md#visibility-of-the-packages)).
+- [ ] **The baseline moves**: the release becomes what the compatibility tests compare with, in a
+      pull request of its own ([how](../packages/compatibility/README.md#moving-the-baseline)).
 - [ ] The release is announced in the discussions, with the upgrade notes.
 
 ## If something is wrong

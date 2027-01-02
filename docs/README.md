@@ -24,6 +24,7 @@
 | [Health dashboards](health-dashboards.md) | The Grafana dashboards, Prometheus alerts and scrape configuration of the repository, and the metrics they read |
 | [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
+| [Compatibility](compatibility.md) | What stays stable from v1.0 on and what does not, contract by contract; how something is deprecated and removed; how to write scripts and clients that last |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
 | [Disaster recovery](disaster-recovery.md) | The machine is lost: what to keep off it, the steps on a new one, what is lost, and the timed drill |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |

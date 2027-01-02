@@ -391,6 +391,58 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))
 
+  packages/compatibility:
+    dependencies:
+      '@libredi/api-client':
+        specifier: workspace:*
+        version: link:../api-client
+      '@libredi/cli':
+        specifier: workspace:*
+        version: link:../cli
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@libredi/db':
+        specifier: workspace:*
+        version: link:../db
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../edifact
+      '@libredi/erp-formats':
+        specifier: workspace:*
+        version: link:../erp-formats
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../mapping
+      '@modelcontextprotocol/client':
+        specifier: 'catalog:'
+        version: 2.6.0
+      '@modelcontextprotocol/server':
+        specifier: 'catalog:'
+        version: 2.6.0
+      ajv:
+        specifier: 'catalog:'
+        version: 8.20.0
+      ajv-formats:
+        specifier: 'catalog:'
+        version: 3.0.1(ajv@8.20.0)
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.11.0
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/contracts:
     dependencies:
       ajv:

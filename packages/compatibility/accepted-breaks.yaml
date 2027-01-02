@@ -1,0 +1,113 @@
+# What changed in the contracts since the last release, and breaks someone: each break with its
+# reason, and the note that tells the users what to do. A break that is not here fails the tests of
+# this package (README.md, "When a test fails"). Emptied when a release becomes the baseline.
+since: v1.0.0-rc.1
+accepted:
+  - breaks:
+      - "contracts/openapi/api.yaml: POST /messages: query parameter partnerId: is now required"
+      - "contracts/openapi/api.yaml: POST /messages: x-libredi-production-role operator becomes admin"
+      - "contracts/openapi/api.yaml: POST /messages/archived: x-libredi-production-role operator becomes admin"
+    why: >-
+      A file counts against what its partner may send, and the worker checks its sender against the
+      partner, so a file names its partner, and only an administrator speaks for one in production
+      (#480).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: POST /environments/{environment}/messages/{id}/replay: header parameter Idempotency-Key: is now required"
+    why: >-
+      A replay delivers the message again: a request sent twice after a timeout must not make two
+      (#493).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: POST /environments/{environment}/messages/{id}/replay: x-libredi-role-in-production operator becomes admin"
+    why: >-
+      Not a new rule: 1.0.0-rc.1 already asked for an administrator in production, in the text of the
+      operation. The contract now says it in a field that a test reads (#442).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'contracts/openapi/api.yaml: GET /messages: query parameter cursor: pattern none becomes "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"'
+    why: >-
+      A cursor is the nextCursor of the page before, which always had this form: only a cursor made
+      up by the caller is refused, with a 400 where it gave an empty page.
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: request AlertChannelInput [alternative 1].endpoint: is now required"
+      - "contracts/openapi/api.yaml: request AlertChannelInput [alternative 2].endpoint: is now required"
+      - "contracts/openapi/api.yaml: request AlertChannelInput [alternative 2].secret: is no longer accepted"
+      - "contracts/openapi/api.yaml: response AlertChannelView [alternative 2].secretSet: is no longer given"
+    why: >-
+      The connectors send the alerts, from an endpoint of their configuration that holds the server
+      and the secrets; the api keeps none (#576). 1.0.0-rc.1 kept these settings in memory only, so
+      no installation has stored ones to convert.
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/jobs/transport-deliver.schema.json: fileName: maxLength 255 becomes 200"
+      - 'contracts/jobs/transport-deliver.schema.json: fileName: pattern "^[^/\\\\\\u0000-\\u001f\\u007f]+$" becomes "^[^ ./\\\\:*?\"<>|\\u0000-\\u001f\\u007... (hash 28177818)'
+      - 'contracts/jobs/transport-deliver.schema.json: fileName: now refuses {"anyOf":[{"enum":[".",".."]},{"pattern"... (hash 03549884)'
+      - "contracts/jobs/transport-deliver.schema.json: contentType: maxLength none becomes 255"
+      - "contracts/jobs/transport-deliver.schema.json: contentType: pattern none becomes \"^[A-Za-z0-9!#$%&'*+.^_`|~-]+/[A-Za-z0-9... (hash 75999684)"
+      - "contracts/jobs/transport-deliver.schema.json: unknown properties are no longer accepted"
+    why: >-
+      A file name that the systems of a partner cannot store was delivered and lost, or refused there
+      (#486). What it leaves to do for the names already stored, and for the jobs already in the
+      queue, is the issue below.
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+    issue: https://github.com/imapanda/libredi/issues/654
+
+  - breaks:
+      - "setting LIBREDI_MASTER_KEYS: is removed"
+    why: >-
+      The api held the key that opens the secrets it stores. It now seals them to a public key, and
+      only the connectors can open them: LIBREDI_SEAL_PUBLIC_KEY and LIBREDI_SEAL_PRIVATE_KEYS (#509).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'examples/flows/csv-to-desadv/desadv.mapping.yaml: fixture "a despatch without packages puts every line in one level": is not valid'
+      - 'examples/flows/csv-to-desadv/despatch.mapping.yaml: fixture "a line spread over two pallets": is not valid'
+      - "examples/flows/csv-to-desadv/flow.yaml: cannot be promoted"
+    why: >-
+      The canonical side of a fixture must be a valid canonical document, which these two were not
+      (#537). The mappings give what they gave: only their promotion asks for better fixtures.
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "libredi inspect --json of samples/edifact/valid/contrl-s3-unoa-rejected.edi: acknowledgements[0].element: 2 becomes 1"
+    why: >-
+      A CONTRL counts the tag of a segment as its first position; the element it blames was shown one
+      too far (#549).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'contracts/overrides/overrides.schema.json: severity (names): the value "MISSING_ENVELOPE_SEGMENT" is no longer accepted'
+      - 'contracts/overrides/overrides.schema.json: severity (names): the value "UNEXPECTED_SEGMENT" is no longer accepted'
+    why: >-
+      A file cut between two segments, or with a segment out of its place, would lose its end or
+      that segment without a word if its error could be turned off (#836).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: response MappingVersion.document: is no longer given"
+    why: >-
+      A document holds its fixtures and can take 5 MiB, and a list gave them all at once. The list
+      now gives the versions alone, 50 a page, and a document is read on its own (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'contracts/openapi/api.yaml: GET /usage: query parameter from: format none becomes "date"'
+      - 'contracts/openapi/api.yaml: GET /usage: query parameter to: format none becomes "date"'
+    why: >-
+      A day that does not exist, such as 30 February, was taken for another one, and the figures
+      were of that one. It is refused now (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: POST /environments/{environment}/flows/{id}/promotion: request body: is now required"
+    why: >-
+      A promotion is the one that a person read: the request names the report it read, and nothing
+      is promoted when the flow changed since (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1

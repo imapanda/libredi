@@ -1,0 +1,1756 @@
+{
+  "tools": {
+    "mcp": {
+      "list_messages": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "received",
+                "duplicate",
+                "parsed",
+                "validated",
+                "mapped",
+                "delivered",
+                "acknowledged",
+                "failed"
+              ]
+            },
+            "partnerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      },
+      "get_message": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      },
+      "list_partners": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      },
+      "list_flows": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      },
+      "message_statistics": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      },
+      "validate_sample": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "default": "test",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1400000
+            },
+            "encoding": {
+              "default": "text",
+              "type": "string",
+              "enum": [
+                "text",
+                "base64"
+              ]
+            },
+            "overrides": {
+              "maxItems": 10,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              }
+            },
+            "dry_run": {
+              "default": false,
+              "type": "boolean"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
+            }
+          },
+          "required": [
+            "content"
+          ]
+        }
+      },
+      "run_mapping": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "environment": {
+              "default": "test",
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            },
+            "mappingId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 999999999
+            },
+            "input": {},
+            "dry_run": {
+              "default": false,
+              "type": "boolean"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,255}$"
+            }
+          },
+          "required": [
+            "mappingId",
+            "version",
+            "input"
+          ]
+        }
+      }
+    },
+    "mcp-local": {
+      "inspect_edifact": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "string"
+            },
+            "segments": {
+              "type": "boolean"
+            },
+            "maxIssues": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        }
+      },
+      "validate_edifact": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "string"
+            },
+            "registries": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "overrides": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "codeLists": {
+              "type": "string",
+              "enum": [
+                "closed",
+                "all",
+                "off"
+              ]
+            },
+            "maxIssues": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        }
+      },
+      "test_mapping": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "string"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
+            }
+          }
+        }
+      },
+      "explain_error": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "required": [
+            "code"
+          ]
+        }
+      },
+      "ingest_specification": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "name"
+          ]
+        }
+      },
+      "ingest_samples": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "paths": {
+              "minItems": 1,
+              "maxItems": 50,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "paths",
+            "name"
+          ]
+        }
+      },
+      "read_specification": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "fromPage": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "toPage": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      },
+      "draft_mapping": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "specification": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1
+            },
+            "replace": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name",
+            "specification",
+            "content"
+          ]
+        }
+      },
+      "run_draft_fixtures": {
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name"
+          ]
+        }
+      }
+    }
+  },
+  "commands": {
+    "inspect": {
+      "options": [
+        "--code-lists",
+        "--help",
+        "--json",
+        "--max-issues",
+        "--memory-budget",
+        "--no-tree",
+        "--overrides",
+        "--registry"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    "convert": {
+      "options": [
+        "--flow",
+        "--help",
+        "--output",
+        "--prepared-at",
+        "--reference",
+        "--registry"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    "compare": {
+      "options": [
+        "--file",
+        "--flow",
+        "--format",
+        "--help",
+        "--ignore",
+        "--json",
+        "--limit",
+        "--pair-by",
+        "--sort"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    "test": {
+      "options": [
+        "--help",
+        "--timeout"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    "flow import": {
+      "options": [
+        "--acknowledgements",
+        "--api",
+        "--destination",
+        "--environment",
+        "--json",
+        "--partner",
+        "--source"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    "registry build": {
+      "options": [
+        "--cache",
+        "--directory",
+        "--force",
+        "--help",
+        "--offline",
+        "--out",
+        "--sha256"
+      ],
+      "statuses": [
+        "0",
+        "1",
+        "2"
+      ]
+    }
+  },
+  "documents": {
+    "libredi inspect --json of samples/edifact/valid/contrl-s3-unoa-rejected.edi": {
+      "schemaVersion": 1,
+      "file": "samples/edifact/valid/contrl-s3-unoa-rejected.edi",
+      "bytes": 182,
+      "valid": true,
+      "complete": true,
+      "counts": {
+        "interchanges": 1,
+        "messages": 1,
+        "issues": 1,
+        "errors": 0,
+        "warnings": 1
+      },
+      "registries": [
+        "D.01B (UN)",
+        "D.96A (UN)"
+      ],
+      "overrides": [],
+      "issues": [
+        {
+          "code": "MESSAGE_NOT_CHECKED",
+          "severity": "warning",
+          "layer": "structure",
+          "position": {
+            "segment": 2,
+            "tag": "UNH",
+            "element": 2,
+            "component": null,
+            "repetition": null
+          },
+          "expected": null,
+          "found": "CONTRL D 3 UN",
+          "message": "No definition of the message CONTRL D 3 UN is loaded, so its structure and its data were not checked.",
+          "hint": "Load the registry of that directory (the one made from the UN/ECE files for the version in UNH), or ignore this warning if the message is not meant to be checked.",
+          "offset": 83,
+          "line": 3,
+          "column": 7
+        }
+      ],
+      "interchanges": [
+        {
+          "index": 0,
+          "reference": "IC000121",
+          "sender": {
+            "id": "9520000000035",
+            "qualifier": "14",
+            "address": null
+          },
+          "recipient": {
+            "id": "9520000000011",
+            "qualifier": "14",
+            "address": null
+          },
+          "syntaxIdentifier": "UNOA",
+          "syntaxVersion": "3",
+          "characterSet": "UNOA",
+          "una": true,
+          "acknowledgementRequest": false,
+          "closed": true,
+          "errorCount": 0,
+          "firstError": null,
+          "messages": [
+            {
+              "number": 1,
+              "reference": "1",
+              "type": "CONTRL",
+              "version": "D",
+              "release": "3",
+              "agency": "UN",
+              "associationCode": null,
+              "firstSegment": 2,
+              "start": 77,
+              "end": 165,
+              "errorCount": 0,
+              "firstError": null,
+              "segmentCount": 3,
+              "segments": [
+                {
+                  "number": 2,
+                  "tag": "UNH",
+                  "start": 77,
+                  "end": 97,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      [
+                        "CONTRL",
+                        "D",
+                        "3",
+                        "UN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 3,
+                  "tag": "UCI",
+                  "start": 98,
+                  "end": 156,
+                  "elements": [
+                    [
+                      [
+                        "IC000001"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000011",
+                        "14"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000035",
+                        "14"
+                      ]
+                    ],
+                    [
+                      [
+                        "4"
+                      ]
+                    ],
+                    [
+                      [
+                        "28"
+                      ]
+                    ],
+                    [
+                      [
+                        "UNZ"
+                      ]
+                    ],
+                    [
+                      [
+                        "2"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 4,
+                  "tag": "UNT",
+                  "start": 157,
+                  "end": 165,
+                  "elements": [
+                    [
+                      [
+                        "3"
+                      ]
+                    ],
+                    [
+                      [
+                        "1"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acknowledgements": [
+        {
+          "reference": "IC000001",
+          "sender": [
+            "9520000000011",
+            "14"
+          ],
+          "recipient": [
+            "9520000000035",
+            "14"
+          ],
+          "action": "4",
+          "status": "rejected",
+          "messages": [],
+          "outcome": "rejected",
+          "code": "28",
+          "segment": "UNZ",
+          "element": 2,
+          "component": null
+        }
+      ]
+    },
+    "libredi inspect --json of samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi": {
+      "schemaVersion": 1,
+      "file": "samples/edifact/valid/orders-d96a-s3-unoa-minimal.edi",
+      "bytes": 280,
+      "valid": true,
+      "complete": true,
+      "counts": {
+        "interchanges": 1,
+        "messages": 1,
+        "issues": 0,
+        "errors": 0,
+        "warnings": 0
+      },
+      "registries": [
+        "D.01B (UN)",
+        "D.96A (UN)"
+      ],
+      "overrides": [],
+      "issues": [],
+      "interchanges": [
+        {
+          "index": 0,
+          "reference": "IC000001",
+          "sender": {
+            "id": "9520000000011",
+            "qualifier": "14",
+            "address": null
+          },
+          "recipient": {
+            "id": "9520000000035",
+            "qualifier": "14",
+            "address": null
+          },
+          "syntaxIdentifier": "UNOA",
+          "syntaxVersion": "3",
+          "characterSet": "UNOA",
+          "una": true,
+          "acknowledgementRequest": false,
+          "closed": true,
+          "errorCount": 0,
+          "firstError": null,
+          "messages": [
+            {
+              "number": 1,
+              "reference": "1",
+              "type": "ORDERS",
+              "version": "D",
+              "release": "96A",
+              "agency": "UN",
+              "associationCode": "LBR001",
+              "firstSegment": 2,
+              "start": 77,
+              "end": 263,
+              "errorCount": 0,
+              "firstError": null,
+              "segmentCount": 10,
+              "segments": [
+                {
+                  "number": 2,
+                  "tag": "UNH",
+                  "start": 77,
+                  "end": 106,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      [
+                        "ORDERS",
+                        "D",
+                        "96A",
+                        "UN",
+                        "LBR001"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 3,
+                  "tag": "BGM",
+                  "start": 107,
+                  "end": 125,
+                  "elements": [
+                    [
+                      [
+                        "220"
+                      ]
+                    ],
+                    [
+                      [
+                        "PO-0001"
+                      ]
+                    ],
+                    [
+                      [
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 4,
+                  "tag": "DTM",
+                  "start": 126,
+                  "end": 147,
+                  "elements": [
+                    [
+                      [
+                        "137",
+                        "20301015",
+                        "102"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 5,
+                  "tag": "NAD",
+                  "start": 148,
+                  "end": 172,
+                  "elements": [
+                    [
+                      [
+                        "BY"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000011",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 6,
+                  "tag": "NAD",
+                  "start": 173,
+                  "end": 197,
+                  "elements": [
+                    [
+                      [
+                        "SU"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000035",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 7,
+                  "tag": "LIN",
+                  "start": 198,
+                  "end": 222,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      []
+                    ],
+                    [
+                      [
+                        "9520000010010",
+                        "EN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 8,
+                  "tag": "QTY",
+                  "start": 223,
+                  "end": 237,
+                  "elements": [
+                    [
+                      [
+                        "21",
+                        "10",
+                        "PCE"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 9,
+                  "tag": "UNS",
+                  "start": 238,
+                  "end": 244,
+                  "elements": [
+                    [
+                      [
+                        "S"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 10,
+                  "tag": "CNT",
+                  "start": 245,
+                  "end": 253,
+                  "elements": [
+                    [
+                      [
+                        "2",
+                        "1"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 11,
+                  "tag": "UNT",
+                  "start": 254,
+                  "end": 263,
+                  "elements": [
+                    [
+                      [
+                        "10"
+                      ]
+                    ],
+                    [
+                      [
+                        "1"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acknowledgements": []
+    },
+    "libredi inspect --json of samples/edifact/invalid/unt-count-mismatch.edi": {
+      "schemaVersion": 1,
+      "file": "samples/edifact/invalid/unt-count-mismatch.edi",
+      "bytes": 505,
+      "valid": false,
+      "complete": true,
+      "counts": {
+        "interchanges": 1,
+        "messages": 2,
+        "issues": 1,
+        "errors": 1,
+        "warnings": 0
+      },
+      "registries": [
+        "D.01B (UN)",
+        "D.96A (UN)"
+      ],
+      "overrides": [],
+      "issues": [
+        {
+          "code": "UNT_COUNT_MISMATCH",
+          "severity": "error",
+          "layer": "envelope",
+          "position": {
+            "segment": 23,
+            "tag": "UNT",
+            "element": 1,
+            "component": null,
+            "repetition": null
+          },
+          "expected": "12",
+          "found": "13",
+          "message": "UNT gives the number of segments as 13, but the message has 12 (UNH and UNT included).",
+          "hint": "Count the segments from UNH to UNT inclusive and write that number in the first element of UNT. A sender that edits a message by hand must update it.",
+          "offset": 483,
+          "line": 24,
+          "column": 5
+        }
+      ],
+      "interchanges": [
+        {
+          "index": 0,
+          "reference": "IC000005",
+          "sender": {
+            "id": "9520000000011",
+            "qualifier": "14",
+            "address": null
+          },
+          "recipient": {
+            "id": "9520000000035",
+            "qualifier": "14",
+            "address": null
+          },
+          "syntaxIdentifier": "UNOA",
+          "syntaxVersion": "3",
+          "characterSet": "UNOA",
+          "una": true,
+          "acknowledgementRequest": false,
+          "closed": true,
+          "errorCount": 0,
+          "firstError": null,
+          "messages": [
+            {
+              "number": 1,
+              "reference": "1",
+              "type": "ORDERS",
+              "version": "D",
+              "release": "96A",
+              "agency": "UN",
+              "associationCode": "LBR001",
+              "firstSegment": 2,
+              "start": 77,
+              "end": 263,
+              "errorCount": 0,
+              "firstError": null,
+              "segmentCount": 10,
+              "segments": [
+                {
+                  "number": 2,
+                  "tag": "UNH",
+                  "start": 77,
+                  "end": 106,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      [
+                        "ORDERS",
+                        "D",
+                        "96A",
+                        "UN",
+                        "LBR001"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 3,
+                  "tag": "BGM",
+                  "start": 107,
+                  "end": 125,
+                  "elements": [
+                    [
+                      [
+                        "220"
+                      ]
+                    ],
+                    [
+                      [
+                        "PO-0301"
+                      ]
+                    ],
+                    [
+                      [
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 4,
+                  "tag": "DTM",
+                  "start": 126,
+                  "end": 147,
+                  "elements": [
+                    [
+                      [
+                        "137",
+                        "20301015",
+                        "102"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 5,
+                  "tag": "NAD",
+                  "start": 148,
+                  "end": 172,
+                  "elements": [
+                    [
+                      [
+                        "BY"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000011",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 6,
+                  "tag": "NAD",
+                  "start": 173,
+                  "end": 197,
+                  "elements": [
+                    [
+                      [
+                        "SU"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000035",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 7,
+                  "tag": "LIN",
+                  "start": 198,
+                  "end": 222,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      []
+                    ],
+                    [
+                      [
+                        "9520000010010",
+                        "EN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 8,
+                  "tag": "QTY",
+                  "start": 223,
+                  "end": 237,
+                  "elements": [
+                    [
+                      [
+                        "21",
+                        "10",
+                        "PCE"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 9,
+                  "tag": "UNS",
+                  "start": 238,
+                  "end": 244,
+                  "elements": [
+                    [
+                      [
+                        "S"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 10,
+                  "tag": "CNT",
+                  "start": 245,
+                  "end": 253,
+                  "elements": [
+                    [
+                      [
+                        "2",
+                        "1"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 11,
+                  "tag": "UNT",
+                  "start": 254,
+                  "end": 263,
+                  "elements": [
+                    [
+                      [
+                        "10"
+                      ]
+                    ],
+                    [
+                      [
+                        "1"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            },
+            {
+              "number": 2,
+              "reference": "2",
+              "type": "ORDERS",
+              "version": "D",
+              "release": "96A",
+              "agency": "UN",
+              "associationCode": "LBR001",
+              "firstSegment": 12,
+              "start": 264,
+              "end": 488,
+              "errorCount": 1,
+              "firstError": {
+                "code": "UNT_COUNT_MISMATCH",
+                "segment": 23,
+                "tag": "UNT",
+                "element": 1,
+                "component": null,
+                "offset": 483
+              },
+              "segmentCount": 12,
+              "segments": [
+                {
+                  "number": 12,
+                  "tag": "UNH",
+                  "start": 264,
+                  "end": 293,
+                  "elements": [
+                    [
+                      [
+                        "2"
+                      ]
+                    ],
+                    [
+                      [
+                        "ORDERS",
+                        "D",
+                        "96A",
+                        "UN",
+                        "LBR001"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 13,
+                  "tag": "BGM",
+                  "start": 294,
+                  "end": 312,
+                  "elements": [
+                    [
+                      [
+                        "220"
+                      ]
+                    ],
+                    [
+                      [
+                        "PO-0302"
+                      ]
+                    ],
+                    [
+                      [
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 14,
+                  "tag": "DTM",
+                  "start": 313,
+                  "end": 334,
+                  "elements": [
+                    [
+                      [
+                        "137",
+                        "20301015",
+                        "102"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 15,
+                  "tag": "NAD",
+                  "start": 335,
+                  "end": 359,
+                  "elements": [
+                    [
+                      [
+                        "BY"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000011",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 16,
+                  "tag": "NAD",
+                  "start": 360,
+                  "end": 384,
+                  "elements": [
+                    [
+                      [
+                        "SU"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000035",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 17,
+                  "tag": "LIN",
+                  "start": 385,
+                  "end": 409,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      []
+                    ],
+                    [
+                      [
+                        "9520000010010",
+                        "EN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 18,
+                  "tag": "QTY",
+                  "start": 410,
+                  "end": 423,
+                  "elements": [
+                    [
+                      [
+                        "21",
+                        "3",
+                        "PCE"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 19,
+                  "tag": "LIN",
+                  "start": 424,
+                  "end": 448,
+                  "elements": [
+                    [
+                      [
+                        "2"
+                      ]
+                    ],
+                    [
+                      []
+                    ],
+                    [
+                      [
+                        "9520000010027",
+                        "EN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 20,
+                  "tag": "QTY",
+                  "start": 449,
+                  "end": 462,
+                  "elements": [
+                    [
+                      [
+                        "21",
+                        "3",
+                        "PCE"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 21,
+                  "tag": "UNS",
+                  "start": 463,
+                  "end": 469,
+                  "elements": [
+                    [
+                      [
+                        "S"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 22,
+                  "tag": "CNT",
+                  "start": 470,
+                  "end": 478,
+                  "elements": [
+                    [
+                      [
+                        "2",
+                        "2"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 23,
+                  "tag": "UNT",
+                  "start": 479,
+                  "end": 488,
+                  "elements": [
+                    [
+                      [
+                        "13"
+                      ]
+                    ],
+                    [
+                      [
+                        "2"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acknowledgements": []
+    },
+    "libredi inspect --json of samples/edifact/invalid/unknown-code.edi": {
+      "schemaVersion": 1,
+      "file": "samples/edifact/invalid/unknown-code.edi",
+      "bytes": 281,
+      "valid": false,
+      "complete": true,
+      "counts": {
+        "interchanges": 1,
+        "messages": 1,
+        "issues": 1,
+        "errors": 1,
+        "warnings": 0
+      },
+      "registries": [
+        "D.01B (UN)",
+        "D.96A (UN)"
+      ],
+      "overrides": [],
+      "issues": [
+        {
+          "code": "UNKNOWN_CODE",
+          "severity": "error",
+          "layer": "code",
+          "position": {
+            "segment": 5,
+            "tag": "NAD",
+            "element": 1,
+            "component": null,
+            "repetition": null
+          },
+          "expected": null,
+          "found": "QQQ",
+          "message": "The NAD segment has the code QQQ in Test party qualifier (3035), which is not in its code list.",
+          "hint": "Use one of the codes of the list. The documentation of the message guideline of your partner says which of them it uses.",
+          "offset": 152,
+          "line": 6,
+          "column": 5
+        }
+      ],
+      "interchanges": [
+        {
+          "index": 0,
+          "reference": "IC000001",
+          "sender": {
+            "id": "9520000000011",
+            "qualifier": "14",
+            "address": null
+          },
+          "recipient": {
+            "id": "9520000000035",
+            "qualifier": "14",
+            "address": null
+          },
+          "syntaxIdentifier": "UNOA",
+          "syntaxVersion": "3",
+          "characterSet": "UNOA",
+          "una": true,
+          "acknowledgementRequest": false,
+          "closed": true,
+          "errorCount": 0,
+          "firstError": null,
+          "messages": [
+            {
+              "number": 1,
+              "reference": "1",
+              "type": "ORDERS",
+              "version": "D",
+              "release": "96A",
+              "agency": "UN",
+              "associationCode": "LBR001",
+              "firstSegment": 2,
+              "start": 77,
+              "end": 264,
+              "errorCount": 1,
+              "firstError": {
+                "code": "UNKNOWN_CODE",
+                "segment": 5,
+                "tag": "NAD",
+                "element": 1,
+                "component": null,
+                "offset": 152
+              },
+              "segmentCount": 10,
+              "segments": [
+                {
+                  "number": 2,
+                  "tag": "UNH",
+                  "start": 77,
+                  "end": 106,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      [
+                        "ORDERS",
+                        "D",
+                        "96A",
+                        "UN",
+                        "LBR001"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 3,
+                  "tag": "BGM",
+                  "start": 107,
+                  "end": 125,
+                  "elements": [
+                    [
+                      [
+                        "220"
+                      ]
+                    ],
+                    [
+                      [
+                        "PO-0001"
+                      ]
+                    ],
+                    [
+                      [
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 4,
+                  "tag": "DTM",
+                  "start": 126,
+                  "end": 147,
+                  "elements": [
+                    [
+                      [
+                        "137",
+                        "20301015",
+                        "102"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 5,
+                  "tag": "NAD",
+                  "start": 148,
+                  "end": 173,
+                  "elements": [
+                    [
+                      [
+                        "QQQ"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000011",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 6,
+                  "tag": "NAD",
+                  "start": 174,
+                  "end": 198,
+                  "elements": [
+                    [
+                      [
+                        "SU"
+                      ]
+                    ],
+                    [
+                      [
+                        "9520000000035",
+                        "",
+                        "9"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 7,
+                  "tag": "LIN",
+                  "start": 199,
+                  "end": 223,
+                  "elements": [
+                    [
+                      [
+                        "1"
+                      ]
+                    ],
+                    [
+                      []
+                    ],
+                    [
+                      [
+                        "9520000010010",
+                        "EN"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 8,
+                  "tag": "QTY",
+                  "start": 224,
+                  "end": 238,
+                  "elements": [
+                    [
+                      [
+                        "21",
+                        "10",
+                        "PCE"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 9,
+                  "tag": "UNS",
+                  "start": 239,
+                  "end": 245,
+                  "elements": [
+                    [
+                      [
+                        "S"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 10,
+                  "tag": "CNT",
+                  "start": 246,
+                  "end": 254,
+                  "elements": [
+                    [
+                      [
+                        "2",
+                        "1"
+                      ]
+                    ]
+                  ]
+                },
+                {
+                  "number": 11,
+                  "tag": "UNT",
+                  "start": 255,
+                  "end": 264,
+                  "elements": [
+                    [
+                      [
+                        "10"
+                      ]
+                    ],
+                    [
+                      [
+                        "1"
+                      ]
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "acknowledgements": []
+    },
+    "libredi compare --json of two orders": {
+      "result": "different",
+      "summary": {
+        "identical": 0,
+        "different": 1,
+        "onlyOurs": 0,
+        "onlyTheirs": 0,
+        "unreadable": 0
+      },
+      "files": [
+        {
+          "result": "different",
+          "file": "orders.csv",
+          "ours": "examples/flows/orders-to-csv/fixtures/po-0100.orders.csv",
+          "theirs": "examples/flows/orders-to-csv/fixtures/po-0101-decimal-comma.orders.csv",
+          "records": {
+            "ours": 4,
+            "theirs": 4
+          },
+          "aligned": true,
+          "differences": [
+            {
+              "kind": "field",
+              "record": "header",
+              "column": "ORDER_NO",
+              "columnNumber": 4,
+              "ours": {
+                "line": 1,
+                "value": "PO-0100"
+              },
+              "theirs": {
+                "line": 1,
+                "value": "PO-0101"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -61,6 +61,10 @@ In the release candidate:
 Not in v1.0: AS2, French e-invoicing through a *plateforme agréée* (Libredi is not one), and
 several machines with Kubernetes ([production readiness](docs/production-readiness.md)).
 
+What you build on it is meant to last: from v1.0 on, the api, the files you write, the command line,
+the metrics and what is stored stay compatible for a whole major version
+([compatibility policy](docs/compatibility.md), proposed).
+
 Start with the [installation](docs/install.md), then read the [architecture](docs/architecture.md)
 and the rest of the [documentation](docs/README.md).
 

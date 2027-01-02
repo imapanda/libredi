@@ -87,7 +87,10 @@ flowchart LR
   one would start from the number of its run, file what it finds, and is not enabled. It also
   runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read them, to check
   how the containers run and that pages such as the runbook, the [permissions](permissions.md)
-  and the limits of the [threat model](threat-model.md) say what the code does.
+  and the limits of the [threat model](threat-model.md) say what the code does. The
+  [compatibility tests](../packages/compatibility/README.md) fail on what would break a user of the
+  last release, whose commit the job fetches, or of `main` before the change, the first parent of
+  the commit it checks.
 - **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for

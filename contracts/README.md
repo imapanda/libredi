@@ -29,6 +29,9 @@ them. A service in any language reads these files; none of them is generated fro
 - **Compatible within a version.** Add optional properties and new job types freely. Removing
   or renaming a property, or making one required, needs a new job `version` (queue) or
   a new path or version (REST). Readers ignore properties they do not know.
+- **Checked against the last release, and against `main`**: a change that breaks who relies on a
+  contract fails the tests of [`packages/compatibility`](../packages/compatibility/README.md) until
+  it is made compatible, or accepted there with its reason and its upgrade note.
 - **No raw EDI in the queue.** Payloads are small. Raw and rendered files stay in the archive
   and are referenced by their SHA-256.
 - **Examples live next to the schema**, with fictitious data only.

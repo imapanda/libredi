@@ -14,10 +14,13 @@ supported, how to run one, and the rules a change must follow to keep them safe.
   [Conventional Commits](https://www.conventionalcommits.org/) of the merged pull requests
   (`release-please-config.json`): the images of every service carry the same version.
 - **Semantic versioning.** From 1.0, a major version is a breaking change (a contract, a
-  configuration, a migration that needs a manual step), a minor version adds, a patch fixes.
+  configuration, a file to change by hand), a minor version adds, a patch fixes. Stopping the
+  services for an upgrade, as every migration asks, makes no major version.
   **Before 1.0**, a breaking change raises the minor version (`bump-minor-pre-major`), and the
   release notes say what to do.
 - **Release notes** list every step an operator must take; a release that needs none says so.
+- **What an upgrade may change, and never does**, contract by contract (the api, the files you
+  write, the settings, the metrics, what is stored), is in [Compatibility](compatibility.md).
 
 ## Supported upgrades
 
@@ -520,7 +523,43 @@ upgrade with Libredi, so every contract is read by the version before and after 
 
 - A new environment variable has a safe default, or the service refuses to start and says which
   variable is missing; it is added to `.env.example`.
-- A removed or renamed setting is still read, with a warning, for one minor version.
+- A removed or renamed setting is still read, with a warning: for one minor version before 1.0, then
+  until the next major version and six months at least
+  ([compatibility](compatibility.md#how-something-goes-away)).
+
+### Contracts changed since 1.0.0-rc.1
+
+A script, a dashboard, a flow or a configuration written for 1.0.0-rc.1 works as it is with this
+version, except for what follows, for the changes that [running an upgrade](#running-an-upgrade)
+lists, and for the [padded numbers](#numbers-read-from-edifact-534) below. The
+[compatibility tests](../packages/compatibility/README.md) compare the contracts with that release
+and run its example flows: a pull request that breaks something they see fails until it is added
+here. What they do not see (a limit, a default of SFTPGo) is added by hand.
+
+| What changed | What to do |
+| --- | --- |
+| `POST /messages` needs the partner the file counts for, `partnerId` ([#480](https://github.com/imapanda/libredi/issues/480)) | Add it to the scripts that post files |
+| In production, only an admin token sends a file as a partner, with `POST /messages` or `POST /messages/archived` without an endpoint | Give those scripts an admin token of production, or send the files through an endpoint |
+| A replay (`POST .../messages/{id}/replay`) needs an `Idempotency-Key` | Send one that is the same for every retry of one replay, such as a UUID made once |
+| The contract now says in a field that a replay in production needs an admin token | Nothing: 1.0.0-rc.1 already asked for it |
+| `GET /messages` refuses a `cursor` that is not one it gave | Pass back the `nextCursor` of the page before, and nothing else |
+| The channels of the alert settings name an `endpoint` of the connectors, which holds the mail server or the secret of the webhook; `secret` and `secretSet` are gone | Write the settings again, in the console or the api. 1.0.0-rc.1 kept them in memory: none are stored |
+| The names of delivered files follow the rules of [the connectors](connectors.md): at most 200 bytes; no control or invisible character, none of `/ \ : * ? " < >` or the vertical bar; no space or dot at an end; no name that Windows reserves, such as `CON` or `NUL` ([#654](https://github.com/imapanda/libredi/issues/654)) | Before the upgrade, change the `outputName` or the format of the flows whose names break them, and let the queue `connectors_deliver` empty |
+| A mailbox (`imap`) endpoint without the `authServId` of its mail server stays off ([#489](https://github.com/imapanda/libredi/issues/489)) | Give it to every mailbox of the connectors' configuration before the upgrade ([mailboxes](#running-an-upgrade)) |
+| The SFTP gateway takes keys only: a login with a password is refused ([#487](https://github.com/imapanda/libredi/issues/487)) | Before the upgrade, ask each partner that has a password for a public key. For one that cannot, set `LIBREDI_SFTP_PASSWORD_LOGIN=true` ([SFTP gateway](sftp-gateway.md#against-password-guessing-and-floods)) |
+| The SFTP gateway has a second rule, for a file that a client uploads under a temporary name and then renames, as WinSCP does ([#512](https://github.com/imapanda/libredi/issues/512)). The gateway keeps its rules and its users in its own database, which an upgrade does not touch | After the upgrade, load the rules of `infra/sftpgo/upload-rule.json` again, give each user `rename_files` on `/in` ([temporary names](sftp-gateway.md#temporary-names-and-renames)), and make [the sweeper's account](sftp-gateway.md#the-sweepers-account), which takes what the rules miss |
+| In production, a `retention.json` that keeps messages for less than 6 years removes nothing; 1.0.0-rc.1 took one year or more ([#564](https://github.com/imapanda/libredi/issues/564)) | To keep less, set the floor in the database, as its owner ([retention](operations.md#retention)) |
+| A partner may send 120 files a minute, 20,000 files and 10 GiB a day; the api answers 429 beyond, and the connectors try again later ([#398](https://github.com/imapanda/libredi/issues/398)) | For a partner that sends more, raise the `LIBREDI_PARTNER_*` settings first ([what a partner may send](operations.md#what-a-partner-may-send)) |
+| `deliver.concurrency` of the connectors' configuration is at most 16: they refuse to start with more | Write 16 or less, and add replicas to deliver more at once |
+| In a mapping, `$toMillis` fails on a date that does not exist, such as 31 February, which it moved to another day ([#538](https://github.com/imapanda/libredi/issues/538)) | Nothing, unless a partner sends such dates: its message now fails, with the date in the error, instead of carrying a wrong one |
+| An overrides file can no longer lower the severity of `MISSING_ENVELOPE_SEGMENT` nor of `UNEXPECTED_SEGMENT`, which hid that a part of a file was lost | Remove these lines from the overrides files that have them, before the upgrade |
+| `GET /mappings/{id}/versions` gives the versions without their documents, 50 a page | Read a document with `GET /mappings/{id}/versions/{version}`, and follow `nextCursor` for the next page |
+| `GET /usage` refuses a day that does not exist, such as `2027-02-30` | Give the last day of the month |
+| A promotion (`POST .../flows/{id}/promotion`) names the report that was read: `{"reviewed": "<digest>"}` | Ask for the report first (`POST .../promotion/check`) and send back its `digest`; the console does |
+| `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
+| The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
+| The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |
+| `libredi inspect --json` gives the position of the element a CONTRL blames one lower than before: it counted one too many | Nothing, unless a script corrected it |
 
 ### Flows from files to the database (#452)
 

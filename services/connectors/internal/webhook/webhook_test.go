@@ -41,6 +41,20 @@ func newSender(t *testing.T, srv *httptest.Server) *Sender {
 	return s
 }
 
+// The receivers check this signature with code of their own (docs/compatibility.md): this value was
+// computed with another implementation, and never changes.
+func TestSignatureIsTheOneReceiversCheck(t *testing.T) {
+	got := Sign([]byte("a-fictitious-secret-of-32-characters"), 1767225600, []byte(`{"type":"libredi.alert"}`))
+	const want = "sha256=4a188af6e6d23f0e73bac73693581d71c359d6edc8799bde4edd37098c143452"
+	if got != want {
+		t.Errorf("Sign = %s, want %s", got, want)
+	}
+	if HeaderTimestamp != "Libredi-Timestamp" || HeaderSignature != "Libredi-Signature" ||
+		HeaderIdempotency != "Idempotency-Key" {
+		t.Error("a header of the webhooks has another name")
+	}
+}
+
 // The Sender and the Receiver agree end to end, through a retry.
 func TestSendToReceiverWithRetry(t *testing.T) {
 	a := &archive.Memory{}
