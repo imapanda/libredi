@@ -136,7 +136,7 @@ export function missingForTest(
 // checked here too so that a pasted password is refused before it leaves the browser. Both run
 // packages/contracts/src/secret-setting-cases.json. The api stays the one that decides.
 const SECRET_WORDS = new Set(
-  "password passwords passwd pwd pass passphrase secret secrets token tokens credential credentials authorization key apikey apikeys privatekey bearer hmac pw auth".split(
+  "password passwords passwd pwd pass passphrase secret secrets token tokens credential credentials authorization key apikey apikeys privatekey privatekeys secretkeys accesskeys bearer hmac pw auth".split(
     " ",
   ),
 );

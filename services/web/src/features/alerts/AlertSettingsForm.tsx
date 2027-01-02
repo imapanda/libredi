@@ -333,7 +333,11 @@ export function AlertSettingsForm({
             textOf={(field, now) =>
               field === "channels"
                 ? now.channels
-                    .map((channel) => (channel.type === "email" ? channel.to : channel.url))
+                    .map(({ endpoint, ...channel }) =>
+                      channel.type === "email"
+                        ? t("alerts.saved.email", { to: channel.to, endpoint })
+                        : t("alerts.saved.webhook", { url: channel.url, endpoint }),
+                    )
                     .join(", ") || t("changed.none")
                 : field === "failed"
                   ? t(now.failed ? "alerts.saved.yes" : "alerts.saved.no")
