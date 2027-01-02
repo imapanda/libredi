@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/mail"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -168,7 +169,7 @@ type interrupted struct {
 
 func (q *interrupted) Complete(ctx context.Context, c jobs.Claim, then ...jobs.Outgoing) (bool, error) {
 	if q.lost.CompareAndSwap(false, true) {
-		_, err := q.Release(ctx, c, 0)
+		_, err := q.Extend(ctx, c, 0) // its lease ends, as it does for a replica that died
 		return false, err
 	}
 	return q.Memory.Complete(ctx, c, then...)
@@ -232,8 +233,9 @@ func running(t *testing.T, queue jobs.Queue, grace time.Duration, endpoint Endpo
 	return ref, stop
 }
 
-// A replica that stops between a delivery and its completion makes the delivery run again. Only
-// the receiver can drop the second one: it must carry what the first one carried.
+// A replica that dies between a delivery and its completion makes the delivery run again. Only
+// the receiver can drop the second one: it must carry what the first one carried. A mail is not
+// sent a second time: its message fails, and a person asks the recipient.
 func TestADeliveryRunAgainCarriesTheSameKey(t *testing.T) {
 	var keysMu sync.Mutex
 	var keys []string
@@ -258,17 +260,21 @@ func TestADeliveryRunAgainCarriesTheSameKey(t *testing.T) {
 		endpoint Endpoint
 		seen     func() []string
 		want     func(key string) string
+		times    int // that the receiver gets it
+		failed   int
 	}{
 		"webhook": {
 			Endpoint{Name: "erp", Kind: KindWebhook, Webhook: &webhook.Config{URL: hook.URL, AllowHTTP: true, Secret: secret.Ref{Env: "S"}}},
 			func() []string { keysMu.Lock(); defer keysMu.Unlock(); return append([]string(nil), keys...) },
 			func(key string) string { return key },
+			2, 0,
 		},
 		"mail": {
 			Endpoint{Name: "erp", Kind: KindSMTP, SMTP: &SMTPEndpoint{To: []string{"orders@partner.test"}, SMTPConfig: email.SMTPConfig{
 				From: "edi@libredi.test", Server: email.Server{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, TLS: email.TLSNone}}}},
 			relay.seen,
 			func(key string) string { return "<" + key + "@connectors.libredi>" },
+			1, 1,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -280,13 +286,16 @@ func TestADeliveryRunAgainCarriesTheSameKey(t *testing.T) {
 				"endpoint": "erp", "fileName": "po.edi", "archiveSha256": string(ref)}), 0); err != nil {
 				t.Fatal(err)
 			}
-			eventually(t, "the job run again and completed", func() bool {
+			eventually(t, "the job claimed again and ended", func() bool {
 				s, _ := q.Stats(t.Context(), DefaultQueue)
 				return q.lost.Load() && s.Depth == 0 && s.InFlight == 0
 			})
 			want := tc.want(deliveryKey(Delivery{MessageID: message, Endpoint: "erp", FileName: "po.edi", Ref: string(ref)}))
-			if seen := tc.seen(); len(seen) != 2 || seen[0] != want || seen[1] != want {
-				t.Fatalf("the receiver saw %q, want %q twice", seen, want)
+			if seen := tc.seen(); !slices.Equal(seen, slices.Repeat([]string{want}, tc.times)) {
+				t.Fatalf("the receiver saw %q, want %q %d times", seen, want, tc.times)
+			}
+			if dead := q.Dead(DefaultQueue); len(dead) != tc.failed {
+				t.Fatalf("dead letters %+v, want %d", dead, tc.failed)
 			}
 		})
 	}

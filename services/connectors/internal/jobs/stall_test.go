@@ -69,6 +69,13 @@ func (q *silent) DeadLetter(ctx context.Context, c Claim, reason string, then ..
 	return q.Memory.DeadLetter(ctx, c, reason, then...)
 }
 
+func (q *silent) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	if err := q.wait(ctx, "commit"); err != nil {
+		return false, err
+	}
+	return q.Memory.Commit(ctx, c, lease)
+}
+
 // A statement that never answers ends by itself, and the consumer goes on: it claims again, and
 // the slot of a job it could not give back is free for the next one.
 func TestConsumerGoesOnAfterAStatementThatNeverAnswers(t *testing.T) {
@@ -101,22 +108,63 @@ func TestConsumerGoesOnAfterAStatementThatNeverAnswers(t *testing.T) {
 	}
 }
 
-// The worst case of a poison job: the statement that gives it up never answers.
-func TestConsumerGoesOnAfterAPoisonJobItCannotGiveUp(t *testing.T) {
-	clk := &clock{now: time.Unix(1_700_000_000, 0)}
-	q := &silent{Memory: &Memory{Now: clk.Now}, times: map[string]int{"dead letter": 1}}
-	send(t, q, `"first"`)
-	claimsOf(t, q, clk, 2)
-	send(t, q, `"second"`)
-	ran := make(chan struct{})
-	c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { close(ran); return nil },
-		func(o *Options) { o.Concurrency, o.MaxAttempts, o.Heartbeat = 1, 2, -1 })
+// The worst case of a job that is not run, as it keeps stopping its worker or was interrupted past
+// NoReturn: the statement that gives it up never answers.
+func TestConsumerGoesOnAfterAJobItCannotGiveUp(t *testing.T) {
+	for name, before := range map[string]func(*testing.T, *silent, *clock){
+		"poison": func(t *testing.T, q *silent, clk *clock) { claimsOf(t, q, clk, 2) },
+		"interrupted past NoReturn": func(t *testing.T, q *silent, clk *clock) {
+			claimed, err := q.Claim(t.Context(), "deliver", 1, time.Second)
+			if err != nil || len(claimed) != 1 {
+				t.Fatalf("claimed %v, %v", claimed, err)
+			}
+			if ok, err := q.Commit(t.Context(), claimed[0].Claim, time.Second); !ok || err != nil {
+				t.Fatalf("not marked: %v", err)
+			}
+			clk.Add(2 * time.Second)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &clock{now: time.Unix(1_700_000_000, 0)}
+			q := &silent{Memory: &Memory{Now: clk.Now}, times: map[string]int{"dead letter": 1}}
+			send(t, q, `"first"`)
+			before(t, q, clk)
+			send(t, q, `"second"`)
+			ran := make(chan struct{})
+			c := consumer(t, q, func(context.Context, ClaimedJob, JobContext) error { close(ran); return nil },
+				func(o *Options) { o.Concurrency, o.MaxAttempts, o.Heartbeat = 1, 2, -1 })
+			c.Start()
+			defer c.Stop(time.Second)
+			select {
+			case <-ran:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the second job never ran: the dead letter that never answered holds the consumer")
+			}
+		})
+	}
+}
+
+// NoReturn lets nothing be sent while the database does not answer, and says so in time.
+func TestNoReturnIsRefusedWhenTheDatabaseDoesNotAnswer(t *testing.T) {
+	q := &silent{Memory: &Memory{}, times: map[string]int{"commit": 1}}
+	send(t, q, `{}`)
+	var runs, sent atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		if err := NoReturn(ctx); err != nil {
+			return err
+		}
+		sent.Add(1)
+		return nil
+	}, func(o *Options) { o.Lease, o.Heartbeat = 3*time.Second, -1 }) // a statement takes a third of the lease at most
 	c.Start()
 	defer c.Stop(time.Second)
-	select {
-	case <-ran:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the second job never ran: the dead letter that never answered holds the consumer")
+	eventually(t, "the job run again and completed", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return sent.Load() == 1 && s.Depth == 0 && s.InFlight == 0
+	})
+	if runs.Load() != 2 {
+		t.Fatalf("%d runs, want a second one after the refusal", runs.Load())
 	}
 }
 
@@ -127,15 +175,24 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 	for range 4 {
 		send(t, q, `{}`)
 	}
+	send(t, q, `"ending"`)
 	var running, cancelled atomic.Int32
-	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+	answer := make(chan struct{})
+	defer close(answer)
+	c := consumer(t, q, func(ctx context.Context, j ClaimedJob, _ JobContext) error {
+		if string(j.Message) == `"ending"` { // past NoReturn, and its step does not end
+			err := NoReturn(ctx)
+			running.Add(1)
+			<-answer
+			return err
+		}
 		running.Add(1)
 		<-ctx.Done()
 		cancelled.Add(1)
 		return ctx.Err()
-	}, func(o *Options) { o.Concurrency, o.Heartbeat, o.Lease = 5, -1, time.Minute }) // and a slot to claim for
+	}, func(o *Options) { o.Concurrency, o.Heartbeat, o.Lease = 6, -1, time.Minute }) // and a slot to claim for
 	c.Start()
-	eventually(t, "four jobs running", func() bool { return running.Load() == 4 })
+	eventually(t, "five jobs running", func() bool { return running.Load() == 5 })
 	q.mu.Lock()
 	q.times["claim"] = -1
 	q.mu.Unlock()
@@ -146,10 +203,10 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 	eventually(t, "the four deliveries cancelled", func() bool { return cancelled.Load() == 4 })
 	select {
 	case report := <-stopped:
-		if report.Released != 0 || report.Left != 4 {
-			t.Errorf("report %+v, want the four jobs left to their leases", report)
+		if report != (StopReport{Left: 4, Completing: 1}) {
+			t.Errorf("report %+v, want the five jobs left to their leases", report)
 		}
-	case <-time.After(stopRelease + 3*time.Second):
+	case <-time.After(stopRelease + endingGrace/2): // the two waits are one
 		t.Fatal("Stop still waits for the database")
 	}
 }

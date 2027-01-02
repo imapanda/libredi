@@ -536,6 +536,10 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+- **A mail**: the recipient gets a second mail, with the same Message-ID, which few mail servers drop.
+  When the delivery failed with `UNCONFIRMED`, the mail may have gone: ask the recipient first, and
+  send the letter again only if it did not come. If it came, there is nothing to send: the message
+  stays `failed`.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 

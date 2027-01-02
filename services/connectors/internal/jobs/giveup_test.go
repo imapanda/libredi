@@ -267,6 +267,60 @@ func TestConsumerKeepsCompletingADeliveredJobPastItsLease(t *testing.T) {
 	}
 }
 
+// A job past NoReturn is run by nobody else: stopping its handler when its lease cannot be renewed
+// would only lose the answer it waits for, and fail a mail that the relay is about to take. Its
+// lease is renewed again once the database answers.
+func TestConsumerKeepsAJobPastNoReturnWhoseLeaseCouldNotBeRenewed(t *testing.T) {
+	const lease = 300 * time.Millisecond
+	for name, down := range map[string]func(*outage, bool){
+		"the renewals fail":            func(q *outage, away bool) { q.renewalsFail.Store(away) },
+		"the database stops answering": func(q *outage, away bool) { q.renewalsHang.Store(away) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := &outage{Memory: &Memory{}}
+			down(q, true)
+			send(t, q, `{}`)
+			var runs atomic.Int32
+			answer := make(chan struct{})
+			past := make(chan struct{})
+			c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+				runs.Add(1)
+				if err := NoReturn(ctx); err != nil {
+					return err
+				}
+				close(past)
+				select {
+				case <-answer:
+					return nil
+				case <-ctx.Done():
+					return context.Cause(ctx)
+				}
+			}, func(o *Options) {
+				oneResult(o)
+				o.Concurrency = 1 // this replica does not claim the job again itself
+				o.Lease, o.Heartbeat = lease, lease/6
+			})
+			c.Start()
+			defer c.Stop(time.Second)
+			<-past
+			time.Sleep(3 * lease)
+			if s, _ := q.Stats(t.Context(), "deliver"); s.InFlight != 0 {
+				t.Fatalf("queue %+v: the lease has not run out, so this test shows nothing", s)
+			}
+			down(q, false)
+			eventually(t, "the lease renewed again", func() bool {
+				s, _ := q.Stats(t.Context(), "deliver")
+				return s.InFlight == 1
+			})
+			close(answer)
+			eventually(t, "the job ended", func() bool { return c.Running() == 0 })
+			if got := results(t, q); runs.Load() != 1 || len(got) != 1 || got[0] != "delivered" {
+				t.Fatalf("%d runs, results %v; want one delivery", runs.Load(), got)
+			}
+		})
+	}
+}
+
 // A delivery that ends well as its lease is given up (its answer was on its way) is completed with
 // its claim when nobody else took it, instead of being sent a second time.
 func TestConsumerCompletesADeliveryThatEndedAsItsLeaseDid(t *testing.T) {

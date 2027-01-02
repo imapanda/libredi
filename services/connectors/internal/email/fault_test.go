@@ -47,26 +47,33 @@ func script(t *testing.T, ln net.Listener, handle func(conn net.Conn, lines *buf
 // wait holds the connection open and silent until the client closes it.
 func wait(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) }
 
-// A relay that does not confirm a mail may have it or not: the mail is sent again, under the
-// same Message-ID, and never for longer than the timeout of the endpoint lets it.
-func TestSMTPSendsAgainAMailTheRelayDidNotConfirm(t *testing.T) {
+// A relay that fails before the end of a mail gets it again, under the same Message-ID, and never
+// for longer than the timeout of the endpoint lets it. One that does not confirm that end may have
+// the mail or not: it is not sent a second time.
+func TestSMTPSendsOnceAMailTheRelayDidNotConfirm(t *testing.T) {
 	const ok, silence, cut = "ok", "silence", "cut"
 	for name, tc := range map[string]struct {
 		at, fault string
+		tries     int // connections
 		received  int // mails the relay read whole
 		err       bool
 	}{
-		"silent from the start":         {"greeting", silence, 0, true},
-		"silent before the mail":        {"DATA", silence, 0, true},
-		"silent after the mail":         {"end", silence, 2, true},
-		"closes after the mail":         {"end", cut, 2, true},
-		"confirms, then silent at QUIT": {"QUIT", silence, 1, false},
+		"silent from the start":         {"greeting", silence, 2, 0, true},
+		"silent before the mail":        {"DATA", silence, 2, 0, true},
+		"closes before the mail":        {"DATA", cut, 2, 0, true},
+		"silent after the mail":         {"end", silence, 1, 1, true},
+		"closes after the mail":         {"end", cut, 1, 1, true},
+		"confirms, then silent at QUIT": {"QUIT", silence, 1, 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var mu sync.Mutex
 			var ids []string
+			tries := 0
 			ln, port := listen(t, nil)
 			script(t, ln, func(conn net.Conn, lines *bufio.Scanner) {
+				mu.Lock()
+				tries++
+				mu.Unlock()
 				// answer misbehaves at the step of the case, and says whether to go on.
 				answer := func(step, line string) bool {
 					if step == tc.at && tc.fault == silence {
@@ -114,16 +121,21 @@ func TestSMTPSendsAgainAMailTheRelayDidNotConfirm(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.Retry = retry.Policy{MaxAttempts: 2, Initial: time.Millisecond, Max: time.Millisecond}
+			s.answer = faultTimeout // instead of ten minutes
 			started := time.Now()
 			_, err = s.Send(t.Context(), Mail{To: []string{"orders@partner.test"}, Subject: "s", Text: "t", MessageID: "d-1@libredi.test"})
 			if took := time.Since(started); took > 5*time.Second {
 				t.Errorf("took %v, its timeout is %v", took, faultTimeout)
 			}
-			if (err != nil) != tc.err || retry.IsPermanent(err) {
-				t.Errorf("%v (permanent: %v); want an error to try again: %v", err, retry.IsPermanent(err), tc.err)
+			unconfirmed := tc.at == "end"
+			if (err != nil) != tc.err || retry.IsPermanent(err) != unconfirmed || errors.Is(err, ErrUnconfirmed) != unconfirmed {
+				t.Errorf("%v (permanent: %v); want an error: %v, unconfirmed: %v", err, retry.IsPermanent(err), tc.err, unconfirmed)
 			}
 			mu.Lock()
 			defer mu.Unlock()
+			if tries != tc.tries {
+				t.Errorf("%d connections, want %d", tries, tc.tries)
+			}
 			if want := slices.Repeat([]string{"<d-1@libredi.test>"}, tc.received); !slices.Equal(ids, want) {
 				t.Errorf("the relay read the mails %q, want %q", ids, want)
 			}
