@@ -118,6 +118,10 @@ else
     [ -d "$config" ] || config=""
   fi
 fi
+# The folder of Libredi holds .env (the password of the database, the private sealing keys) and the
+# archive: taken for the configuration, they would go into the backup.
+[ -z "$config" ] || [ ! -f "$config/compose.yaml" ] ||
+  fail "$config is the folder of Libredi, not its configuration folder"
 if [ -n "$config_secrets" ]; then
   [ -z "$plaintext" ] || fail "--config-secrets needs an encrypted backup: passwords and keys never go unencrypted"
   [ -n "$config" ] || fail "--config-secrets: there is no configuration folder to back up"
@@ -190,19 +194,24 @@ ORDER BY 1;
 SQL
 } | store roles.sql
 
+# Lets a dump through, and fails the backup when it is not one: an empty one would look like the
+# others once encrypted. A dump in the custom format starts with PGDMP (dd reads no byte more).
+dump() {
+  magic=$(dd bs=1 count=5 2>/dev/null)
+  [ "$magic" = PGDMP ] || echo "pg_dump of $1 (it wrote no dump)" >>"$work/failed"
+  printf '%s' "$magic"
+  cat
+}
 # The database, in the custom format of pg_dump (compressed, restored object by object), with the
 # owner of each object: the functions that services call run with the rights of libredi_owner.
 {
   compose exec -T postgres pg_dump --username=libredi --dbname=libredi --format=custom ||
     echo "pg_dump" >>"$work/failed"
-} | store database.dump
+} | dump libredi | store database.dump
 [ ! -s "$work/failed" ] || fail "$(tr '\n' ' ' <"$work/failed")failed"
 if [ -n "$plaintext" ]; then
-  [ -s "$out/database.dump" ] || fail "pg_dump wrote nothing"
   compose exec -T postgres pg_restore --list <"$out/database.dump" >/dev/null ||
     fail "the dump cannot be read back"
-else
-  [ -s "$out/database.dump.age" ] || fail "pg_dump wrote nothing"
 fi
 version=$(compose exec -T postgres postgres --version | tr -d '\r')
 migration=$(psql_stack --command="SELECT coalesce(max(version)::text, 'none') FROM libredi_migrations.applied" 2>/dev/null || echo none)
@@ -269,7 +278,7 @@ if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE 
   {
     compose exec -T postgres pg_dump --username=libredi --dbname=sftpgo --format=custom ||
       echo "pg_dump of sftpgo" >>"$work/failed"
-  } | store sftpgo.dump
+  } | dump sftpgo | store sftpgo.dump
   sftpgo="its database"
 fi
 project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \

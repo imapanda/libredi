@@ -114,7 +114,8 @@ its identification and qualifier) must be one of that partner's identifiers, in 
 the message. An identifier recorded without a qualifier takes any. The worker refuses the file when
 an interchange's sender is not one of them, when the partner has no identifiers, and when the file
 came from no partner. It sends no acknowledgement (CONTRL) for the file, and the audit log records
-the refusal (\`message.sender-refused\`).
+the refusal (\`message.sender-refused\`). An interchange that names no sender is refused too, even
+where the partner's rules let it through.
 
 Message: The sender of interchange 2 of the file (UNB) is not one of the identifiers of the partner
 it came from: the file is not processed, and gets no acknowledgement.
@@ -154,16 +155,24 @@ environment takes every file, marked or not.
 
 Message: Interchange 1 of the file is marked as a test (UNB 0035), and this is production: the file
 is not processed. Ask the partner to send its tests to the test environment. If it leaves the
-indicator on by mistake, ask it to send the file again without it; or set acceptTests in the
-settings of the flow and replay the message, unless a new copy came. Never both: the order would be
-processed twice.
+indicator on by mistake, ask it to send the file again without it, or set acceptTests in the
+settings of the flow and replay the message. Not both: a new copy under another control reference
+is a second order.
 
 What to do: Ask the partner whether it is a test. If it is, nothing else is needed, but to send the
 next ones to the test environment. If the partner leaves the indicator on, which happens after a
 go-live, ask for it to be taken off, and for the file again: its CONTRL already asked for that.
 Meanwhile, \`acceptTests: true\` in the settings of the flow takes its files as real ones: set it in
-test, and promote the flow. Replay the message only if no new copy of it came, and tell the partner
-not to send one: a replay and a copy are two orders for the ERP.
+test, and promote the flow. Before you replay the message, look for a new copy of it. One with the
+same control reference is a duplicate of the replay, or the replay a duplicate of it. One with
+another reference is a second order: nothing links the two, and the ERP would receive both.
+
+**A CONTRL marked as a test** fails the same way in production, and changes nothing. Production
+sends no test, so it answers an interchange of the test environment, whose control reference one of
+production can have too. Ask the partner to send the CONTRLs of its tests to the test environment.
+For a partner that marks all it sends, \`acceptTests: true\` in the settings of the flow that sends
+to it takes them; then replay the CONTRL. One that the partner does not mark is applied as any
+other: nothing says that it answers a test.
 
 ### \`MESSAGE_NOT_READ\`
 
@@ -339,6 +348,7 @@ The codes and the reasons are stable; the messages may be improved without notic
 | \`TIMEOUT\` | The document took longer than the time limit | Look for a list read again for each item of another one, or for a regular expression with a repetition inside another, such as \`(a+)+\` |
 | \`OUT_OF_MEMORY\` | The document needed more memory than the limit | The same |
 | \`INVALID_MAPPING\` | The mapping is not shaped as [its contract](../contracts/mapping/README.md) says | Check the file against its schema: the field is named |
+| \`CANONICAL_INVALID\` | The mapping ran, and what it gave is not the valid canonical document its \`flow\` names | The message names the place, the rule and the schema ([canonical documents](../contracts/canonical/README.md)). Map the value, or ask for a file that has it |
 | \`INVALID_INPUT\` | The input is not JSON data | A fault of the program that calls the runner |
 | \`WORKER_FAILED\`, \`BUSY\` | The worker stopped, or too many documents wait | Not a fault of the mapping: try again, then see the logs of the translator |
 

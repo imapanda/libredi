@@ -28,6 +28,16 @@ export interface LibrediApi {
   listAlertIncidents(input: { params: { environment: "test" | "production" }; query?: { limit?: string } }, options?: CallOptions): Promise<Schemas["AlertIncidentList"]>;
   /** Say "I am on it" for an incident. */
   acknowledgeAlertIncident(input: { params: { environment: "test" | "production"; incident: string }; body: Schemas["AlertAcknowledge"] }, options?: CallOptions): Promise<Schemas["AlertIncident"]>;
+  /** The certificates of the AS2 gateway. */
+  listAs2Certificates(input: { params: { environment: string } }, options?: CallOptions): Promise<Schemas["As2CertificateList"]>;
+  /** Add a certificate to an AS2 identifier. */
+  addAs2Certificate(input: { params: { environment: string }; body: Schemas["NewAs2Certificate"] }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
+  /** One certificate, with its PEM. */
+  getAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
+  /** Remove a certificate, and its private key. */
+  deleteAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<void>;
+  /** Make a certificate the current one of its identifier. */
+  promoteAs2Certificate(input: { params: { environment: string; id: string } }, options?: CallOptions): Promise<Schemas["As2CertificateDetail"]>;
   /** List the endpoints of an environment. */
   listEndpoints(input: { params: { environment: string }; query?: { name?: string; partnerId?: string; limit?: string; cursor?: string } }, options?: CallOptions): Promise<Schemas["EndpointList"]>;
   /** Create an endpoint. */
@@ -60,6 +70,8 @@ export interface LibrediApi {
   runMappingVersion(input: { params: { environment: string; id: string; version: string }; headers?: { "Idempotency-Key"?: string }; body: Schemas["MappingRunInput"] }, options?: CallOptions): Promise<Schemas["MappingRunResult"]>;
   /** Replay several messages, each as a new message. */
   replayMessages(input: { params: { environment: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageBulkReplay"] }, options?: CallOptions): Promise<Schemas["MessageBulkReplayResult"]>;
+  /** Send an acknowledgement again. */
+  resendAcknowledgement(input: { params: { environment: string; id: string; sha256: string } }, options?: CallOptions): Promise<Schemas["MessageAcknowledgements"]>;
   /** Replay a message, as a new message. */
   replayMessage(input: { params: { environment: string; id: string }; headers: { "Idempotency-Key": string }; body: Schemas["MessageReplay"] }, options?: CallOptions): Promise<Schemas["Message"]>;
   /** List the partners of an environment. */
@@ -142,6 +154,11 @@ export function bindOperations(transport: Transport): LibrediApi {
     sendTestAlert: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alert-settings/test", statuses: [202] }, input, options),
     listAlertIncidents: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/alerts", statuses: [200] }, input, options),
     acknowledgeAlertIncident: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/alerts/{incident}/acknowledge", statuses: [200, 201] }, input, options),
+    listAs2Certificates: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/as2-certificates", statuses: [200] }, input, options),
+    addAs2Certificate: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/as2-certificates", statuses: [201] }, input, options),
+    getAs2Certificate: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/as2-certificates/{id}", statuses: [200] }, input, options),
+    deleteAs2Certificate: (input, options) => transport.call({ method: "DELETE", path: "/environments/{environment}/as2-certificates/{id}", statuses: [204] }, input, options),
+    promoteAs2Certificate: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/as2-certificates/{id}/promotion", statuses: [200] }, input, options),
     listEndpoints: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints", statuses: [200] }, input, options),
     createEndpoint: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/endpoints", statuses: [201] }, input, options),
     getEndpoint: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/endpoints/{id}", statuses: [200] }, input, options),
@@ -156,9 +173,10 @@ export function bindOperations(transport: Transport): LibrediApi {
     updateFlow: (input, options) => transport.call({ method: "PATCH", path: "/environments/{environment}/flows/{id}", statuses: [200] }, input, options),
     promoteFlow: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion", statuses: [200] }, input, options),
     checkFlowPromotion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/flows/{id}/promotion/check", statuses: [200] }, input, options),
-    runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200] }, input, options),
-    replayMessages: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/replays", statuses: [200] }, input, options),
-    replayMessage: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/replay", statuses: [200, 201] }, input, options),
+    runMappingVersion: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/mappings/{id}/versions/{version}/run", statuses: [200], idempotent: true }, input, options),
+    replayMessages: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/replays", statuses: [200], idempotent: true }, input, options),
+    resendAcknowledgement: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend", statuses: [200] }, input, options),
+    replayMessage: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/messages/{id}/replay", statuses: [200, 201], idempotent: true }, input, options),
     listPartners: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners", statuses: [200] }, input, options),
     createPartner: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/partners", statuses: [201] }, input, options),
     getPartner: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}", statuses: [200] }, input, options),
@@ -166,7 +184,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     getPartnerNumbering: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
     setPartnerNumbering: (input, options) => transport.call({ method: "PUT", path: "/environments/{environment}/partners/{id}/numbering", statuses: [200] }, input, options),
     getSampleLibrary: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/samples/library", statuses: [200] }, input, options),
-    validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200] }, input, options),
+    validateSample: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/samples/validate", statuses: [200], idempotent: true }, input, options),
     listSpecifications: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications", statuses: [200] }, input, options),
     ingestSpecification: (input, options) => transport.call({ method: "POST", path: "/environments/{environment}/specifications", statuses: [200, 201] }, input, options),
     getSpecification: (input, options) => transport.call({ method: "GET", path: "/environments/{environment}/specifications/{id}", statuses: [200] }, input, options),
@@ -179,7 +197,7 @@ export function bindOperations(transport: Transport): LibrediApi {
     createMappingVersion: (input, options) => transport.call({ method: "POST", path: "/mappings/{id}/versions", statuses: [201] }, input, options),
     getMappingVersion: (input, options) => transport.call({ method: "GET", path: "/mappings/{id}/versions/{version}", statuses: [200] }, input, options),
     listMessages: (input, options) => transport.call({ method: "GET", path: "/messages", statuses: [200] }, input, options),
-    receiveMessage: (input, options) => transport.call({ method: "POST", path: "/messages", statuses: [200, 201], body: "binary" }, input, options),
+    receiveMessage: (input, options) => transport.call({ method: "POST", path: "/messages", statuses: [200, 201], body: "binary", idempotent: true }, input, options),
     receiveArchivedMessage: (input, options) => transport.call({ method: "POST", path: "/messages/archived", statuses: [200, 201] }, input, options),
     getMessageCounts: (input, options) => transport.call({ method: "GET", path: "/messages/counts", statuses: [200] }, input, options),
     getMessage: (input, options) => transport.call({ method: "GET", path: "/messages/{id}", statuses: [200] }, input, options),

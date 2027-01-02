@@ -32,6 +32,7 @@ export const TOOL_OPERATIONS = {
   set_partner_numbering: acting("getPartnerNumbering", "setPartnerNumbering"),
   list_endpoints: ["listEndpoints"],
   get_endpoint: ["getEndpoint", "listEndpointSecrets"],
+  list_as2_certificates: ["listAs2Certificates"],
   create_endpoint: acting("listEndpoints", "listPartners", "createEndpoint"),
   update_endpoint: acting("listEndpoints", "updateEndpoint"),
   test_endpoint: acting("listEndpoints", "testEndpoint"),
@@ -104,6 +105,8 @@ const SECRET =
   "A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user).";
 const CREDENTIAL =
   "An API token decides what an assistant may do, and belongs to no test environment: a person manages tokens in the console (ADR 8: write tools act on test only).";
+const AS2_CERTIFICATE =
+  "It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md).";
 const PROBE = "A probe of the deployment, or the contract itself: nothing an operator does.";
 
 /**
@@ -120,6 +123,13 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   setEndpointSecret: SECRET,
   deleteEndpointSecret:
     "No tool can store a secret, so none removes one that only a person can put back.",
+  getAs2Certificate:
+    "`list_as2_certificates` gives what there is to read of a certificate; its text is for the software of a partner.",
+  addAs2Certificate: AS2_CERTIFICATE,
+  promoteAs2Certificate: AS2_CERTIFICATE,
+  deleteAs2Certificate: AS2_CERTIFICATE,
+  resendAcknowledgement:
+    "What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why.",
   getPartner: "`list_partners` gives each with its identifiers.",
   getMapping: "`list_mappings` gives each with its newest version.",
   receiveArchivedMessage:

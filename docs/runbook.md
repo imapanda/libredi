@@ -108,7 +108,8 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose ps <dependency>` and its logs: stopped, restarting (`OOMKilled` in
   `docker inspect`), or too busy to answer.
 - **Do**: start it again, give it more memory, or add replicas
-  (`docker compose up --detach --scale translator=2`).
+  (`docker compose up --detach --scale translator=2`). When it is the `api`, look first at what it
+  needs: [the database](operations.md#is-my-install-healthy).
 - **Resolved when**: a call has worked, or nothing has needed it for 10 minutes.
 
 ### LibrediDeadLetters
@@ -222,7 +223,8 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: fix the cause (the limit of the endpoint or of the partner, the flow that is missing), then
   give the file back: [files that keep failing](connectors.md#files-that-keep-failing) says where
   each kind of endpoint puts it; `in/.rejected/` of the user for the SFTP gateway; the error mailbox
-  for a mail. Or ask the partner for another file.
+  for a mail; `set-aside/` for [AS2](as2-gateway.md#a-file-set-aside). Or ask the partner for another
+  file.
 - **Resolved when**: no file was set aside for a day. It does not know whether they were handled.
 
 ### LibrediMailsRefused
@@ -309,6 +311,52 @@ names the endpoint and its environment, as `connectors.json` does.
   `docker compose restart sftp-gateway connectors` lifts it.
 - **Resolved when**: the sweeper looks at every user
   (`libredi_sftp_gateway_unswept_users` back at 0).
+
+### LibrediAs2CertificateExpiring
+
+- **Means**: the current certificate of an AS2 identifier in use, ours or a partner's, ends in less
+  than 30 days. Messages still go through.
+- **Confirm**: `GET /environments/<environment>/as2-certificates` lists the certificates of each
+  identifier, with their end and which one is current.
+- **Do**: [change it](as2-gateway.md#changing-a-certificate). Ours takes the longest: each partner
+  has to install the new one before it is made current.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2CertificateEnding
+
+- **Means**: as above, with less than 7 days left, or none (a negative number): the gateway and the
+  partner then refuse each other's messages and receipts.
+- **Confirm** and **do**: as [LibrediAs2CertificateExpiring](#libredias2certificateexpiring),
+  today, and by telephone. What could not be sent waits on the message, and is sent again with a
+  replay.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2EndpointNotReady
+
+- **Means**: the gateway was not given an AS2 endpoint: it neither sends to the partner nor takes
+  its messages.
+- **Confirm**: `docker compose logs connectors | grep 'cannot exchange'` names the endpoint and the
+  reason: `NO_CERTIFICATE` or `NO_PARTNER_CERTIFICATE` (none that is valid today), `PRIVATE_KEY`
+  (ours cannot be opened: the sealing keys changed), `SETTINGS`, `NO_PARTNER`.
+- **Do**: add the certificate ([docs](as2-gateway.md#certificates)), or correct the endpoint. An
+  endpoint you do not need any more: switch it off.
+- **Resolved when**: the endpoint is ready; the connectors look every few seconds.
+
+### LibrediAs2FilesWaiting
+
+- **Means**: for a quarter of an hour, files have waited in the folders the connectors share with
+  the AS2 gateway. `to_send`: the gateway does not take them. `received`: the connectors do not
+  record what it received. Nothing is lost: they wait.
+- **Confirm**: `docker compose ps as2-gateway`, then its log and the connectors'.
+- **Do**:
+  - `to_send`: the gateway is down or not healthy; its health check says why (a disk nearly full,
+    outcomes it cannot write). It starts again by itself after a crash. A partner that is slow to
+    answer does not set this alert off: its files wait their turn.
+  - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota):
+    the connectors' log has the code. `INTAKE_TURNED_OFF`: the endpoint or its partner was turned
+    off just after they came. The partner has its receipts: turn it on again until they are
+    recorded, or ask the partner.
+- **Resolved when**: the folders are empty again.
 
 ## Messages
 
@@ -440,10 +488,12 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
   answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
-- **Do**: read the error in the console's list of alerts, and fix the endpoint the flow sends its
-  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
-  again from the dead-letter queue `connectors_deliver_dlq`
-  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+- **Do**: read the error in the history of the message (`GET /messages/{id}/history`,
+  `acknowledgements`, or the MCP tool `get_message`), and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send it again:
+  `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, with the SHA-256
+  of its file (an operator in test, an admin in production). It is the same CONTRL, under the same
+  reference.
   Replaying the message does not send it again: a replay answers the partner nothing.
 - **Resolved when**: the CONTRL is delivered.
 

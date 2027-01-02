@@ -47,7 +47,7 @@ export interface StoredMessage {
    * api.mapping_versions, which run instead of those of the flow.
    */
   readonly mappingVersionIds?: readonly string[];
-  /** A replay: the message it repeats. Its interchanges are not claimed. */
+  /** A replay: the message it repeats. It claims its interchanges when no message of its file did. */
   readonly replayOf?: string;
 }
 
@@ -73,6 +73,17 @@ export interface OutputFile {
   readonly size?: number;
   /** The connectors delivered it (transport.result). */
   readonly delivered?: boolean;
+  /** What the partner answered, when its transport has receipts. */
+  readonly receipt?: DeliveryReceipt;
+}
+
+/** The receipt of a delivery (contracts/jobs/transport-result): what an AS2 partner answered. */
+export interface DeliveryReceipt {
+  readonly kind: "as2-mdn";
+  readonly messageId: string;
+  readonly disposition: string;
+  readonly mic: string;
+  readonly at: string;
 }
 
 /** One document of a message, as recorded for the console (#122). */
@@ -149,15 +160,33 @@ export interface MessageStore {
     sha256: string,
   ): Promise<"unknown" | "already" | "some" | "all">;
   /**
+   * Keeps what the partner answered to a file of the message (the MDN of AS2), with the file: the
+   * first one stays. Nothing for a file that is not one of its outputs.
+   */
+  recordReceipt(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+    receipt: DeliveryReceipt,
+  ): Promise<void>;
+  /**
    * Claims the interchanges of an inbound message, all or none, so that the same interchange is
    * processed once whatever file it comes in: empty when it claimed them (or had already), else
-   * the interchanges an original claimed already, and then it claimed none. A replay claims none.
+   * the interchanges an original claimed already, and then it claimed none. A replay claims none
+   * when a message of its file holds them, or when it repeats a duplicate: it processes them again.
    */
   claimInterchanges(
     client: SqlClient,
     id: string,
     interchanges: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]>;
+  /**
+   * Gives a received inbound message the flow that reads what its file holds, by the UNH of its
+   * first message, and returns it: the intake, which does not read the files, gave it the first
+   * flow of its endpoint (#679). What the message has already ("" for none) when no flow reads it,
+   * for a replay, and for an outbound message.
+   */
+  route(client: SqlClient, id: string, message: MessageRead): Promise<string>;
   /**
    * Records what an outbound message sent, for the acknowledgement to come, and whether it asked
    * for one (UNB 0031): one that did not waits for none (#653).
@@ -226,6 +255,16 @@ export interface MessageStore {
     environment: string,
     senders: readonly PartnerIdentifier[],
   ): Promise<number[]>;
+}
+
+/** What a message of a file is, by its UNH. */
+export interface MessageRead {
+  /** The type, such as `ORDERS`. */
+  readonly type: string;
+  /** The version and the release together, such as `D96A`. */
+  readonly version: string;
+  /** The association assigned code, such as `EAN008`; empty when there is none. */
+  readonly association: string;
 }
 
 /** How another message of the same file as a replay left `received`. */
@@ -370,6 +409,11 @@ export interface OutboundFlow {
    * partners whose interchanges go to one folder would write the same names (#608).
    */
   readonly fileNames?: "per-message";
+  /**
+   * Whether production applies a CONTRL marked as a test (UNB 0035) to what this flow sent (#919):
+   * for a partner that leaves the indicator on. By default it fails there: it answers a test.
+   */
+  readonly acceptTests?: boolean;
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

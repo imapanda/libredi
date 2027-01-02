@@ -84,6 +84,11 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `listEndpointSecrets` | `GET /environments/{environment}/endpoints/{id}/secrets` | viewer | The one of the path | Yes |
 | `setEndpointSecret` | `PUT /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path | No |
 | `deleteEndpointSecret` | `DELETE /environments/{environment}/endpoints/{id}/secrets/{field}` | admin | The one of the path | No |
+| `listAs2Certificates` | `GET /environments/{environment}/as2-certificates` | viewer | The one of the path | Yes |
+| `addAs2Certificate` | `POST /environments/{environment}/as2-certificates` | admin | The one of the path | No |
+| `getAs2Certificate` | `GET /environments/{environment}/as2-certificates/{id}` | viewer | The one of the path | Yes |
+| `deleteAs2Certificate` | `DELETE /environments/{environment}/as2-certificates/{id}` | admin | The one of the path | No |
+| `promoteAs2Certificate` | `POST /environments/{environment}/as2-certificates/{id}/promotion` | admin | The one of the path | No |
 | `testEndpoint` | `POST /environments/{environment}/endpoints/{id}/test` | operator | The one of the path | In test |
 | `getSampleLibrary` | `GET /environments/{environment}/samples/library` | operator | The one of the path | Yes |
 | `validateSample` | `POST /environments/{environment}/samples/validate` | operator | The one of the path | In test |
@@ -105,6 +110,7 @@ Under `/api` behind the proxy. *Public* operations need no token.
 | `checkFlowPromotion` | `POST /environments/{environment}/flows/{id}/promotion/check` | admin | The one of the path, and production too | Yes |
 | `promoteFlow` | `POST /environments/{environment}/flows/{id}/promotion` | admin | The one of the path, and production too | No |
 | `replayMessage` | `POST /environments/{environment}/messages/{id}/replay` | operator; admin in production | The one of the path | In test |
+| `resendAcknowledgement` | `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend` | operator; admin in production | The one of the path | No |
 | `replayMessages` | `POST /environments/{environment}/messages/replays` | operator; admin in production | The one of the path | In test |
 | `listMessages` | `GET /messages` | viewer | The one of the query | Yes |
 | `receiveMessage` | `POST /messages` | operator; admin in production as a partner | The one of the query | In test |
@@ -182,6 +188,7 @@ calls, and the api records each call in its audit log under that token.
 | `set_partner_numbering` | `getPartnerNumbering`, `setPartnerNumbering` | admin | The one the call names | Sets the numbers of the interchanges to a partner, in a test environment only |
 | `list_endpoints` | `listEndpoints` | viewer | The one the call names | No |
 | `get_endpoint` | `getEndpoint`, `listEndpointSecrets` | viewer | The one the call names | No |
+| `list_as2_certificates` | `listAs2Certificates` | viewer | The one the call names | No |
 | `create_endpoint` | `listEndpoints`, `listPartners`, `createEndpoint` | admin | The one the call names | Creates an endpoint, in a test environment only |
 | `update_endpoint` | `listEndpoints`, `updateEndpoint` | admin | The one the call names | Changes an endpoint, in a test environment only |
 | `test_endpoint` | `listEndpoints`, `testEndpoint` | operator | The one the call names | Connects to an endpoint, in a test environment only; `write` adds a file there and removes it |
@@ -233,6 +240,11 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `listEndpointSecrets` | `get_endpoint` | - |
 | `setEndpointSecret` | None | A secret would pass through the assistant and its model: a person enters it in the console (ADR 8: what an assistant reads goes to the model of its user). |
 | `deleteEndpointSecret` | None | No tool can store a secret, so none removes one that only a person can put back. |
+| `listAs2Certificates` | `list_as2_certificates` | - |
+| `addAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
+| `getAs2Certificate` | None | `list_as2_certificates` gives what there is to read of a certificate; its text is for the software of a partner. |
+| `deleteAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
+| `promoteAs2Certificate` | None | It decides who is believed to be the partner, or holds our private key: a person does it, once the fingerprint was compared with the partner by another channel (docs/as2-gateway.md). |
 | `testEndpoint` | `test_endpoint` | - |
 | `getSampleLibrary` | `validate_sample` | - |
 | `validateSample` | `validate_sample` | - |
@@ -254,6 +266,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
 | `replayMessage` | `replay_messages` | - |
+| `resendAcknowledgement` | None | What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why. |
 | `replayMessages` | `replay_messages` | - |
 | `listMessages` | `list_messages` | - |
 | `receiveMessage` | `send_test_file` | - |

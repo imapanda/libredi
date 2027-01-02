@@ -85,10 +85,14 @@ describe("a token made for an assistant", () => {
     expect(wrong).toEqual([]);
     // Said here too, so that one more is a decision.
     expect(refused.sort()).toEqual([
+      "addAs2Certificate",
       "createToken",
+      "deleteAs2Certificate",
       "deleteEndpointSecret",
+      "promoteAs2Certificate",
       "promoteFlow",
       "receiveArchivedMessage",
+      "resendAcknowledgement",
       "revokeToken",
       "rotateToken",
       "setEndpointSecret",

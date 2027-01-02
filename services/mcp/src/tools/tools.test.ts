@@ -1,3 +1,4 @@
+import { testCertificate } from "@libredi/api/testing";
 import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promote } from "../onboarding.ts";
@@ -158,6 +159,34 @@ describe("partners and endpoints", () => {
       // Its name changes, whatever its settings say.
       await ok(admin, "update_endpoint", { id, enabled: true });
     }
+  });
+
+  it("lists the certificates of AS2, to read and no more", async () => {
+    const api = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const day = 86_400_000;
+    const { certificate } = testCertificate({
+      name: "ACME TEST ONLY",
+      from: new Date(Date.now() - day),
+      to: new Date(Date.now() + 10.5 * day),
+    });
+    for (const as2Id of ["ACME", "OTHER"]) {
+      await api.addAs2Certificate({
+        params: { environment: "test" },
+        body: { as2Id, certificate },
+      });
+    }
+    const all = await ok(operator, "list_as2_certificates", { environment: "test" });
+    expect(dataOf(all)).toHaveLength(2);
+    const wanted = { environment: "test", as2Id: "ACME" };
+    const listed = await ok(operator, "list_as2_certificates", wanted);
+    expect(dataOf(listed)).toMatchObject([
+      { as2Id: "ACME", ours: false, state: "current", daysLeft: 10 },
+    ]);
+    expect(listed).toContain("ACME TEST ONLY");
+    expect(listed).not.toContain("BEGIN CERTIFICATE");
   });
 
   it("creates, reads, changes and tests an endpoint, never a secret", async () => {
@@ -437,6 +466,7 @@ describe("messages", () => {
   beforeAll(async () => {
     const { api } = instance;
     const edifact = await api.archive(tree);
+    const contrl = await api.archive("UNB+UNOA:3+A+B+301015:0800+CT1'");
     await api.message(
       { id: messageId(1), state: "failed", fileName: "order-1.edi" },
       new Uint8Array(Buffer.from("UNB+UNOC:3+A+B'\r\nNAD+BY+++Caf\xe9'", "latin1")),
@@ -478,6 +508,27 @@ describe("messages", () => {
             canonical: null,
           },
         ],
+        acknowledgements: {
+          requested: null,
+          awaitedSince: null,
+          count: 1200,
+          items: [
+            {
+              direction: "sent",
+              position: 1,
+              interchange: "IC000101",
+              outcome: "rejected",
+              at: new Date("2030-10-15T08:00:02Z"),
+              file: { fileName: "CT1.contrl.edi", ...contrl },
+              reference: "CT1",
+              deliveredAt: null,
+              failedAt: new Date("2030-10-15T08:05:00Z"),
+              error: { code: "REFUSED", message: "The server refused the password." },
+              messageId: null,
+              applied: null,
+            },
+          ],
+        },
       },
     );
     await api.message({ id: messageId(2) }, new Uint8Array([0, 1, 2, 255]));
@@ -490,7 +541,8 @@ describe("messages", () => {
     const message = dataOf(await ok(operator, "get_message", { id }));
     expect(message).toMatchObject({
       error: { code: "MISSING_SEGMENT", issueCount: 12 },
-      history: { moves: 2, documents: 1, files: 0 },
+      history: { moves: 2, documents: 1, files: 0, acknowledgements: 1200 },
+      acknowledgements: { last: { reference: "CT1", error: { code: "REFUSED" } } },
     });
     const problems = await ok(operator, "get_message_history", { id });
     expect(problems).toMatch(/^1 problems kept\. The worker found 12 in the file\./);
@@ -513,7 +565,15 @@ describe("messages", () => {
     const { sha256 } = (documents[0] as (typeof documents)[number]).edifact;
     expect(await ok(operator, "read_message_file", { id, sha256 })).toContain(tree);
     expect(await refused(operator, "read_message_file", { id: messageId(2), sha256 })).toMatch(
-      /has no document or output file with this SHA-256/,
+      /has no document, output file or acknowledgement with this SHA-256/,
+    );
+    const given = await ok(operator, "get_message_history", { id, part: "acknowledgements" });
+    expect(given).toMatch(
+      /^1 acknowledgements, oldest first.* The message has 1200: these are the/,
+    );
+    const [answer] = dataOf(given) as { file: { sha256: string } }[];
+    expect(await ok(operator, "read_message_file", { id, sha256: answer?.file.sha256 })).toContain(
+      "UNB+UNOA:3+A+B",
     );
     expect(await ok(operator, "read_message_file", { id: messageId(2) })).toContain("AAEC/w==");
     expect(await refused(operator, "read_message_file", { id: messageId(3) })).toMatch(
@@ -640,14 +700,14 @@ describe("alerts, usage and the audit log", () => {
     instance.api.incident(messageId(2));
     const first = await ok(operator, "list_incidents", { environment: "test", limit: 1 });
     expect(first).toMatch(
-      /^1 incidents in test, oldest first\. There are more: call again with start 1;/,
+      /^1 incidents in test, the oldest of each kind first\. There are more: call again with start 1;/,
     );
     const next = { environment: "test", limit: 1, start: 1 };
-    // As far as the api lists them: 500, from the oldest.
+    // As far as the api lists them: 500.
     const last = { environment: "test", start: 499, limit: 100 };
     expect(await ok(operator, "list_incidents", last)).toMatch(/^0 incidents in test/);
     expect(await ok(operator, "list_incidents", next)).toMatch(
-      /^1 incidents in test, oldest first\.\n/,
+      /^1 incidents in test, the oldest of each kind first\.\n/,
     );
     const note = "Checking the partner's guide.";
     expect(await ok(operator, "acknowledge_incident", { incident, note })).toMatch(
@@ -662,6 +722,28 @@ describe("alerts, usage and the audit log", () => {
     expect(
       await refused(operator, "acknowledge_incident", { incident: unknown, dry_run: true }),
     ).toContain("there is no such incident in test now");
+  });
+
+  it("gives every incident once over the pages, and the one that failed on the first (#698)", async () => {
+    const own = await startInstance();
+    try {
+      const reader = await own.connect(await own.api.token("viewer"));
+      const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+      const stuck = Array.from({ length: 24 }, (_, n) =>
+        own.api.incident(messageId(n), { state: "parsed", since: ago(1_000 - n) }),
+      );
+      const failed = own.api.incident(messageId(90), { since: ago(1) });
+      const pages: string[][] = [];
+      for (let start = 0; start < 25; start += 10) {
+        const page = await ok(reader, "list_incidents", { environment: "test", start, limit: 10 });
+        pages.push((dataOf(page) as { incident: string }[]).map(({ incident }) => incident));
+      }
+      expect(pages.map((page) => page.length)).toEqual([10, 10, 5]);
+      expect(pages[0]?.slice(0, 3)).toEqual([stuck[0], failed, stuck[1]]);
+      expect(pages.flat().sort()).toEqual([...stuck, failed].sort());
+    } finally {
+      await own.close();
+    }
   });
 
   it("saves the alert settings whole, and sends a test alert once", async () => {

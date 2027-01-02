@@ -315,6 +315,11 @@ export interface MessageRepository {
    */
   history(id: string): Promise<MessageHistory | undefined>;
   /**
+   * Sends again a CONTRL of ours whose delivery was given up: the same job, so the same file
+   * (`api.resend_acknowledgement`).
+   */
+  resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome>;
+  /**
    * What a partner sent in an environment (#398): its inbound messages received since `day`,
    * duplicates included, the bytes of the originals among them, and its messages since `recent`.
    * Replays are a person's doing, not the partner's, and are left out. On PostgreSQL, "since" is
@@ -416,10 +421,68 @@ export interface StoredOutput {
     readonly sha256: string;
     readonly size: number;
     readonly deliveredAt: Date | null;
+    /** What an AS2 partner answered, which proves that it has the file. */
+    readonly receipt?: MessageReceipt | null;
   }[];
 }
 
+/** The receipt of a delivery, as the connectors report it (contracts/jobs/transport-result). */
+export interface MessageReceipt {
+  readonly kind: "as2-mdn";
+  readonly messageId: string;
+  readonly disposition: string;
+  readonly mic: string;
+  readonly at: string;
+}
+
+/** An acknowledgement (CONTRL) of a message, as the worker records it (migration 0038). */
+export interface StoredAcknowledgement {
+  /** `sent`: ours, for an interchange received. `received`: the partner's, for what was sent. */
+  readonly direction: "sent" | "received";
+  /** The interchange it answers: its place in the file, from 1, and its control reference. */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  readonly at: Date;
+  readonly file: ArchivedObjectRef & { readonly fileName: string | null };
+  /** Ours: its own control reference, and what became of its delivery. */
+  readonly reference: string | null;
+  readonly deliveredAt: Date | null;
+  readonly failedAt: Date | null;
+  readonly error: { readonly code: string; readonly message: string } | null;
+  /** The partner's: the message of the CONTRL, null once retention removed it. */
+  readonly messageId: string | null;
+  /** The partner's: false when it says the contrary of an answer the message had already. */
+  readonly applied: boolean | null;
+}
+
+/**
+ * What became of a request to send a CONTRL again: `sent`; `not-failed`, its delivery is under way
+ * or done; `no-job`, its dead letter is gone; `unknown`, the message has no such CONTRL.
+ */
+export type ResendOutcome = "sent" | "not-failed" | "no-job" | "unknown";
+
+export interface StoredAcknowledgements {
+  /** Whether the interchange sent asked for one: null for a message received, or when not known. */
+  readonly requested: boolean | null;
+  /** Since when the partner's is awaited; null when none is. */
+  readonly awaitedSince: Date | null;
+  /** How many it has: `items` holds the last of them. */
+  readonly count: number;
+  /** Oldest first, the last {@link HISTORY_LIMITS}.acknowledgements. */
+  readonly items: readonly StoredAcknowledgement[];
+}
+
+/** What a message that has no acknowledgement gives. */
+export const NO_ACKNOWLEDGEMENTS: StoredAcknowledgements = {
+  requested: null,
+  awaitedSince: null,
+  count: 0,
+  items: [],
+};
+
 export interface MessageHistory {
+  readonly acknowledgements: StoredAcknowledgements;
   readonly error: {
     readonly code: string;
     readonly message: string;
@@ -465,6 +528,7 @@ export const HISTORY_LIMITS = {
   documents: 1000,
   outputFiles: 1000,
   replays: 100,
+  acknowledgements: 1000,
 } as const;
 
 /** What the worker would have recorded, for the in-memory repository (tests, no database). */
@@ -703,12 +767,38 @@ export class MemoryMessageRepository implements MessageRepository {
     return { files, bytes, recentFiles };
   }
 
+  /** As the function of the database, with a dead letter for each CONTRL that failed. */
+  async resendAcknowledgement(
+    environment: string,
+    id: string,
+    sha256: string,
+  ): Promise<ResendOutcome> {
+    const recorded = this.#histories.get(id);
+    const given = recorded?.acknowledgements;
+    const item = given?.items.find(
+      (other) => other.direction === "sent" && other.file.sha256 === sha256,
+    );
+    if (this.#messages.get(id)?.environment !== environment || item === undefined) return "unknown";
+    if (item.failedAt === null) return "not-failed";
+    this.#histories.set(id, {
+      ...recorded,
+      acknowledgements: {
+        ...(given as StoredAcknowledgements),
+        items: (given as StoredAcknowledgements).items.map((other) =>
+          other === item ? { ...item, failedAt: null, error: null } : other,
+        ),
+      },
+    });
+    return "sent";
+  }
+
   async history(id: string): Promise<MessageHistory | undefined> {
     const message = this.#messages.get(id);
     if (message === undefined) return undefined;
     const recorded = this.#histories.get(id) ?? {};
     const transitions = recorded.transitions ?? [];
     return {
+      acknowledgements: recorded.acknowledgements ?? NO_ACKNOWLEDGEMENTS,
       error: recorded.error ?? null,
       transitions: transitions.slice(0, HISTORY_LIMITS.transitions),
       transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,

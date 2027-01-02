@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { As2Id } from "./configuration/as2-settings.ts";
 import { freeText } from "./input.ts";
 
 /**
@@ -246,11 +247,20 @@ export const MessageDocument = z.strictObject({
   canonical: ArchivedObject.nullable(),
 });
 
+export const MessageReceipt = z.strictObject({
+  kind: z.enum(["as2-mdn"]),
+  messageId: z.string(),
+  disposition: z.string(),
+  mic: z.string(),
+  at: DateTime,
+});
+
 export const MessageOutputFile = z.strictObject({
   fileName: z.string(),
   sha256: Sha256,
   size: z.int().min(0),
   deliveredAt: DateTime.nullable(),
+  receipt: MessageReceipt.nullable(),
 });
 
 export const MessageOutput = z.strictObject({
@@ -266,6 +276,32 @@ export const MessageReplayLink = z.strictObject({
   receivedAt: DateTime,
 });
 
+export const MessageAcknowledgement = z.strictObject({
+  direction: z.enum(["sent", "received"]),
+  position: z.int().min(1),
+  interchange: z.string(),
+  outcome: z.enum(["accepted", "partially_rejected", "rejected", "received"]),
+  at: DateTime,
+  file: z.strictObject({
+    fileName: z.string().nullable(),
+    sha256: Sha256,
+    size: z.int().min(0),
+  }),
+  reference: z.string().nullable(),
+  deliveredAt: DateTime.nullable(),
+  failedAt: DateTime.nullable(),
+  error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+  messageId: z.string().nullable(),
+  applied: z.boolean().nullable(),
+});
+
+export const MessageAcknowledgements = z.strictObject({
+  requested: z.boolean().nullable(),
+  awaitedSince: DateTime.nullable(),
+  count: z.int().min(0),
+  items: z.array(MessageAcknowledgement),
+});
+
 export const MessageHistory = z.strictObject({
   error: MessageError.nullable(),
   transitions: z.array(MessageTransition),
@@ -275,6 +311,7 @@ export const MessageHistory = z.strictObject({
   replays: z.array(MessageReplayLink),
   processedWith: MessageProcessing.nullable(),
   replayedWith: z.array(MappingVersionRef).nullable(),
+  acknowledgements: MessageAcknowledgements,
 });
 
 const EnvironmentKey = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -388,6 +425,31 @@ export const NewEndpointSecret = z.strictObject({
     .refine((value) => Buffer.byteLength(value, "utf8") <= 16_384, {
       message: "The secret is longer than 16384 bytes in UTF-8.",
     }),
+});
+
+export const As2Certificate = z.strictObject({
+  id: z.string(),
+  environment: z.string(),
+  as2Id: z.string(),
+  ours: z.boolean(),
+  state: z.enum(["next", "current", "previous"]),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  subject: z.string(),
+  issuer: z.string(),
+  serialNumber: z.string(),
+  notBefore: DateTime,
+  notAfter: DateTime,
+  keyId: z.string().nullable(),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export const As2CertificateList = list(As2Certificate);
+export const As2CertificateDetail = As2Certificate.extend({ certificate: z.string() });
+export const NewAs2Certificate = z.strictObject({
+  as2Id: As2Id,
+  certificate: z.string().min(1).max(16_384),
+  privateKey: z.string().min(1).max(16_384).optional(),
+  passphrase: z.string().min(1).max(1024).optional(),
 });
 
 export const Mapping = z.strictObject({
@@ -710,6 +772,9 @@ export const AuditAction = z.enum([
   "endpoint.test",
   "endpoint-secret.set",
   "endpoint-secret.delete",
+  "certificate.add",
+  "certificate.promote",
+  "certificate.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",
@@ -721,6 +786,7 @@ export const AuditAction = z.enum([
   "sample.validate",
   "mcp.call",
   "message.replay",
+  "message.resend-acknowledgement",
   "message.receive",
   "message.bulk-replay",
   "alert.acknowledge",
@@ -793,6 +859,8 @@ export const COMPONENTS = {
   MessageDocument,
   MessageOutputFile,
   MessageOutput,
+  MessageAcknowledgement,
+  MessageAcknowledgements,
   MessageReplayLink,
   MessageHistory,
   MessageBulkReplay,

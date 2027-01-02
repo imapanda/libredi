@@ -142,6 +142,35 @@ const lastInterchange = (tx: Transaction, messageId: string) =>
     .filter((row) => row.messageId === messageId)
     .sort((a, b) => b.position - a.position)[0];
 
+/** The ids of a message, its replays, theirs, and so on. */
+const replaysOf = (tx: Transaction, first: string): ReadonlySet<string> => {
+  const family = new Set([first]);
+  const all = tx.all(messages);
+  for (let size = 0; size < family.size; ) {
+    size = family.size;
+    for (const row of all) if (family.has(row.replayOf ?? "")) family.add(row.id);
+  }
+  return family;
+};
+
+/**
+ * Whether the interchanges of a replay are marked as a replay's (0049): another message of its file
+ * holds some, or it repeats a duplicate.
+ */
+const heldByItsFile = (tx: Transaction, replay: MessageRow): boolean => {
+  let first = replay;
+  for (;;) {
+    const repeated = first.replayOf === null ? undefined : tx.get(messages, first.replayOf);
+    if (repeated === undefined) break;
+    if (repeated.duplicateOf !== null) return true;
+    first = repeated;
+  }
+  const family = replaysOf(tx, first.id);
+  return tx
+    .all(interchanges)
+    .some((row) => row.messageId !== replay.id && family.has(row.messageId));
+};
+
 const awaiting = (tx: Transaction, environment: string): [MessageRow, InterchangeRow][] =>
   tx.all(messages).flatMap((message): [MessageRow, InterchangeRow][] => {
     if (message.environment !== environment || message.direction !== "outbound") return [];
@@ -240,6 +269,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
         sha256: file.sha256,
         fileName: file.fileName,
         deliveredAt: null,
+        receipt: null,
       })),
     });
     return { value: true };
@@ -257,6 +287,18 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     );
     tx.put(outputs, output.messageId, { ...output, files });
     return { value: files.every((file) => file.deliveredAt !== null) ? "all" : "some" };
+  },
+
+  /** In the transaction that marked the file delivered, which holds the message. */
+  async worker_record_receipt(tx, [id, sha256, given]) {
+    const output = tx.get(outputs, text(id));
+    if (output !== undefined) {
+      const files = output.files.map((file) =>
+        file.sha256 === sha256 && file.receipt === null ? { ...file, receipt: json(given) } : file,
+      );
+      tx.put(outputs, output.messageId, { ...output, files });
+    }
+    return nothing;
   },
 
   async worker_record_sent(tx, [id, sender, senderQualifier, recipient, recipientQualifier, ref]) {
@@ -406,7 +448,8 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       row.reference,
     ];
     items.sort((a, b) => order(columns(a), columns(b)) || a.position - b.position);
-    const replay = message.replayOf !== null;
+    // 0049: a replay claims what no other message of its file holds, unless it repeats a duplicate.
+    const replay = message.replayOf !== null && heldByItsFile(tx, message);
     const repeated: Rows = [];
     for (const { row, position, key } of items) {
       await tx.between();
@@ -499,12 +542,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     if (first === undefined) return [];
     await tx.lock(messages, first.id, "no key update");
     await tx.between();
-    const family = new Set([first.id]);
-    const all = tx.all(messages);
-    for (let size = 0; size < family.size; ) {
-      size = family.size;
-      for (const row of all) if (family.has(row.replayOf ?? "")) family.add(row.id);
-    }
+    const family = replaysOf(tx, first.id);
     return tx
       .all(transitions)
       .filter((move) => move.from === "received" && family.has(move.messageId))
@@ -604,6 +642,43 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       });
     }
     return nothing;
+  },
+
+  // 0050 (#904): the flow of an inbound file is the one that reads its first message.
+  async worker_route_message(tx, [id, type, version, association]) {
+    const asked = text(id);
+    if (tx.get(messages, asked) === undefined)
+      throw new DatabaseError("P0002", `no message ${asked}`);
+    await tx.lock(messages, asked, "no key update");
+    const message = tx.get(messages, asked) as MessageRow;
+    const routed = message.direction === "inbound" && message.state === "received";
+    if (!routed || message.replayOf !== null || message.partnerId === null) {
+      return { value: message.flowId };
+    }
+    const reading = tx
+      .all(flows)
+      .filter(
+        (flow) =>
+          flow.environment === message.environment &&
+          flow.partnerId === message.partnerId &&
+          flow.direction === "inbound" &&
+          flow.messageType === type &&
+          flow.messageVersion.replaceAll(".", "") === version &&
+          [flow.sourceEndpointId, null].includes(message.endpointId),
+      );
+    const code = (flow: (typeof reading)[number]) => flow.associationCode === (association ?? "");
+    const [found] = reading
+      .filter((flow) => reading.length === 1 || flow.associationCode === "" || code(flow))
+      .sort(
+        (a, b) =>
+          Number(code(b)) - Number(code(a)) ||
+          Number(b.id === message.flowId) - Number(a.id === message.flowId) ||
+          Number(a.id) - Number(b.id),
+      );
+    if (found !== undefined && found.id !== message.flowId) {
+      tx.put(messages, message.id, { ...message, flowId: found.id });
+    }
+    return { value: found?.id ?? message.flowId };
   },
 
   // 0034

@@ -67,12 +67,27 @@ fields:
               c3: { expression: 'party.gln ? "9"' }
   SG10:
     forEach: >-
-      $exists(packages.packages)
-        ? $error("packages inside packages are not supported by this mapping: one level only")
-        : packages ? packages : {"contents": lines.{"lineNumber": lineNumber, "quantity": quantity}}
+      (
+        $gtins := lines{$string(lineNumber): product.gtin};
+        $exists(packages.packages)
+          ? $error("packages inside packages are not supported by this mapping: one level only")
+          : packages and $count($keys(packages.contents{$string(lineNumber): 1})) < $count(lines)
+            ? $error("some lines of the despatch " & documentNumber & " are in no package: pack them all, or none")
+            : (packages ? packages : {"contents": lines}).{
+                "type": type,
+                "sscc": sscc,
+                "contents": [contents.{
+                  "lineNumber": lineNumber,
+                  "gtin": $lookup($gtins, $string(lineNumber)),
+                  "quantity": quantity,
+                  "batchNumber": batchNumber
+                }]
+              }
+      )
     note: >-
       One hierarchy level: the distributor receives pallets only. A despatch whose pallets hold
-      cartons is refused rather than written without them.
+      cartons is refused rather than written without them. The products of the lines are read once,
+      and not looked for again for each line of each pallet.
     fields:
       CPS:
         fields:
@@ -107,15 +122,26 @@ fields:
               e1: { expression: $string(lineNumber) }
               e3:
                 fields:
-                  c1: { expression: '($n := lineNumber; $root.lines[lineNumber = $n].product.gtin)' }
-                  c2: { expression: '($n := lineNumber; $root.lines[lineNumber = $n].product.gtin ? "EN")' }
+                  c1: { expression: gtin }
+                  c2: { expression: 'gtin ? "EN"' }
           QTY:
             expression: '[{"e1": {"c1": "12", "c2": quantity.value, "c3": quantity.unit}}]'
           GIN:
             expression: 'batchNumber ? [{"e1": "BX", "e2": {"c1": batchNumber}}]'
   CNT:
-    expression: '[{"e1": {"c1": "2", "c2": $string($count(lines))}}]'
-    note: Control total 2, the number of lines.
+    expression: >-
+      (
+        $packed := packages.contents{$string(lineNumber): $sum($.$number(quantity.value))};
+        $short := packages
+          ? lines[$number(quantity.value) != $round($lookup($packed, $string(lineNumber)), 6)];
+        $exists($short)
+          ? $error("the packages hold " & $lookup($packed, $string($short[0].lineNumber)) & " of line "
+              & $short[0].lineNumber & ", and the line is of " & $short[0].quantity.value)
+          : [{"e1": {"c1": "2", "c2": $string($count(packages ? packages.contents : lines))}}]
+      )
+    note: >-
+      Control total 2, the number of LIN segments: a line spread over two pallets has one in each. The
+      message gives the quantities of the pallets, so those of a line have to make its own.
 fixtures:
   - name: one pallet of two lines
     input:

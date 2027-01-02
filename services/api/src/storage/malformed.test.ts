@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { openapi } from "@libredi/contracts/openapi";
 import { TEST_DATABASE_URL } from "@libredi/db/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { testCertificate } from "../configuration/test-certificate.ts";
 import { Problem } from "../schemas.ts";
 import { type Answer, startTestApi, type TestApi } from "./testing.ts";
 
@@ -267,6 +268,37 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
       [message, { code: "INVALID", message: "The file is not valid." }],
     );
     const [failed] = (await api.call("GET", `${t}/alerts`)).body.items;
+    // An acknowledgement (CONTRL) it sent: each request to send it again finds it given up.
+    const contrl = sha256(bytes("UNB+UNOC:3+B+A+261211:2301+13'"));
+    await api.owner.query(
+      `WITH object AS (
+        INSERT INTO api.archive_objects (sha256, size) VALUES (decode($2, 'hex'), 30)
+        RETURNING sha256
+      ), file AS (
+        INSERT INTO api.message_files (message_id, role, sha256, file_name)
+        SELECT $1::uuid, 'acknowledgement-sent', sha256, '13.contrl.edi' FROM object
+        RETURNING message_id, role, sha256
+      )
+      INSERT INTO api.acknowledgements
+        (message_id, role, sha256, position, interchange_reference, outcome, control_reference)
+      SELECT message_id, role, sha256, 1, '1', 'accepted', '13' FROM file`,
+      [message, contrl],
+    );
+    const givenUp = async () => {
+      await api.owner.query(
+        "UPDATE api.acknowledgements SET failed_at = now(), error = $2 WHERE message_id = $1",
+        [message, { code: "REFUSED", message: "The server refused the file." }],
+      );
+      await api.owner.query("SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb)", [
+        {
+          message: {
+            type: "transport.deliver",
+            messageId: message,
+            payload: { archiveSha256: contrl },
+          },
+        },
+      ]);
+    };
     const aSpecification = () =>
       create(`${t}/specifications`, {
         name: unique("guide"),
@@ -276,6 +308,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
     const specification = await aSpecification();
     const aSecret = () =>
       api.call("PUT", `${t}/endpoints/${endpoint}/secrets/password`, { value: "Fict1tious" });
+
+    // Two certificates for all the AS2 identifiers: a key takes a while to make.
+    const [first, second] = [testCertificate({ serial: 1 }), testCertificate({ serial: 2 })];
+    const aCertificate = (as2Id: string, certificate = first) =>
+      create(`${t}/as2-certificates`, { as2Id, certificate: certificate.certificate });
+    const as2Id = () => unique("PARTNER").replace(" ", "-");
+    const certificate = await aCertificate(as2Id());
 
     const environment = "test";
     const alerts = {
@@ -359,6 +398,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         return { parameters: { environment, id: endpoint, field: "password" } };
       },
       testEndpoint: () => ({ parameters: { environment, id: endpoint, write: "false" } }),
+      listAs2Certificates: () => ({ parameters: { environment } }),
+      getAs2Certificate: () => ({ parameters: { environment, id: certificate } }),
+      addAs2Certificate: () => ({
+        parameters: { environment },
+        body: {
+          as2Id: as2Id(),
+          certificate: first.certificate,
+          privateKey: first.privateKey,
+          passphrase: "Fict1tious",
+        },
+      }),
+      promoteAs2Certificate: async () => {
+        const partner = as2Id();
+        await aCertificate(partner);
+        return { parameters: { environment, id: await aCertificate(partner, second) } };
+      },
+      deleteAs2Certificate: async () => ({
+        parameters: { environment, id: await aCertificate(as2Id()) },
+      }),
       getSampleLibrary: () => ({ parameters: { environment } }),
       validateSample: () => ({
         parameters: { environment, "Idempotency-Key": unique("sample").replace(" ", "-") },
@@ -463,6 +521,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
           deliverAgain: true,
         },
       }),
+      resendAcknowledgement: async () => {
+        await givenUp();
+        return { parameters: { environment, id: message, sha256: contrl } };
+      },
       replayMessages: () => ({
         parameters: { environment, "Idempotency-Key": unique("bulk").replace(" ", "-") },
         body: {
@@ -671,6 +733,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a malformed request, on PostgreSQL", 
         `/environments/${environment}/flows`,
         `/environments/${environment}/alert-settings`,
         `/environments/${environment}/alerts`,
+        `/environments/${environment}/as2-certificates`,
         `/messages?environment=${environment}&limit=100`,
       ]),
       "/environments/test/specifications",

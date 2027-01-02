@@ -10,8 +10,8 @@
 
 Scope of the first production, decided on 11 December 2026: one Linux machine running Docker
 Compose behind Caddy, with SFTP and FTP, email and webhooks as the transports; the images are
-published on GitHub's registry. AS2 (OpenAS2, ADR 13) and the e-invoicing platforms come after
-v1.0, Kubernetes later still (#176). The rows on AS2 below describe a design, not a deployment.
+published on GitHub's registry. AS2 (OpenAS2, ADR 13) is planned
+for v1.1 and off by default; the e-invoicing platforms and Kubernetes (#176) come later.
 
 Method: [STRIDE](https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats)
 per service and per trust boundary. S: spoofing, T: tampering, R: repudiation, I: information
@@ -290,8 +290,8 @@ On `main`:
 ## Threats by service
 
 Each row: the threat, what mitigates it on `main`, and the gap with the issue that tracks it. A row
-without a gap has none known today. The rows on AS2 say what the design asks for: nothing of it is
-on `main` but its test partner (#342).
+without a gap has none known today. What is said of AS2 holds when it is switched on
+([AS2](as2-gateway.md)).
 
 ### Reverse proxy and edge
 
@@ -308,16 +308,16 @@ on `main` but its test partner (#342).
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with a DMARC (by default) or aligned DKIM pass of the receiving server, unless an endpoint turns the check off explicitly (#308); AS2, after v1.0: messages refused unless signed with the partner's certificate (ADR 13) | AS2 certificate management and rotation (#169), the OpenAS2 gateway itself (#168) |
-| S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329) | |
-| T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13, after v1.0); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
+| S | Someone sends files as a partner | SFTP keys per partner (SFTPGo, #289, #292), keys only by default, an address banned after 10 refused keys, 4 unknown user names or 10 refused connections in 10 minutes (#464); mail only with a DMARC (by default) or aligned DKIM pass of the receiving server, unless an endpoint turns the check off explicitly (#308); AS2: messages refused unless signed with one of the two certificates the admin gave for the partner's identifier (ADR 13, #169) | |
+| S | A partner's certificate expires or its SFTP host key changes unnoticed | Alerts before expiry and on a changed host key (#329), 30 days before an AS2 certificate in use ends (#169) | |
+| T | A file is changed in transit or after receipt | AS2 signature and MIC in the MDN (ADR 13); archived by SHA-256 before acknowledgement (#273), checked on every read (#229) | |
 | T | A file is processed twice (an AS2 resend, a poll that repeats) | Deduplication by SHA-256 at the intake (#273, #376); OpenAS2 does not detect duplicates, so this stays the guarantee (ADR 13) | |
-| R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, signed MDN, CONTRL; an append-only audit log in the database (#344, #468) | |
+| R | A partner denies sending, or we cannot prove we delivered | Archive of raw files, the signed AS2 receipt kept with the file it is for (#168), CONTRL; an append-only audit log in the database (#344, #468) | |
 | I | A partner reads another partner's folder | One SFTPGo account per partner, limited to its folder (#289); a test in CI tries every way in, through `..`, absolute paths, links, another account and SSH commands ([SFTP gateway](sftp-gateway.md#partners-kept-apart), #399) | |
 | I | A file is attributed to the wrong partner, or test changes production's partners | Attributed to the partner of the endpoint, never to one named in the request (#326, #331); a file sent to the api names a partner of its environment, only an administrator may in production, and each such file is in the audit log; the route where an endpoint names the partner is for the services on the private network only (#519); partners per environment (#389) | On that route an operator token used from the private network may name any endpoint of its environments |
 | I | Secrets of an endpoint leak from the database or a backup | Stored sealed, opened by the connectors only (#301, #397); the connection test passes secrets by reference, never reads the service's own variables (#349), and sends a stored secret only to the destination of the connectors' configuration, with its user, TLS mode and host key | A changed secret reaches the connectors when they restart |
 | D | Huge or endless uploads, too many connections, a file that fails on every poll | Container limits (#306); per partner at the intake, whatever the transport: file size (per endpoint too), files per minute, files and bytes per day, the first refusal of a partner for a reason in a minute in the audit log (#398); a file refused for good, or that fails 5 times in a row, is set aside and its poller goes on (#516), and a mail with such a file goes to the error mailbox (#483); polls and deliveries bounded against servers that misbehave (#526); on the SFTP gateway, 20 connections at once per address, 200 in all, 10 new ones a second, idle sessions closed after 5 to 8 minutes (#464) | A partner's own limits and an alert when one is reached (#398); a mail that fails for a passing reason is tried again at every poll, without a count; the gateway's disk, when a user is given no quota: the go-live check notes it, and a file the intake refuses stays there until a person looks (#672); connections that never log in hold the total cap for up to 2 minutes each, so a wide attack can fill it: the answer is a front with its own limits |
-| E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2, after v1.0: MDNs only to the configured URL (ADR 13) | |
+| E | `connectors` reaches an address chosen by a user or a partner (SSRF): a webhook, a remote server, the connection test, the URL an AS2 message names for its MDN | Every outbound connection checked after resolution, internal ranges refused unless allowed, no redirects (#358); AS2: a receipt goes to the hosts of the endpoint only, and the gateway itself has no way out (ADR 13) | |
 | T, I | A test delivery reaches a production partner, or a production file is recorded in test | Flows, partners and tokens of an environment never name another's (#361, #389); each endpoint of the connectors serves one environment, the intake's when it names none, a delivery goes only through an endpoint of its job's environment, and a received file is recorded in its endpoint's (#459) | |
 | S, T | Another partner's interchange comes in through a partner's endpoint | The file is the endpoint's partner's (#326, #331); before anything else reads an inbound file, the sender (UNB identification and qualifier) of each of its interchanges must be one of that partner's identifiers, or the message fails with `SENDER_NOT_PARTNER` (#485). One partner only of an environment may own a sender: the api refuses two identifiers that one sender could carry (the same value, with the same qualifier or none on either side), one registration at a time, and a sender that identifiers recorded before could name for two partners fails with `SENDER_AMBIGUOUS`, for whichever of them the file came from | |
 | E | Someone else becomes the administrator of the SFTP gateway | Its REST API is published on the machine only, while the operator sets it up ([install](install.md#first-partner-over-sftp)), and the go-live check reports one left open | The time between the start of the gateway and its first administrator (#611) |
@@ -375,7 +375,7 @@ on `main` but its test partner (#342).
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | S, E | Cross-site request forgery, token theft | Bearer token in a header, not a cookie, so no CSRF; kept in session storage unless the user asks to stay signed in; the environments a page offers are the token's (#361; the filter of the audit page lists both, and the api answers for the token's only) | |
-| I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265); a link from a mapping is followed only when it is an http or https address | Trusted Types, now that the console is tested in a real browser (#636, #673) |
+| I | Partner data shown in the browser runs as script (XSS) | React renders text, and no page writes HTML (no `dangerouslySetInnerHTML`, `innerHTML` or `eval`); strict Content Security Policy, no inline script (#265), and Trusted Types (#673): a browser that has them refuses a string as HTML or as a script, and only a script of the console's own origin may start a worker; a link from a mapping is followed only when it is an http or https address | |
 | T | The console is framed, or another site's window drives it (clickjacking, `window.opener`) | `frame-ancestors 'none'` and `X-Frame-Options: DENY`; `Cross-Origin-Opener-Policy` and `Cross-Origin-Resource-Policy: same-origin`, sent by the console's own server as well as the proxy | |
 | I, E | A partner's file runs when it is downloaded or opened from the api | Downloads are `application/octet-stream`, `attachment`, with `nosniff`; every answer of the api has `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; sandbox`, whatever proxy is in front; the file name is encoded so that nothing breaks out of the header, and saved without separators or control characters | |
 
@@ -394,7 +394,7 @@ on `main` but its test partner (#342).
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
 | T | A compromised dependency, action or image | Pinned versions and digests, 7-day cooldown, dependency review, Scorecard, zizmor, every image scanned (#245, #346); published images signed with cosign, with provenance and an SBOM (#429), and checked by `install.sh`, which runs them by digest (#603) | |
-| T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 (after v1.0) in its own container, our own image built from a tagged commit, the AS2 test partner as a fallback (ADR 13) | |
+| T | A third-party component of a gateway is weak or abandoned | SFTPGo pinned by digest; OpenAS2 in its own container, without a database nor a way out, our own image built from a tagged commit and run against four other implementations at each change, the AS2 test partner as a fallback (ADR 13). If a message took the AS2 gateway over: no database, no Internet, no volume but the two it shares, where the connectors read files only, follow no link and check the digest of each content; the relay sends to the address of an endpoint and nowhere else | It would have the AS2 private keys in use, could forge receipts and received files, and reaches the proxies and the metrics of the connectors. There it can choose the address it is counted under while `LIBREDI_TRUSTED_PROXIES` holds private ranges, the default |
 | T | A malicious pull request | Required checks, DCO, signed commits, zizmor and `check-workflows.sh` on the workflows, no `pull_request_target`, the review rules for pull requests from outside and the sensitive paths in `CODEOWNERS` (#403) | A second maintainer, so that a code owner's approval can be required |
 | I | Secrets or real partner data committed | Fictitious samples only, derived-data guard, secret scanning with push protection | |
 
@@ -440,7 +440,6 @@ the hosted offer.
 
 ## Not covered yet
 
-AS2 in production form (OpenAS2 integrated, certificates in the database: issues #168 and #169)
-and the French e-invoicing platforms (M9), both after v1.0; Kubernetes (#176), the hosted
+The French e-invoicing platforms (M9), after v1.0; Kubernetes (#176), the hosted
 infrastructure and its operators (M10); and physical security: each gets its section when its
 design exists. The first production is one machine: its operators and its host are trusted.

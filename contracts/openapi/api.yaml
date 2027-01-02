@@ -753,6 +753,157 @@ paths:
           description: Removed.
         default:
           $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates:
+    get:
+      operationId: listAs2Certificates
+      tags: [configuration]
+      summary: The certificates of the AS2 gateway
+      description: |
+        The certificates of our AS2 identifiers and of the partners', by identifier (#169). One
+        identifier has two at most: the `current` one signs and encrypts, and another is understood
+        as well, before (`next`) or after (`previous`) it was the current one. Never a private key.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      responses:
+        "200":
+          description: The certificates of the environment, without their PEM.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: addAs2Certificate
+      tags: [configuration]
+      summary: Add a certificate to an AS2 identifier
+      description: |
+        With its private key, the identifier is one of ours; without, a partner's. The first
+        certificate of an identifier is its current one, a second one its next one, which the
+        gateway understands at once: make it the current one when the partner has it
+        (`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two
+        already, or the same one, or the environment has 2,000 (409).
+
+        The private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept
+        nowhere else: no answer, log or audit entry ever contains it, and only the connectors can
+        open it. 503 when the api has no public sealing key.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.add
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewAs2Certificate"
+      responses:
+        "201":
+          description: The certificate, as it was read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates/{id}:
+    get:
+      operationId: getAs2Certificate
+      tags: [configuration]
+      summary: One certificate, with its PEM
+      description: Ours is what a partner needs to verify what we send and to encrypt what it sends.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The certificate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: deleteAs2Certificate
+      tags: [configuration]
+      summary: Remove a certificate, and its private key
+      description: |
+        The gateway no longer understands it. Refused (409) for the current certificate of an
+        identifier that has another one, or that an enabled endpoint uses: make another one current
+        first.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.delete
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates/{id}/promotion:
+    post:
+      operationId: promoteAs2Certificate
+      tags: [configuration]
+      summary: Make a certificate the current one of its identifier
+      description: |
+        The one that was current becomes the previous one, still understood: a rotation needs no
+        moment agreed with the partner, and goes back the same way. 409 when it is the current one
+        already, has expired or is not valid yet.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.promote
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The certificate, now the current one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments/{environment}/endpoints/{id}/test:
     post:
       operationId: testEndpoint
@@ -845,8 +996,9 @@ paths:
         the catalogue. A test environment only (409 in production); nothing is stored, and the
         audit log keeps the counts, not the file. Unknown overrides or a sample that is not base64
         or over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5
-        seconds or too much memory is refused (422), another waiting behind two is 503, and a token
-        validates 10 samples a minute (429 beyond).
+        seconds or too much memory is refused (422), another waiting behind two is 503
+        (`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one
+        call, with the same `Idempotency-Key`, count once.
       x-libredi-role: operator
       x-libredi-assistant: true
       x-libredi-audit: sample.validate
@@ -1027,7 +1179,8 @@ paths:
         message of what stopped it. A test environment only (409 in production); nothing is stored
         or sent, and the audit log keeps the outcome, not the input or the output. When the api
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
-        503, saying so.
+        501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same
+        `Idempotency-Key`, count once.
       x-libredi-role: operator
       x-libredi-assistant: true
       x-libredi-audit: mapping.run
@@ -1594,6 +1747,49 @@ paths:
                 $ref: "#/components/schemas/Message"
         default:
           $ref: "#/components/responses/Problem"
+  /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend:
+    post:
+      operationId: resendAcknowledgement
+      tags: [messages]
+      summary: Send an acknowledgement again
+      description: |
+        Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
+        the history of the message), once its cause is fixed: the same file, under the same name and
+        reference, never a new one. Its delivery is then under way: the history says what becomes of
+        it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
+        of the connectors, is refused (409). Operators send again in test; in production, admins of
+        production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
+      x-libredi-role: operator
+      x-libredi-role-in-production: admin
+      x-libredi-audit: message.resend-acknowledgement
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: path
+          required: true
+          description: The SHA-256 of its file, as the history of the message gives it.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      responses:
+        "200":
+          description: The acknowledgements of the message, this one on its way.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageAcknowledgements"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments/{environment}/messages/replays:
     post:
       operationId: replayMessages
@@ -1921,8 +2117,10 @@ paths:
         (oldest first, with the component, the flow, the mapping versions and, for a move to
         `failed`, the error as it was then), the current error with the positions in the file of
         the first problems, the documents of the file in their two forms (the EDIFACT message as
-        a tree and the canonical document), the outputs and their files, and the messages that
-        replay it (newest first). A message of an environment the token does not have is not
+        a tree and the canonical document), the outputs and their files, the messages that
+        replay it (newest first), and its acknowledgements (CONTRL): those we sent for a message
+        received, with what became of their delivery, and those a partner sent for what we sent. A
+        message of an environment the token does not have is not
         found.
       x-libredi-role: viewer
       x-libredi-environment-scope: "The message's: 404 when the token does not have it."
@@ -1947,8 +2145,9 @@ paths:
       tags: [messages]
       summary: Read a document or an output file of a message
       description: |
-        The bytes of one form of a document of the message (a JSON tree or canonical document) or
-        of a file of one of its outputs, from the archive, under the name it is downloaded with.
+        The bytes of one form of a document of the message (a JSON tree or canonical document), of
+        a file of one of its outputs or of one of its acknowledgements (CONTRL), from the archive,
+        under the name it is downloaded with.
         Only the files the history of the message names are served: any other SHA-256 is not
         found.
       x-libredi-role: viewer
@@ -2161,7 +2360,9 @@ paths:
             enum: [test, production]
         - name: limit
           in: query
-          description: Incidents to list, 1 to 500, 100 by default.
+          description: >-
+            Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share,
+            so that many of one kind do not hide the others.
           schema:
             type: string
             pattern: "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -2684,6 +2885,130 @@ components:
           type: object
         enabled:
           type: boolean
+    As2Certificate:
+      type: object
+      required: [id, environment, as2Id, ours, state, fingerprint, subject, issuer, serialNumber, notBefore, notAfter, keyId, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        as2Id:
+          type: string
+          description: The AS2 identifier it is for.
+        ours:
+          type: boolean
+          description: One of our identifiers; its private key is stored, sealed.
+        state:
+          type: string
+          enum: [next, current, previous]
+        fingerprint:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the certificate, to compare with the partner by another way.
+        subject:
+          type: string
+        issuer:
+          type: string
+        serialNumber:
+          type: string
+        notBefore:
+          type: string
+          format: date-time
+        notAfter:
+          type: string
+          format: date-time
+        keyId:
+          type: [string, "null"]
+          description: The sealing key the private key is sealed to; null for a partner's.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    As2CertificateList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/As2Certificate"
+    As2CertificateDetail:
+      type: object
+      required: [id, environment, as2Id, ours, state, fingerprint, subject, issuer, serialNumber, notBefore, notAfter, keyId, createdAt, updatedAt, certificate]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        as2Id:
+          type: string
+          description: The AS2 identifier it is for.
+        ours:
+          type: boolean
+          description: One of our identifiers; its private key is stored, sealed.
+        state:
+          type: string
+          enum: [next, current, previous]
+        fingerprint:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the certificate, to compare with the partner by another way.
+        subject:
+          type: string
+        issuer:
+          type: string
+        serialNumber:
+          type: string
+        notBefore:
+          type: string
+          format: date-time
+        notAfter:
+          type: string
+          format: date-time
+        keyId:
+          type: [string, "null"]
+          description: The sealing key the private key is sealed to; null for a partner's.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        certificate:
+          type: string
+          description: The certificate, in PEM.
+    NewAs2Certificate:
+      type: object
+      required: [as2Id, certificate]
+      additionalProperties: false
+      properties:
+        as2Id:
+          type: string
+          pattern: "^[!-~]([ -~]{0,126}[!-~])?$"
+          description: |
+            The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+            either end. Quotes, backslashes, `$` and `%` are refused (400).
+        certificate:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+        privateKey:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: Its private key in PEM, for one of our identifiers.
+        passphrase:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: The passphrase of the private key, when it has one. It is not kept.
     EndpointSecret:
       type: object
       required: [field, keyId, updatedAt]
@@ -3314,7 +3639,7 @@ components:
               minimum: 0
     MessageOutputFile:
       type: object
-      required: [fileName, sha256, size, deliveredAt]
+      required: [fileName, sha256, size, deliveredAt, receipt]
       additionalProperties: false
       properties:
         fileName:
@@ -3329,6 +3654,34 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the connectors said it was delivered.
+        receipt:
+          description: What the partner answered when its transport has receipts; null otherwise.
+          anyOf:
+            - $ref: "#/components/schemas/MessageReceipt"
+            - type: "null"
+    MessageReceipt:
+      type: object
+      description: |
+        The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+        checked its signature, and its MIC against the one of what was sent.
+      required: [kind, messageId, disposition, mic, at]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [as2-mdn]
+        messageId:
+          type: string
+          description: The Message-ID of the AS2 message, which the partner has in its log.
+        disposition:
+          type: string
+          description: As the partner wrote it; a warning is a message taken.
+        mic:
+          type: string
+          description: The digest of the content the partner received, and its algorithm.
+        at:
+          type: string
+          format: date-time
     MessageOutput:
       type: object
       description: The files a run of the mappings of a message gave.
@@ -3368,7 +3721,15 @@ components:
       type: object
       description: What happened to a message since it was received.
       required:
-        [error, transitions, transitionsTruncated, documents, outputs, replays, processedWith, replayedWith]
+        - error
+        - transitions
+        - transitionsTruncated
+        - documents
+        - outputs
+        - replays
+        - processedWith
+        - replayedWith
+        - acknowledgements
       additionalProperties: false
       properties:
         error:
@@ -3449,6 +3810,118 @@ components:
             is not a replay.
           items:
             $ref: "#/components/schemas/MappingVersionRef"
+        acknowledgements:
+          $ref: "#/components/schemas/MessageAcknowledgements"
+    MessageAcknowledgements:
+      type: object
+      description: The acknowledgements (CONTRL) of a message, both ways.
+      required: [requested, awaitedSince, count, items]
+      additionalProperties: false
+      properties:
+        requested:
+          type: [boolean, "null"]
+          description: >-
+            For a message sent to a partner, whether its interchange asked for an acknowledgement
+            (UNB 0031); null for a message received, and when it is not known (sent before it was
+            recorded).
+        awaitedSince:
+          type: [string, "null"]
+          format: date-time
+          description: Since when the partner's acknowledgement is awaited; null when none is.
+        count:
+          type: integer
+          minimum: 0
+          description: How many the message has.
+        items:
+          type: array
+          description: Oldest first, the last 1,000 of them.
+          items:
+            $ref: "#/components/schemas/MessageAcknowledgement"
+    MessageAcknowledgement:
+      type: object
+      description: What an acknowledgement says of an interchange of the message.
+      required:
+        - direction
+        - position
+        - interchange
+        - outcome
+        - at
+        - file
+        - reference
+        - deliveredAt
+        - failedAt
+        - error
+        - messageId
+        - applied
+      additionalProperties: false
+      properties:
+        direction:
+          type: string
+          enum: [sent, received]
+          description: >-
+            `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the
+            interchange we sent.
+        position:
+          type: integer
+          minimum: 1
+          description: The place of the interchange in the file, from 1.
+        interchange:
+          type: string
+          description: The control reference of the interchange it answers (UNB 0020).
+        outcome:
+          type: string
+          enum: [accepted, partially_rejected, rejected, received]
+          description: >-
+            `received` says only that the partner has the interchange: its answer is still to come.
+        at:
+          type: string
+          format: date-time
+          description: When it was written (sent) or read (received).
+        file:
+          type: object
+          description: The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+          required: [fileName, sha256, size]
+          additionalProperties: false
+          properties:
+            fileName:
+              type: [string, "null"]
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+            size:
+              type: integer
+              minimum: 0
+        reference:
+          type: [string, "null"]
+          description: For one sent, its own control reference; null for one received.
+        deliveredAt:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            For one sent, when it was delivered to the partner. Null with `failedAt` null while its
+            delivery is under way.
+        failedAt:
+          type: [string, "null"]
+          format: date-time
+          description: For one sent, when its delivery was given up; `error` says why.
+        error:
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+        messageId:
+          type: [string, "null"]
+          description: >-
+            For one received, the message of the CONTRL itself; null once retention removed it.
+        applied:
+          type: [boolean, "null"]
+          description: >-
+            For one received, whether the message took the answer: false for the contrary of one it
+            had already. Null for one sent.
     MessageReplay:
       type: object
       description: How a message is replayed.
@@ -3929,7 +4402,7 @@ components:
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, partner.numbering, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, partner.numbering, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, certificate.add, certificate.promote, certificate.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.resend-acknowledgement, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
     AuditVia:
       type: string
       enum: [api, console, mcp]
@@ -4214,8 +4687,9 @@ components:
         truncated:
           type: boolean
           description: |
-            More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-            (the newest are then not listed, and cannot be acknowledged until older ones end).
+            More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+            listing reads (its newest are then not listed, and cannot be acknowledged until older
+            ones end).
     AlertAcknowledge:
       type: object
       additionalProperties: false
@@ -4349,11 +4823,15 @@ components:
             The reason, for a program: it never changes once it is published, while `detail` is for a
             person and may be reworded. Not every problem has one, and there may be new ones.
 
-            - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-              done: send the request again after `Retry-After`.
+            - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+              work of this kind. Nothing was done: send the request again after `Retry-After`.
             - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-            - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-              done: check before sending it again, or send it again with its `Idempotency-Key`.
+            - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+              before its end. What it changes may be done: check before sending it again, or send it
+              again with its `Idempotency-Key`.
+            - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+              used now. With the first, a change may have been recorded when only its answer was
+              lost; with the second, nothing was.
             - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
               after `Retry-After`.
             - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,

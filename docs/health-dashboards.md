@@ -44,7 +44,7 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `nodejs_eventloop_lag_seconds` | | CPU, memory, heap, event loop lag |
 | `libredi_queue_depth` | `queue` | Depth |
 | `libredi_queue_oldest_message_age_seconds` | `queue` | How long the job ready the longest has waited to be taken; alert when a queue is not drained |
-| `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) | Jobs by outcome; alerts on failing, waiting and dead-lettered jobs |
+| `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`, or `given_up` for an alert, which the worker sends again) | Jobs by outcome; alerts on failing, waiting and dead-lettered jobs |
 | `libredi_circuit_open`, `libredi_dependency_failures_total` | `dependency` | No panel yet: the alert on a dependency that keeps failing |
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |

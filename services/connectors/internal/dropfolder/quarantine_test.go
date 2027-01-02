@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -197,6 +198,30 @@ func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("%s is not in the folder any more: %v", name, err)
 		}
+	}
+}
+
+// A file that meets a bug of the connectors is a file that fails: the others are taken, and it goes
+// to the error folder like any other that keeps failing.
+func TestDropFolderTakesTheOtherFilesWhenOneMeetsABug(t *testing.T) {
+	var taken []string
+	w, dir, set := quarantineWatcher(t, func(r Received) error {
+		if r.Name == "bad.csv" {
+			panic("a bug")
+		}
+		taken = append(taken, r.Name)
+		return nil
+	})
+	drop(t, dir, "bad.csv")
+	drop(t, dir, "good.csv")
+	for scan := 1; scan <= 3; scan++ {
+		var bug *obs.PanicError
+		if _, err := w.Scan(t.Context()); !errors.As(err, &bug) {
+			t.Fatalf("scan %d: %v, want the bug as an error", scan, err)
+		}
+	}
+	if len(taken) != 1 || taken[0] != "good.csv" || len(*set) != 1 {
+		t.Errorf("took %v, set aside %v; want the good file once, and the bad one aside", taken, *set)
 	}
 }
 
