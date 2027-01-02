@@ -155,7 +155,8 @@ Pitfalls:
   are exact and give canonical decimals
   ([functions of Libredi](../contracts/mapping/README.md#functions-of-libredi)).
 - **Search a list with a plain comparison.** `$root.lines[number = $n]`, where `$n` is bound before,
-  finds its item at once, however long the list: the runner has an index. Any other condition, such
+  finds its item at once, however long the list: the runner has an index. So does
+  `$root.packages[$n in contents.number]`, for a list inside each item. Any other condition, such
   as `[$string(number) = $n]`, `[number = $n and x]` or `$filter(...)`, is evaluated for each item,
   in some 10 µs. For each line of a document of 1,000 lines, that is a million evaluations, and a
   `TIMEOUT`.

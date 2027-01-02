@@ -97,6 +97,11 @@ describe("a step that selects items by a value", () => {
       (v: string) => `list[${v} = a]`,
       (v: string) => `list[a.b = ${v}]`,
       (v: string) => `list[a.b.c = ${v}].b`,
+      (v: string) => `list[${v} in a]`,
+      (v: string) => `list[${v} in a.b].c`,
+      (v: string) => `$list[${v} in b.c][0]`,
+      () => `$map(list, function($i) { $root.other[$i.b in a].c })`,
+      () => `other.($b := b; [$root.list[$b in a], $root.list[$b in a.c], $root.list[a = $b]])`,
       (v: string) => `list[a = ${v}].b.c`,
       (v: string) => `list[a = ${v}][0]`,
       (v: string) => `list[a = ${v}][-1].b`,
@@ -137,6 +142,7 @@ describe("a step that selects items by a value", () => {
       'QTY.e1[c1 = "21"].c2',
       "$root.lines[number = $n].product.gtin",
       "$lines[$n.line = number][0]",
+      "$root.packages[$n in contents.lineNumber].sscc",
       '$rows["x" = a.b]{b: c}',
     ]) {
       expect(selections(expression), expression).toBe(1);
@@ -149,6 +155,8 @@ describe("a step that selects items by a value", () => {
       "lines[number = $n.list[a = 1].b and b]",
       "lines[number != $n]",
       "lines[number in $n]",
+      "lines[number in other]",
+      "lines[$n in [number]]",
       "lines[$number(number) = $n]",
       "lines[number[0] = $n]",
       "lines[number = $n][other]",
@@ -230,6 +238,36 @@ describe("a grouping", () => {
       () => `list{$string(a): b{$string(c): $}}.*`,
       () => `list{$string(a): function($x) { $x }}.$type($)`,
     ]);
+  });
+
+  it("gives what JSONata gives where a list of one is not its item", async () => {
+    for (const [expression, document] of [
+      // What `[...]` makes at the end of a path is an item, and not items.
+      ['($l := list.{"a": b.[c]}; [$l[a.b = 1]])', { list: [{ b: { c: { b: [1] } } }] }],
+      ['($l := list.{"a": b.[c]}; [$l[a.b = 1]])', { list: [{ b: { c: { b: [1, 2] } } }] }],
+      ["list@$i.none@$j{'x': $i}", { list: [{ a: 1 }] }],
+      ["list@$i.a@$j{'x': $j}", { list: [{ a: 1 }, { b: 1 }] }],
+      [
+        "($r := list.[a, b]; $filter($r, function($v, $i) { $i = 0 }){$string($count($)): $})",
+        { list: [{ a: 1, b: 2 }, { a: 3 }] },
+      ],
+      ["list.[a, b]{$string($): $count($)}", { list: [{ a: 1, b: 2 }] }],
+      ["list{$string(a): $}", { list: [[{ a: 1 }, { a: 1 }]] }],
+      [
+        "list{k: $sum(v)}",
+        {
+          list: [
+            { k: "2", v: 1 },
+            { k: "1", v: 2 },
+            { k: "__proto__", v: 3 },
+          ],
+        },
+      ],
+    ] as const) {
+      const expected = await builtin(expression, document);
+      expect(expected, expression).toBeDefined();
+      expect(await ours(expression, document), expression).toEqual(expected);
+    }
   });
 
   it("fails as JSONata fails, on a key that is no text and on one that two pairs give", async () => {

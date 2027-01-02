@@ -165,12 +165,13 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
   mappings, of 2,000 expressions together at most: one weighs about 20 KB), then evaluated with the
   input, `$root`, `$lookups` and `$index` as bindings.
 - **Two forms of JSONata are evaluated by the runner** (`rewrite.ts`), which replaces them in the
-  syntax tree. `lines[number = $n]` compares directly, and finds the items in an index from the second
-  search of a list on: JSONata evaluates the predicate for each item, so that the despatch advice of
-  the examples took 48 s of processor time for 4,000 lines without packages, and takes 0.3.
-  `lines{code: amount}` evaluates the values of the groups one after the other: JSONata does it side by
-  side, counts them as a recursion, and writes an item into an empty list of the document. What they
-  give is compared with JSONata on random documents. Any other predicate or path is JSONata's.
+  syntax tree. `lines[number = $n]` and `packages[$n in contents.number]` compare directly, and find
+  the items in an index from the second search of a list on: JSONata evaluates the predicate for each
+  item, so that the despatch advice of the examples took 48 s of processor time for 4,000 lines
+  without packages, and takes 0.3. `lines{code: amount}` evaluates the values of the groups one after
+  the other: JSONata does it side by side, counts them as a recursion, and writes an item into an
+  empty list of the document. What they give is compared with JSONata on random documents. Any other
+  predicate or path is JSONata's.
 - **The functions that Libredi adds** to JSONata's (`library.ts`) are those of the
   [contract](../../contracts/mapping/README.md#functions-of-libredi): the tests compare them with the
   reference evaluator, which has its own, on random values.

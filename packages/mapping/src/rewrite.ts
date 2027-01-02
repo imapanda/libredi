@@ -8,8 +8,9 @@ import type { Focus } from "./functions.ts";
  * `lines[number = $n]` evaluates the predicate for each line, one after the other, in some 10 µs
  * each: a mapping that joins two lists by a number takes a time in proportion to the product of their
  * lengths, more than a second from 500 lines on. Where a predicate compares what an item has under a
- * name with a value that does not depend on the item, the function compares directly, and finds the
- * items in an index from the second time a list is read by the same name.
+ * name with a value that does not depend on the item, or looks for the value in it
+ * (`packages[$n in contents.lineNumber]`), the function compares directly, and finds the items in an
+ * index from the second time a list is read by the same name.
  *
  * `lines{code: amount}` evaluates the values of all the groups side by side, and counts them as steps
  * one inside the other: a few hundred groups were a recursion without end (#724). The function
@@ -48,19 +49,30 @@ function isFixed(node: unknown): boolean {
   return isVariable(first) && names.every((step) => isPlain(step, "name"));
 }
 
-/** A predicate that compares a path of the item with a fixed value, in this order or the other. */
-function comparisonOf(filter: unknown): { names: string[]; value: unknown } | undefined {
+/** What a predicate asks of an item: that it has a value under a path, alone or among others. */
+interface Comparison {
+  readonly names: readonly string[];
+  readonly value: unknown;
+  readonly among: boolean;
+}
+
+/** `path = value`, in this order or the other, or `value in path`, where the value is fixed. */
+function comparisonOf(filter: unknown): Comparison | undefined {
   const predicate = isNode(filter) && filter["type"] === "filter" ? filter["expr"] : undefined;
-  if (!isNode(predicate) || predicate["type"] !== "binary" || predicate["value"] !== "=") {
-    return undefined;
-  }
+  if (!isNode(predicate) || predicate["type"] !== "binary") return undefined;
   if (!hasOnly(predicate, "type", "value", "position", "lhs", "rhs")) return undefined;
+  const { value: operator, lhs, rhs } = predicate;
+  if (operator === "in") {
+    const names = namesOf(rhs);
+    return names !== undefined && isFixed(lhs) ? { names, value: lhs, among: true } : undefined;
+  }
+  if (operator !== "=") return undefined;
   for (const [path, value] of [
-    [predicate["lhs"], predicate["rhs"]],
-    [predicate["rhs"], predicate["lhs"]],
+    [lhs, rhs],
+    [rhs, lhs],
   ]) {
     const names = namesOf(path);
-    if (names !== undefined && isFixed(value)) return { names, value };
+    if (names !== undefined && isFixed(value)) return { names, value, among: false };
   }
   return undefined;
 }
@@ -107,9 +119,7 @@ function throughLists(item: unknown, names: readonly string[]): unknown {
       if (value !== undefined) found.push(value);
     }
     const [only] = found;
-    if (i === names.length - 1 && found.length === 1 && isList(only) && only.sequence !== true) {
-      return only;
-    }
+    if (i === names.length - 1 && found.length === 1 && isList(only)) return only;
     items = [];
     items.sequence = true;
     for (const value of found) {
@@ -160,16 +170,28 @@ class Several {
 /** The items of a list by what they have under a path: one item, or several. */
 type Index = Map<unknown, unknown>;
 
-function indexOf(list: readonly unknown[], names: readonly string[]): Index {
+function indexOf(list: readonly unknown[], { names, among }: Comparison): Index {
   const index: Index = new Map();
-  for (const item of list) {
-    const value = valueAt(item, names);
-    if (value === undefined || !isPrimitive(value)) continue;
+  const add = (value: unknown, item: unknown): void => {
+    if (value === undefined || !isPrimitive(value)) return;
     const before = index.get(value);
     if (before instanceof Several) before.items.push(item);
     else index.set(value, index.has(value) ? new Several(before, item) : item);
+  };
+  for (const item of list) {
+    const value = valueAt(item, names);
+    if (among && isList(value)) for (const one of new Set(value)) add(one, item);
+    else add(value, item);
   }
   return index;
+}
+
+/** Whether an item has the value under the path, as JSONata compares them. */
+function has(item: unknown, { names, among }: Comparison, wanted: unknown): boolean {
+  const value = valueAt(item, names);
+  // `in` finds the value itself, where `=` finds one that is made the same.
+  if (among) return isList(value) ? value.includes(wanted) : value === wanted;
+  return value !== undefined && equal(value, wanted);
 }
 
 /** A list of fewer items is compared item by item. */
@@ -181,9 +203,9 @@ const SHORT = 16;
  */
 export type Indexes = WeakMap<object, Map<string, Index | null>>;
 
-/** The items whose value under a path is `wanted`. `check` bounds the time, and a value to compare. */
-function selector(names: readonly string[], inPath: boolean, check: Check) {
-  const path = names.join("\0");
+/** The items that have `wanted` under a path. `check` bounds the time, and a value to compare. */
+function selector(comparison: Comparison, inPath: boolean, check: Check) {
+  const path = `${comparison.among ? "in" : "="}\0${comparison.names.join("\0")}`;
   return function (this: Focus, input: unknown, wanted: unknown): unknown {
     const indexes = check(this, wanted);
     const found = this.createSequence() as Sequence;
@@ -196,7 +218,7 @@ function selector(names: readonly string[], inPath: boolean, check: Check) {
       indexes.set(list, known);
       const index = known.get(path);
       if (index !== undefined) {
-        const ready = index ?? indexOf(list, names);
+        const ready = index ?? indexOf(list, comparison);
         if (index === null) known.set(path, ready);
         const items = ready.get(wanted);
         if (items instanceof Several) for (const item of items.items) found.push(item);
@@ -205,10 +227,7 @@ function selector(names: readonly string[], inPath: boolean, check: Check) {
       }
       known.set(path, null);
     }
-    for (const item of list) {
-      const value = valueAt(item, names);
-      if (value !== undefined && equal(value, wanted)) found.push(item);
-    }
+    for (const item of list) if (has(item, comparison, wanted)) found.push(item);
     return found;
   };
 }
@@ -340,7 +359,7 @@ export function rewrite(ast: unknown, check: Check): { selections: number; group
     const isPlace = (filter: unknown) => isNode(filter) && isPlain(filter["expr"], "number");
     if (comparison === undefined || !others.every(isPlace)) return;
     const { type, value, position, group } = step;
-    const implementation = selector(comparison.names, filters === "stages", check);
+    const implementation = selector(comparison, filters === "stages", check);
     call(
       step,
       { _jsonata_function: true, implementation },
