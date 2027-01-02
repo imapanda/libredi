@@ -30,6 +30,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     await migrate({ connection: database.url });
     owner = new pg.Client(database.url);
     await owner.connect();
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('test', 'Test')");
   }, 30_000);
   afterAll(async () => {
     await owner?.end();
