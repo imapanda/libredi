@@ -325,7 +325,7 @@ and the folders it refuses.
 
 A release carries the files that [`scripts/install.sh`](../scripts/install.sh) downloads, made
 and signed by [`bundle.yml`](../.github/workflows/bundle.yml) with
-[`bundle.sh`](../.github/scripts/bundle.sh):
+[`bundle.sh`](../.github/scripts/bundle.sh), which **Workspace** tests on every pull request:
 
 | File | What it is |
 | --- | --- |

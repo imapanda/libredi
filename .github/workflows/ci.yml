@@ -423,6 +423,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      # The files of a release, which bundle.yml signs: a mistake there shows only on the day.
+      - run: .github/scripts/test-bundle.sh
       - name: Versions pinned in several files agree
         run: scripts/check-pins.sh
       - run: pnpm --filter "./packages/*" typecheck
