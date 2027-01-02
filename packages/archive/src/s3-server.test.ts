@@ -2,24 +2,70 @@
 // production uses: request signing, `If-None-Match: *`, `x-amz-checksum-sha256` and the error codes
 // as a server sends them, which the in-process fake only imitates. Skipped unless
 // LIBREDI_TEST_S3_ENDPOINT is set: `scripts/test-archive-s3.sh` starts a server and sets it.
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { type AddressInfo, createServer, connect as dial } from "node:net";
 import { S3 } from "@aws-sdk/client-s3";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { sha256Of } from "./archive.ts";
 import { archiveConformance } from "./conformance.ts";
 import { S3Archive } from "./s3.ts";
 
 const endpoint = process.env["LIBREDI_TEST_S3_ENDPOINT"];
 const bucket = process.env["LIBREDI_TEST_S3_BUCKET"] ?? "libredi";
 
+/**
+ * A network between the client and the server that cuts each connection once `bytes` went through
+ * it in one direction: a cable unplugged in the middle of a transfer.
+ */
+async function cutNetwork(to: URL, direction: "up" | "down", bytes: number) {
+  let cuts = 0;
+  const proxy = createServer((near) => {
+    const far = dial(Number(to.port), to.hostname);
+    const end = () => {
+      near.destroy();
+      far.destroy();
+    };
+    for (const [from, into, counted] of [
+      [near, far, direction === "up"],
+      [far, near, direction === "down"],
+    ] as const) {
+      let left = counted ? bytes : Number.POSITIVE_INFINITY;
+      from.on("error", end).on("close", end);
+      from.on("data", (chunk: Buffer) => {
+        into.write(chunk.subarray(0, left));
+        left -= chunk.length;
+        if (left > 0) return;
+        cuts++;
+        // What was let through arrives, and nothing after it.
+        from.pause();
+        setTimeout(end, 50);
+      });
+    }
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  return {
+    endpoint: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+    cuts: () => cuts,
+    close: () => proxy.close(),
+  };
+}
+
 describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () => {
-  const client = new S3({
-    endpoint: endpoint ?? "http://127.0.0.1:1",
-    region: "us-east-1",
-    forcePathStyle: true,
-    credentials: {
-      accessKeyId: process.env["LIBREDI_TEST_S3_ACCESS_KEY"] ?? "libredi",
-      secretAccessKey: process.env["LIBREDI_TEST_S3_SECRET_KEY"] ?? "libredi-secret",
-    },
+  const connect = (to: string, maxAttempts = 3) =>
+    new S3({
+      endpoint: to,
+      region: "us-east-1",
+      forcePathStyle: true,
+      maxAttempts,
+      credentials: {
+        accessKeyId: process.env["LIBREDI_TEST_S3_ACCESS_KEY"] ?? "libredi",
+        secretAccessKey: process.env["LIBREDI_TEST_S3_SECRET_KEY"] ?? "libredi-secret",
+      },
+    });
+  const client = connect(endpoint ?? "http://127.0.0.1:1");
+  const closing: (() => void)[] = [];
+  afterEach(() => {
+    for (const close of closing.splice(0)) close();
   });
 
   beforeAll(async () => {
@@ -39,6 +85,53 @@ describe.skipIf(endpoint === undefined)("the S3 archive on a real server", () =>
         Body: bytes,
       });
     },
+  });
+
+  // 3 MiB: what is cut is the body, far from the headers, and not yet the end.
+  const file = new Uint8Array(randomBytes(3 * 1024 * 1024));
+  const through = async (direction: "up" | "down", bytes: number, prefix: string) => {
+    const network = await cutNetwork(new URL(endpoint as string), direction, bytes);
+    const near = connect(network.endpoint, 1);
+    closing.push(network.close, () => near.destroy());
+    return { network, archive: new S3Archive(near, { bucket, prefix }) };
+  };
+
+  it("shows nothing of an object whose upload was cut, whenever it was cut", async () => {
+    const prefix = `${randomUUID()}/`;
+    const direct = new S3Archive(client, { bucket, prefix });
+    for (const bytes of [100, 2000, 1024 * 1024, file.length - 1]) {
+      const { network, archive } = await through("up", bytes, prefix);
+      await expect(archive.put(file), `cut after ${bytes}`).rejects.toMatchObject({
+        code: "UNAVAILABLE",
+      });
+      expect(network.cuts()).toBeGreaterThan(0);
+      expect(await direct.has(sha256Of(file)), `cut after ${bytes}`).toBe(false);
+    }
+    // The same bytes sent again are stored, as if nothing had happened.
+    expect((await direct.put(file)).created).toBe(true);
+    expect(sha256Of(await direct.get(sha256Of(file)))).toBe(sha256Of(file));
+  });
+
+  it("says that a download was cut, never that the object is damaged, and gives no end", async () => {
+    const prefix = `${randomUUID()}/`;
+    await new S3Archive(client, { bucket, prefix }).put(file);
+    for (const bytes of [2000, 1024 * 1024, file.length - 1]) {
+      const { network, archive } = await through("down", bytes, prefix);
+      let read = 0;
+      const error = await (async () => {
+        for await (const chunk of archive.read(sha256Of(file))) read += chunk.length;
+      })().catch((thrown: unknown) => thrown);
+      expect(error, `cut after ${bytes}`).toMatchObject({ code: "UNAVAILABLE" });
+      expect(read).toBeLessThan(file.length);
+      expect(network.cuts()).toBeGreaterThan(0);
+    }
+  });
+
+  it("does not take a bucket that is not there for a missing object", async () => {
+    const archive = new S3Archive(client, { bucket: `${bucket}-misspelt` });
+    await expect(archive.get(sha256Of(file))).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.put(file)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(archive.remove(sha256Of(file))).rejects.toMatchObject({ code: "UNAVAILABLE" });
   });
 
   it("refuses, on the server, a body that does not match its checksum", async () => {

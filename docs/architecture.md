@@ -17,7 +17,7 @@
 | **Endpoint** | How bytes travel to or from a partner or the ERP: an SFTP folder of the gateway, a remote SFTP or FTP server, an AS2 station, an HTTP webhook, a mailbox, a local drop folder. |
 | **Flow** | Partner + direction + message type + version: the mappings, the ERP format and, outbound, the envelope. The api stores it per environment, with its mapping versions; the worker runs it as stored (#452). A file (`flow.yaml`, [`examples/flows`](../examples/flows)) writes one, checked by the contract `contracts/flow` (#255), and `libredi flow import` imports it. |
 | **Mapping** | A versioned, declarative file that turns a parsed message into a canonical document (and back), with its fixtures as tests ([`contracts/mapping`](../contracts/mapping/README.md)). |
-| **Canonical document** | Libredi's neutral model of an order, order response, despatch advice, invoice ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
+| **Canonical document** | Libredi's neutral model of a business document: an order, its changes, its response, a despatch advice, a receiving advice, an invoice ([`contracts/canonical`](../contracts/canonical/README.md)). Partner mappings target it; ERP formats read and write it. |
 | **Message** | One document travelling through Libredi, with its raw bytes in the archive, its state history, its errors and its links to related messages. |
 
 ## Message lifecycle
@@ -60,7 +60,7 @@ Business rules live in the worker and in the mappings.
 | `sftp-gateway` | SFTPGo, for partners and the ERP to drop and pick up files; an upload calls the hook of `connectors`. | In Compose with its own database (#289), partners kept apart (#450) |
 | `as2-gateway` | AS2 send and receive, signatures, encryption, MDN. | Not in v1.0: OpenAS2 is the chosen gateway (ADR 13, #394), with an AS2 test partner (#342); it comes with milestone 8 |
 | `web` | The console: sign-in, dashboard, messages and their detail, partners, endpoints, flows, tokens, the mapping editor. | #265, #295, #298, #307; the detail of a message (#431), replay (#370), audit log (#344), alert settings (#336), the connection test (#357), completion in the mapping editor (#337), differences before promotion (#333) |
-| `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with read tools and tools that try things in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
+| `mcp` | MCP server for AI assistants, through the `api` with the caller's token. | The local server `libredi-mcp` (#223, #343); the service, with tools for what an operator reads everywhere and does in test, over Streamable HTTP behind an API token (#334, #366, #372), every call in the audit log (#345) |
 | `postgres` | State, configuration, queues (pgmq). | The M3 schema (#237, #318) with login roles per service (#430), the outbox (#251), pgmq, watched (#443) |
 | archive | Raw and rendered files, by SHA-256. | A shared folder, written by the api and the connectors (#310); the `@libredi/archive` package with filesystem and S3 backends (#229), and retention policies with a dry run (#241), which the worker applies every hour (#456, #496) |
 

@@ -272,16 +272,10 @@ jobs:
               - 'contracts/mapping/**'
               - 'contracts/openapi/translator.yaml'
             mcp:
-              - *pnpm
-              - *image
+              # Its tests drive the real api.
+              - *api
               - 'services/mcp/**'
-              - 'packages/api-client/**'
-              - 'packages/contracts/**'
-              - 'packages/service-kit/**'
-              - 'contracts/**'
               - 'docs/mcp-remote.md'
-              - 'docs/permissions.md'
-              - 'examples/onboarding/**'
             web:
               - *pnpm
               - *image
@@ -336,6 +330,7 @@ jobs:
             archive-s3:
               - *pnpm
               - 'packages/archive/**'
+              - 'contracts/archive/**'
               - 'scripts/test-archive-s3.sh'
             # A partner's SFTP account cannot reach another partner's folder (#399).
             sftp-isolation:
