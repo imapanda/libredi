@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -18,6 +18,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   createRetentionSweep,
   loadRetentionFile,
+  MESSAGE_TYPES,
   retentionParameters,
   retentionWarnings,
 } from "./retention.ts";
@@ -49,6 +50,25 @@ describe("the retention policy of the worker", () => {
       types: ["ORDERS", "850"],
       retentions: ["P30D", "P30D"],
     });
+  });
+
+  it("knows the messages of every canonical document type a mapping can name", async () => {
+    const schema = JSON.parse(
+      await readFile(
+        new URL("../../../../contracts/mapping/mapping.schema.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const { documentType } = schema.properties.flow.properties.canonical.properties;
+    expect(Object.keys(MESSAGE_TYPES).sort()).toEqual([...documentType.enum].sort());
+    // And the page that lists them for whoever writes a policy.
+    const page = await readFile(
+      new URL("../../../../contracts/retention/README.md", import.meta.url),
+      "utf8",
+    );
+    for (const [document, [edifact, x12]] of Object.entries(MESSAGE_TYPES)) {
+      expect(page).toContain(`| \`${document}\` | \`${edifact}\` | \`${x12}\` |`);
+    }
   });
 
   it("warns of a document type no message type stands for, and of a retention below the defaults", () => {
