@@ -4387,7 +4387,7 @@ return errors === 0;
 validate62.evaluated = {"props":true,"dynamicProps":false,"dynamicItems":false};
 
 
-const schema130 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/invoice.schema.json","title":"Invoice","description":"An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.","type":"object","properties":{"documentType":{"const":"invoice"},"schemaVersion":{"const":1},"invoiceKind":{"enum":["invoice","creditNote"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"deliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"parties":{"type":"object","properties":{"supplier":{"$ref":"common.schema.json#/$defs/party"},"buyer":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the orders and despatch advices that are invoiced, and the invoice a credit note corrects.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"payment":{"type":"object","properties":{"dueDate":{"$ref":"common.schema.json#/$defs/date"},"terms":{"$ref":"common.schema.json#/$defs/text"},"iban":{"type":"string","pattern":"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"}},"minProperties":1,"additionalProperties":false},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}},"adjustments":{"description":"Discounts and charges on the whole invoice.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"taxSubtotals":{"description":"One entry per tax category and rate.","type":"array","minItems":1,"items":{"title":"TaxSubtotal","type":"object","properties":{"category":{"$ref":"common.schema.json#/$defs/taxCategory"},"rate":{"$ref":"common.schema.json#/$defs/unsignedDecimal"},"taxableAmount":{"$ref":"common.schema.json#/$defs/decimal"},"taxAmount":{"$ref":"common.schema.json#/$defs/decimal"},"exemptionReason":{"$ref":"common.schema.json#/$defs/text"}},"required":["category","taxableAmount","taxAmount"],"additionalProperties":false}},"totals":{"description":"`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.","type":"object","properties":{"netTotal":{"$ref":"common.schema.json#/$defs/decimal"},"taxTotal":{"$ref":"common.schema.json#/$defs/decimal"},"grossTotal":{"$ref":"common.schema.json#/$defs/decimal"},"prepaidAmount":{"$ref":"common.schema.json#/$defs/decimal"},"payableAmount":{"$ref":"common.schema.json#/$defs/decimal"}},"required":["netTotal","taxTotal","grossTotal","payableAmount"],"additionalProperties":false}},"required":["documentType","schemaVersion","invoiceKind","documentNumber","issueDate","currency","parties","lines","taxSubtotals","totals"],"additionalProperties":false,"$defs":{"line":{"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false}}};
+const schema130 = {"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/invoice.schema.json","title":"Invoice","description":"An invoice or a credit note, with its lines, taxes and totals (canonical document, version 1). Amounts of a credit note are positive: `invoiceKind` says which way they go.","type":"object","properties":{"documentType":{"const":"invoice"},"schemaVersion":{"const":1},"invoiceKind":{"enum":["invoice","creditNote"]},"documentNumber":{"$ref":"common.schema.json#/$defs/identifier"},"issueDate":{"$ref":"common.schema.json#/$defs/moment"},"deliveryDate":{"$ref":"common.schema.json#/$defs/date"},"currency":{"$ref":"common.schema.json#/$defs/currency"},"operationCategory":{"description":"What is invoiced: deliveries of goods, services, or both (mixed). Absent: the message does not say.","enum":["goods","services","mixed"]},"vatOnDebits":{"description":"Whether the supplier opted to pay the VAT on its services when it invoices them, rather than when it is paid. Absent: the message does not say.","type":"boolean"},"parties":{"type":"object","properties":{"supplier":{"$ref":"common.schema.json#/$defs/party"},"buyer":{"$ref":"common.schema.json#/$defs/party"},"invoicee":{"$ref":"common.schema.json#/$defs/party"},"shipTo":{"$ref":"common.schema.json#/$defs/party"}},"required":["buyer","supplier"],"additionalProperties":false},"references":{"description":"Includes the orders and despatch advices that are invoiced, and the invoice a credit note corrects.","type":"array","items":{"$ref":"common.schema.json#/$defs/reference"}},"payment":{"type":"object","properties":{"dueDate":{"$ref":"common.schema.json#/$defs/date"},"terms":{"$ref":"common.schema.json#/$defs/text"},"iban":{"type":"string","pattern":"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"}},"minProperties":1,"additionalProperties":false},"notes":{"$ref":"common.schema.json#/$defs/notes"},"lines":{"type":"array","minItems":1,"items":{"$ref":"#/$defs/line"}},"adjustments":{"description":"Discounts and charges on the whole invoice.","type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"taxSubtotals":{"description":"One entry per tax category and rate.","type":"array","minItems":1,"items":{"title":"TaxSubtotal","type":"object","properties":{"category":{"$ref":"common.schema.json#/$defs/taxCategory"},"rate":{"$ref":"common.schema.json#/$defs/unsignedDecimal"},"taxableAmount":{"$ref":"common.schema.json#/$defs/decimal"},"taxAmount":{"$ref":"common.schema.json#/$defs/decimal"},"exemptionReason":{"$ref":"common.schema.json#/$defs/text"}},"required":["category","taxableAmount","taxAmount"],"additionalProperties":false}},"totals":{"description":"`netTotal` adds the lines and the adjustments, without tax; `grossTotal` adds the tax; `payableAmount` is the gross total minus `prepaidAmount`.","type":"object","properties":{"netTotal":{"$ref":"common.schema.json#/$defs/decimal"},"taxTotal":{"$ref":"common.schema.json#/$defs/decimal"},"grossTotal":{"$ref":"common.schema.json#/$defs/decimal"},"prepaidAmount":{"$ref":"common.schema.json#/$defs/decimal"},"payableAmount":{"$ref":"common.schema.json#/$defs/decimal"}},"required":["netTotal","taxTotal","grossTotal","payableAmount"],"additionalProperties":false}},"required":["documentType","schemaVersion","invoiceKind","documentNumber","issueDate","currency","parties","lines","taxSubtotals","totals"],"additionalProperties":false,"$defs":{"line":{"title":"InvoiceLine","description":"`lineAmount` is the quantity times the price, after the line adjustments, without tax.","type":"object","properties":{"lineNumber":{"$ref":"common.schema.json#/$defs/lineNumber"},"product":{"$ref":"common.schema.json#/$defs/product"},"quantity":{"$ref":"common.schema.json#/$defs/quantity"},"unitPrice":{"$ref":"common.schema.json#/$defs/unitPrice"},"adjustments":{"type":"array","items":{"$ref":"common.schema.json#/$defs/adjustment"}},"lineAmount":{"$ref":"common.schema.json#/$defs/decimal"},"tax":{"$ref":"common.schema.json#/$defs/tax"},"notes":{"$ref":"common.schema.json#/$defs/notes"}},"required":["lineNumber","product","quantity","unitPrice","lineAmount","tax"],"additionalProperties":false}}};
 const schema164 = {"title":"TaxCategory","description":"How a line is taxed. The rate tells apart the standard, reduced and other non-zero rates.","enum":["standard","zero","exempt","reverseCharge","intraCommunity","export","notSubject"]};
 const pattern32 = new RegExp("^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$", "u");
 
@@ -5788,69 +5788,94 @@ else {
 var valid0 = true;
 }
 if(valid0){
-if(data.parties !== undefined){
-let data7 = data.parties;
+if(data.operationCategory !== undefined){
+let data7 = data.operationCategory;
 const _errs21 = errors;
-if(errors === _errs21){
-if(data7 && typeof data7 == "object" && !Array.isArray(data7)){
+if(!(((data7 === "goods") || (data7 === "services")) || (data7 === "mixed"))){
+validate84.errors = [{instancePath:instancePath+"/operationCategory",schemaPath:"#/properties/operationCategory/enum",keyword:"enum",params:{allowedValues: schema130.properties.operationCategory.enum},message:"must be equal to one of the allowed values"}];
+return false;
+}
+var valid0 = _errs21 === errors;
+}
+else {
+var valid0 = true;
+}
+if(valid0){
+if(data.vatOnDebits !== undefined){
+const _errs22 = errors;
+if(typeof data.vatOnDebits !== "boolean"){
+validate84.errors = [{instancePath:instancePath+"/vatOnDebits",schemaPath:"#/properties/vatOnDebits/type",keyword:"type",params:{type: "boolean"},message:"must be boolean"}];
+return false;
+}
+var valid0 = _errs22 === errors;
+}
+else {
+var valid0 = true;
+}
+if(valid0){
+if(data.parties !== undefined){
+let data9 = data.parties;
+const _errs24 = errors;
+if(errors === _errs24){
+if(data9 && typeof data9 == "object" && !Array.isArray(data9)){
 let missing1;
-if(((data7.buyer === undefined) && (missing1 = "buyer")) || ((data7.supplier === undefined) && (missing1 = "supplier"))){
+if(((data9.buyer === undefined) && (missing1 = "buyer")) || ((data9.supplier === undefined) && (missing1 = "supplier"))){
 validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/required",keyword:"required",params:{missingProperty: missing1},message:"must have required property '"+missing1+"'"}];
 return false;
 }
 else {
-const _errs23 = errors;
-for(const key1 in data7){
+const _errs26 = errors;
+for(const key1 in data9){
 if(!((((key1 === "supplier") || (key1 === "buyer")) || (key1 === "invoicee")) || (key1 === "shipTo"))){
 validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/properties/parties/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key1},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs23 === errors){
-if(data7.supplier !== undefined){
-const _errs24 = errors;
-if(!(validate85(data7.supplier, {instancePath:instancePath+"/parties/supplier",parentData:data7,parentDataProperty:"supplier",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
-}
-var valid6 = _errs24 === errors;
-}
-else {
-var valid6 = true;
-}
-if(valid6){
-if(data7.buyer !== undefined){
-const _errs25 = errors;
-if(!(validate85(data7.buyer, {instancePath:instancePath+"/parties/buyer",parentData:data7,parentDataProperty:"buyer",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
-}
-var valid6 = _errs25 === errors;
-}
-else {
-var valid6 = true;
-}
-if(valid6){
-if(data7.invoicee !== undefined){
-const _errs26 = errors;
-if(!(validate85(data7.invoicee, {instancePath:instancePath+"/parties/invoicee",parentData:data7,parentDataProperty:"invoicee",rootData,dynamicAnchors}))){
-vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
-errors = vErrors.length;
-}
-var valid6 = _errs26 === errors;
-}
-else {
-var valid6 = true;
-}
-if(valid6){
-if(data7.shipTo !== undefined){
+if(_errs26 === errors){
+if(data9.supplier !== undefined){
 const _errs27 = errors;
-if(!(validate85(data7.shipTo, {instancePath:instancePath+"/parties/shipTo",parentData:data7,parentDataProperty:"shipTo",rootData,dynamicAnchors}))){
+if(!(validate85(data9.supplier, {instancePath:instancePath+"/parties/supplier",parentData:data9,parentDataProperty:"supplier",rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
 errors = vErrors.length;
 }
 var valid6 = _errs27 === errors;
+}
+else {
+var valid6 = true;
+}
+if(valid6){
+if(data9.buyer !== undefined){
+const _errs28 = errors;
+if(!(validate85(data9.buyer, {instancePath:instancePath+"/parties/buyer",parentData:data9,parentDataProperty:"buyer",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid6 = _errs28 === errors;
+}
+else {
+var valid6 = true;
+}
+if(valid6){
+if(data9.invoicee !== undefined){
+const _errs29 = errors;
+if(!(validate85(data9.invoicee, {instancePath:instancePath+"/parties/invoicee",parentData:data9,parentDataProperty:"invoicee",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid6 = _errs29 === errors;
+}
+else {
+var valid6 = true;
+}
+if(valid6){
+if(data9.shipTo !== undefined){
+const _errs30 = errors;
+if(!(validate85(data9.shipTo, {instancePath:instancePath+"/parties/shipTo",parentData:data9,parentDataProperty:"shipTo",rootData,dynamicAnchors}))){
+vErrors = vErrors === null ? validate85.errors : vErrors.concat(validate85.errors);
+errors = vErrors.length;
+}
+var valid6 = _errs30 === errors;
 }
 else {
 var valid6 = true;
@@ -5866,26 +5891,26 @@ validate84.errors = [{instancePath:instancePath+"/parties",schemaPath:"#/propert
 return false;
 }
 }
-var valid0 = _errs21 === errors;
+var valid0 = _errs24 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.references !== undefined){
-let data12 = data.references;
-const _errs28 = errors;
-if(errors === _errs28){
-if(Array.isArray(data12)){
+let data14 = data.references;
+const _errs31 = errors;
+if(errors === _errs31){
+if(Array.isArray(data14)){
 var valid7 = true;
-const len0 = data12.length;
+const len0 = data14.length;
 for(let i0=0; i0<len0; i0++){
-const _errs30 = errors;
-if(!(validate91(data12[i0], {instancePath:instancePath+"/references/" + i0,parentData:data12,parentDataProperty:i0,rootData,dynamicAnchors}))){
+const _errs33 = errors;
+if(!(validate91(data14[i0], {instancePath:instancePath+"/references/" + i0,parentData:data14,parentDataProperty:i0,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate91.errors : vErrors.concat(validate91.errors);
 errors = vErrors.length;
 }
-var valid7 = _errs30 === errors;
+var valid7 = _errs33 === errors;
 if(!valid7){
 break;
 }
@@ -5896,39 +5921,39 @@ validate84.errors = [{instancePath:instancePath+"/references",schemaPath:"#/prop
 return false;
 }
 }
-var valid0 = _errs28 === errors;
+var valid0 = _errs31 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.payment !== undefined){
-let data14 = data.payment;
-const _errs31 = errors;
-if(errors === _errs31){
-if(data14 && typeof data14 == "object" && !Array.isArray(data14)){
-if(Object.keys(data14).length < 1){
+let data16 = data.payment;
+const _errs34 = errors;
+if(errors === _errs34){
+if(data16 && typeof data16 == "object" && !Array.isArray(data16)){
+if(Object.keys(data16).length < 1){
 validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/properties/payment/minProperties",keyword:"minProperties",params:{limit: 1},message:"must NOT have fewer than 1 properties"}];
 return false;
 }
 else {
-const _errs33 = errors;
-for(const key2 in data14){
+const _errs36 = errors;
+for(const key2 in data16){
 if(!(((key2 === "dueDate") || (key2 === "terms")) || (key2 === "iban"))){
 validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/properties/payment/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key2},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs33 === errors){
-if(data14.dueDate !== undefined){
-let data15 = data14.dueDate;
-const _errs34 = errors;
-const _errs35 = errors;
-if(errors === _errs35){
-if(errors === _errs35){
-if(typeof data15 === "string"){
-if(!(formats0.validate(data15))){
+if(_errs36 === errors){
+if(data16.dueDate !== undefined){
+let data17 = data16.dueDate;
+const _errs37 = errors;
+const _errs38 = errors;
+if(errors === _errs38){
+if(errors === _errs38){
+if(typeof data17 === "string"){
+if(!(formats0.validate(data17))){
 validate84.errors = [{instancePath:instancePath+"/payment/dueDate",schemaPath:"common.schema.json#/$defs/date/format",keyword:"format",params:{format: "date"},message:"must match format \""+"date"+"\""}];
 return false;
 }
@@ -5939,24 +5964,24 @@ return false;
 }
 }
 }
-var valid8 = _errs34 === errors;
+var valid8 = _errs37 === errors;
 }
 else {
 var valid8 = true;
 }
 if(valid8){
-if(data14.terms !== undefined){
-let data16 = data14.terms;
-const _errs37 = errors;
-const _errs38 = errors;
-if(errors === _errs38){
-if(typeof data16 === "string"){
-if(func2(data16) > 1000){
+if(data16.terms !== undefined){
+let data18 = data16.terms;
+const _errs40 = errors;
+const _errs41 = errors;
+if(errors === _errs41){
+if(typeof data18 === "string"){
+if(func2(data18) > 1000){
 validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"common.schema.json#/$defs/text/maxLength",keyword:"maxLength",params:{limit: 1000},message:"must NOT have more than 1000 characters"}];
 return false;
 }
 else {
-if(func2(data16) < 1){
+if(func2(data18) < 1){
 validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"common.schema.json#/$defs/text/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
 return false;
 }
@@ -5967,18 +5992,18 @@ validate84.errors = [{instancePath:instancePath+"/payment/terms",schemaPath:"com
 return false;
 }
 }
-var valid8 = _errs37 === errors;
+var valid8 = _errs40 === errors;
 }
 else {
 var valid8 = true;
 }
 if(valid8){
-if(data14.iban !== undefined){
-let data17 = data14.iban;
-const _errs40 = errors;
-if(errors === _errs40){
-if(typeof data17 === "string"){
-if(!pattern32.test(data17)){
+if(data16.iban !== undefined){
+let data19 = data16.iban;
+const _errs43 = errors;
+if(errors === _errs43){
+if(typeof data19 === "string"){
+if(!pattern32.test(data19)){
 validate84.errors = [{instancePath:instancePath+"/payment/iban",schemaPath:"#/properties/payment/properties/iban/pattern",keyword:"pattern",params:{pattern: "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"},message:"must match pattern \""+"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"+"\""}];
 return false;
 }
@@ -5988,7 +6013,7 @@ validate84.errors = [{instancePath:instancePath+"/payment/iban",schemaPath:"#/pr
 return false;
 }
 }
-var valid8 = _errs40 === errors;
+var valid8 = _errs43 === errors;
 }
 else {
 var valid8 = true;
@@ -6003,43 +6028,43 @@ validate84.errors = [{instancePath:instancePath+"/payment",schemaPath:"#/propert
 return false;
 }
 }
-var valid0 = _errs31 === errors;
+var valid0 = _errs34 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.notes !== undefined){
-const _errs42 = errors;
+const _errs45 = errors;
 if(!(validate93(data.notes, {instancePath:instancePath+"/notes",parentData:data,parentDataProperty:"notes",rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate93.errors : vErrors.concat(validate93.errors);
 errors = vErrors.length;
 }
-var valid0 = _errs42 === errors;
+var valid0 = _errs45 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.lines !== undefined){
-let data19 = data.lines;
-const _errs43 = errors;
-if(errors === _errs43){
-if(Array.isArray(data19)){
-if(data19.length < 1){
+let data21 = data.lines;
+const _errs46 = errors;
+if(errors === _errs46){
+if(Array.isArray(data21)){
+if(data21.length < 1){
 validate84.errors = [{instancePath:instancePath+"/lines",schemaPath:"#/properties/lines/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"}];
 return false;
 }
 else {
 var valid11 = true;
-const len1 = data19.length;
+const len1 = data21.length;
 for(let i1=0; i1<len1; i1++){
-const _errs45 = errors;
-if(!(validate95(data19[i1], {instancePath:instancePath+"/lines/" + i1,parentData:data19,parentDataProperty:i1,rootData,dynamicAnchors}))){
+const _errs48 = errors;
+if(!(validate95(data21[i1], {instancePath:instancePath+"/lines/" + i1,parentData:data21,parentDataProperty:i1,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate95.errors : vErrors.concat(validate95.errors);
 errors = vErrors.length;
 }
-var valid11 = _errs45 === errors;
+var valid11 = _errs48 === errors;
 if(!valid11){
 break;
 }
@@ -6051,26 +6076,26 @@ validate84.errors = [{instancePath:instancePath+"/lines",schemaPath:"#/propertie
 return false;
 }
 }
-var valid0 = _errs43 === errors;
+var valid0 = _errs46 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.adjustments !== undefined){
-let data21 = data.adjustments;
-const _errs46 = errors;
-if(errors === _errs46){
-if(Array.isArray(data21)){
+let data23 = data.adjustments;
+const _errs49 = errors;
+if(errors === _errs49){
+if(Array.isArray(data23)){
 var valid12 = true;
-const len2 = data21.length;
+const len2 = data23.length;
 for(let i2=0; i2<len2; i2++){
-const _errs48 = errors;
-if(!(validate102(data21[i2], {instancePath:instancePath+"/adjustments/" + i2,parentData:data21,parentDataProperty:i2,rootData,dynamicAnchors}))){
+const _errs51 = errors;
+if(!(validate102(data23[i2], {instancePath:instancePath+"/adjustments/" + i2,parentData:data23,parentDataProperty:i2,rootData,dynamicAnchors}))){
 vErrors = vErrors === null ? validate102.errors : vErrors.concat(validate102.errors);
 errors = vErrors.length;
 }
-var valid12 = _errs48 === errors;
+var valid12 = _errs51 === errors;
 if(!valid12){
 break;
 }
@@ -6081,64 +6106,64 @@ validate84.errors = [{instancePath:instancePath+"/adjustments",schemaPath:"#/pro
 return false;
 }
 }
-var valid0 = _errs46 === errors;
+var valid0 = _errs49 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.taxSubtotals !== undefined){
-let data23 = data.taxSubtotals;
-const _errs49 = errors;
-if(errors === _errs49){
-if(Array.isArray(data23)){
-if(data23.length < 1){
+let data25 = data.taxSubtotals;
+const _errs52 = errors;
+if(errors === _errs52){
+if(Array.isArray(data25)){
+if(data25.length < 1){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals",schemaPath:"#/properties/taxSubtotals/minItems",keyword:"minItems",params:{limit: 1},message:"must NOT have fewer than 1 items"}];
 return false;
 }
 else {
 var valid13 = true;
-const len3 = data23.length;
+const len3 = data25.length;
 for(let i3=0; i3<len3; i3++){
-let data24 = data23[i3];
-const _errs51 = errors;
-if(errors === _errs51){
-if(data24 && typeof data24 == "object" && !Array.isArray(data24)){
+let data26 = data25[i3];
+const _errs54 = errors;
+if(errors === _errs54){
+if(data26 && typeof data26 == "object" && !Array.isArray(data26)){
 let missing2;
-if((((data24.category === undefined) && (missing2 = "category")) || ((data24.taxableAmount === undefined) && (missing2 = "taxableAmount"))) || ((data24.taxAmount === undefined) && (missing2 = "taxAmount"))){
+if((((data26.category === undefined) && (missing2 = "category")) || ((data26.taxableAmount === undefined) && (missing2 = "taxableAmount"))) || ((data26.taxAmount === undefined) && (missing2 = "taxAmount"))){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/required",keyword:"required",params:{missingProperty: missing2},message:"must have required property '"+missing2+"'"}];
 return false;
 }
 else {
-const _errs53 = errors;
-for(const key3 in data24){
+const _errs56 = errors;
+for(const key3 in data26){
 if(!(((((key3 === "category") || (key3 === "rate")) || (key3 === "taxableAmount")) || (key3 === "taxAmount")) || (key3 === "exemptionReason"))){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath:"#/properties/taxSubtotals/items/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key3},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs53 === errors){
-if(data24.category !== undefined){
-let data25 = data24.category;
-const _errs54 = errors;
-if(!(((((((data25 === "standard") || (data25 === "zero")) || (data25 === "exempt")) || (data25 === "reverseCharge")) || (data25 === "intraCommunity")) || (data25 === "export")) || (data25 === "notSubject"))){
+if(_errs56 === errors){
+if(data26.category !== undefined){
+let data27 = data26.category;
+const _errs57 = errors;
+if(!(((((((data27 === "standard") || (data27 === "zero")) || (data27 === "exempt")) || (data27 === "reverseCharge")) || (data27 === "intraCommunity")) || (data27 === "export")) || (data27 === "notSubject"))){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/category",schemaPath:"common.schema.json#/$defs/taxCategory/enum",keyword:"enum",params:{allowedValues: schema164.enum},message:"must be equal to one of the allowed values"}];
 return false;
 }
-var valid14 = _errs54 === errors;
+var valid14 = _errs57 === errors;
 }
 else {
 var valid14 = true;
 }
 if(valid14){
-if(data24.rate !== undefined){
-let data26 = data24.rate;
-const _errs56 = errors;
-const _errs57 = errors;
-if(errors === _errs57){
-if(typeof data26 === "string"){
-if(!pattern11.test(data26)){
+if(data26.rate !== undefined){
+let data28 = data26.rate;
+const _errs59 = errors;
+const _errs60 = errors;
+if(errors === _errs60){
+if(typeof data28 === "string"){
+if(!pattern11.test(data28)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/rate",schemaPath:"common.schema.json#/$defs/unsignedDecimal/pattern",keyword:"pattern",params:{pattern: "^(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6148,19 +6173,19 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/rate",sc
 return false;
 }
 }
-var valid14 = _errs56 === errors;
+var valid14 = _errs59 === errors;
 }
 else {
 var valid14 = true;
 }
 if(valid14){
-if(data24.taxableAmount !== undefined){
-let data27 = data24.taxableAmount;
-const _errs59 = errors;
-const _errs60 = errors;
-if(errors === _errs60){
-if(typeof data27 === "string"){
-if(!pattern9.test(data27)){
+if(data26.taxableAmount !== undefined){
+let data29 = data26.taxableAmount;
+const _errs62 = errors;
+const _errs63 = errors;
+if(errors === _errs63){
+if(typeof data29 === "string"){
+if(!pattern9.test(data29)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxableAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6170,19 +6195,19 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxableA
 return false;
 }
 }
-var valid14 = _errs59 === errors;
+var valid14 = _errs62 === errors;
 }
 else {
 var valid14 = true;
 }
 if(valid14){
-if(data24.taxAmount !== undefined){
-let data28 = data24.taxAmount;
-const _errs62 = errors;
-const _errs63 = errors;
-if(errors === _errs63){
-if(typeof data28 === "string"){
-if(!pattern9.test(data28)){
+if(data26.taxAmount !== undefined){
+let data30 = data26.taxAmount;
+const _errs65 = errors;
+const _errs66 = errors;
+if(errors === _errs66){
+if(typeof data30 === "string"){
+if(!pattern9.test(data30)){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6192,24 +6217,24 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/taxAmoun
 return false;
 }
 }
-var valid14 = _errs62 === errors;
+var valid14 = _errs65 === errors;
 }
 else {
 var valid14 = true;
 }
 if(valid14){
-if(data24.exemptionReason !== undefined){
-let data29 = data24.exemptionReason;
-const _errs65 = errors;
-const _errs66 = errors;
-if(errors === _errs66){
-if(typeof data29 === "string"){
-if(func2(data29) > 1000){
+if(data26.exemptionReason !== undefined){
+let data31 = data26.exemptionReason;
+const _errs68 = errors;
+const _errs69 = errors;
+if(errors === _errs69){
+if(typeof data31 === "string"){
+if(func2(data31) > 1000){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptionReason",schemaPath:"common.schema.json#/$defs/text/maxLength",keyword:"maxLength",params:{limit: 1000},message:"must NOT have more than 1000 characters"}];
 return false;
 }
 else {
-if(func2(data29) < 1){
+if(func2(data31) < 1){
 validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptionReason",schemaPath:"common.schema.json#/$defs/text/minLength",keyword:"minLength",params:{limit: 1},message:"must NOT have fewer than 1 characters"}];
 return false;
 }
@@ -6220,7 +6245,7 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3+"/exemptio
 return false;
 }
 }
-var valid14 = _errs65 === errors;
+var valid14 = _errs68 === errors;
 }
 else {
 var valid14 = true;
@@ -6237,7 +6262,7 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals/" + i3,schemaPath
 return false;
 }
 }
-var valid13 = _errs51 === errors;
+var valid13 = _errs54 === errors;
 if(!valid13){
 break;
 }
@@ -6249,39 +6274,39 @@ validate84.errors = [{instancePath:instancePath+"/taxSubtotals",schemaPath:"#/pr
 return false;
 }
 }
-var valid0 = _errs49 === errors;
+var valid0 = _errs52 === errors;
 }
 else {
 var valid0 = true;
 }
 if(valid0){
 if(data.totals !== undefined){
-let data30 = data.totals;
-const _errs68 = errors;
-if(errors === _errs68){
-if(data30 && typeof data30 == "object" && !Array.isArray(data30)){
+let data32 = data.totals;
+const _errs71 = errors;
+if(errors === _errs71){
+if(data32 && typeof data32 == "object" && !Array.isArray(data32)){
 let missing3;
-if(((((data30.netTotal === undefined) && (missing3 = "netTotal")) || ((data30.taxTotal === undefined) && (missing3 = "taxTotal"))) || ((data30.grossTotal === undefined) && (missing3 = "grossTotal"))) || ((data30.payableAmount === undefined) && (missing3 = "payableAmount"))){
+if(((((data32.netTotal === undefined) && (missing3 = "netTotal")) || ((data32.taxTotal === undefined) && (missing3 = "taxTotal"))) || ((data32.grossTotal === undefined) && (missing3 = "grossTotal"))) || ((data32.payableAmount === undefined) && (missing3 = "payableAmount"))){
 validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/required",keyword:"required",params:{missingProperty: missing3},message:"must have required property '"+missing3+"'"}];
 return false;
 }
 else {
-const _errs70 = errors;
-for(const key4 in data30){
+const _errs73 = errors;
+for(const key4 in data32){
 if(!(((((key4 === "netTotal") || (key4 === "taxTotal")) || (key4 === "grossTotal")) || (key4 === "prepaidAmount")) || (key4 === "payableAmount"))){
 validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properties/totals/additionalProperties",keyword:"additionalProperties",params:{additionalProperty: key4},message:"must NOT have additional properties"}];
 return false;
 break;
 }
 }
-if(_errs70 === errors){
-if(data30.netTotal !== undefined){
-let data31 = data30.netTotal;
-const _errs71 = errors;
-const _errs72 = errors;
-if(errors === _errs72){
-if(typeof data31 === "string"){
-if(!pattern9.test(data31)){
+if(_errs73 === errors){
+if(data32.netTotal !== undefined){
+let data33 = data32.netTotal;
+const _errs74 = errors;
+const _errs75 = errors;
+if(errors === _errs75){
+if(typeof data33 === "string"){
+if(!pattern9.test(data33)){
 validate84.errors = [{instancePath:instancePath+"/totals/netTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6291,19 +6316,19 @@ validate84.errors = [{instancePath:instancePath+"/totals/netTotal",schemaPath:"c
 return false;
 }
 }
-var valid20 = _errs71 === errors;
+var valid20 = _errs74 === errors;
 }
 else {
 var valid20 = true;
 }
 if(valid20){
-if(data30.taxTotal !== undefined){
-let data32 = data30.taxTotal;
-const _errs74 = errors;
-const _errs75 = errors;
-if(errors === _errs75){
-if(typeof data32 === "string"){
-if(!pattern9.test(data32)){
+if(data32.taxTotal !== undefined){
+let data34 = data32.taxTotal;
+const _errs77 = errors;
+const _errs78 = errors;
+if(errors === _errs78){
+if(typeof data34 === "string"){
+if(!pattern9.test(data34)){
 validate84.errors = [{instancePath:instancePath+"/totals/taxTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6313,19 +6338,19 @@ validate84.errors = [{instancePath:instancePath+"/totals/taxTotal",schemaPath:"c
 return false;
 }
 }
-var valid20 = _errs74 === errors;
+var valid20 = _errs77 === errors;
 }
 else {
 var valid20 = true;
 }
 if(valid20){
-if(data30.grossTotal !== undefined){
-let data33 = data30.grossTotal;
-const _errs77 = errors;
-const _errs78 = errors;
-if(errors === _errs78){
-if(typeof data33 === "string"){
-if(!pattern9.test(data33)){
+if(data32.grossTotal !== undefined){
+let data35 = data32.grossTotal;
+const _errs80 = errors;
+const _errs81 = errors;
+if(errors === _errs81){
+if(typeof data35 === "string"){
+if(!pattern9.test(data35)){
 validate84.errors = [{instancePath:instancePath+"/totals/grossTotal",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6335,19 +6360,19 @@ validate84.errors = [{instancePath:instancePath+"/totals/grossTotal",schemaPath:
 return false;
 }
 }
-var valid20 = _errs77 === errors;
+var valid20 = _errs80 === errors;
 }
 else {
 var valid20 = true;
 }
 if(valid20){
-if(data30.prepaidAmount !== undefined){
-let data34 = data30.prepaidAmount;
-const _errs80 = errors;
-const _errs81 = errors;
-if(errors === _errs81){
-if(typeof data34 === "string"){
-if(!pattern9.test(data34)){
+if(data32.prepaidAmount !== undefined){
+let data36 = data32.prepaidAmount;
+const _errs83 = errors;
+const _errs84 = errors;
+if(errors === _errs84){
+if(typeof data36 === "string"){
+if(!pattern9.test(data36)){
 validate84.errors = [{instancePath:instancePath+"/totals/prepaidAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6357,19 +6382,19 @@ validate84.errors = [{instancePath:instancePath+"/totals/prepaidAmount",schemaPa
 return false;
 }
 }
-var valid20 = _errs80 === errors;
+var valid20 = _errs83 === errors;
 }
 else {
 var valid20 = true;
 }
 if(valid20){
-if(data30.payableAmount !== undefined){
-let data35 = data30.payableAmount;
-const _errs83 = errors;
-const _errs84 = errors;
-if(errors === _errs84){
-if(typeof data35 === "string"){
-if(!pattern9.test(data35)){
+if(data32.payableAmount !== undefined){
+let data37 = data32.payableAmount;
+const _errs86 = errors;
+const _errs87 = errors;
+if(errors === _errs87){
+if(typeof data37 === "string"){
+if(!pattern9.test(data37)){
 validate84.errors = [{instancePath:instancePath+"/totals/payableAmount",schemaPath:"common.schema.json#/$defs/decimal/pattern",keyword:"pattern",params:{pattern: "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"},message:"must match pattern \""+"^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$"+"\""}];
 return false;
 }
@@ -6379,7 +6404,7 @@ validate84.errors = [{instancePath:instancePath+"/totals/payableAmount",schemaPa
 return false;
 }
 }
-var valid20 = _errs83 === errors;
+var valid20 = _errs86 === errors;
 }
 else {
 var valid20 = true;
@@ -6396,10 +6421,12 @@ validate84.errors = [{instancePath:instancePath+"/totals",schemaPath:"#/properti
 return false;
 }
 }
-var valid0 = _errs68 === errors;
+var valid0 = _errs71 === errors;
 }
 else {
 var valid0 = true;
+}
+}
 }
 }
 }
