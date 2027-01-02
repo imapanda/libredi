@@ -37,13 +37,14 @@ describe("the checks of /readyz", () => {
     let now = 0;
     let runs = 0;
     let answer = () => {};
+    const hangs = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
     const check = sharedChecks(
       {
-        database: () => {
+        database: async () => {
           runs += 1;
-          return new Promise<void>((resolve) => {
-            answer = resolve;
-          });
+          if (runs === 1) await hangs;
         },
       },
       () => {},
@@ -57,10 +58,9 @@ describe("the checks of /readyz", () => {
     expect(runs).toBe(1);
     // It answers at last: what was asked is over, and the next probe asks again.
     answer();
-    const next = check();
-    await expect.poll(() => runs).toBe(2);
-    answer();
-    expect(await next).toEqual({ database: "ok" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await check()).toEqual({ database: "ok" });
+    expect(runs).toBe(2);
   });
 
   it("fail when a check throws before it asks anything", async () => {
