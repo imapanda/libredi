@@ -38,26 +38,31 @@ const minWait = 30 * time.Second
 // outages remembers the endpoints whose last delivery failed for what may pass, in this replica.
 // One delivery at a time tries such an endpoint again; the others wait, without a connection each.
 type outages struct {
-	// most is how many endpoints that are down may be tried at once, when set. A server that hangs
+	// most is how many tries of endpoints that are down may run at once, when set. A server that hangs
 	// holds a worker for minutes at each try: enough of them would leave none for the others.
-	most    int
-	mu      sync.Mutex
-	down    map[string]*outage // by senderKey, so as many as the destinations at most
-	strikes map[string]int     // the answers 500 in a row of the others
+	most int
+	mu   sync.Mutex
+	down map[string]*outage // by senderKey, so as many as the destinations at most
+	own  map[*probe]bool    // the own tries under way
 }
 
-// maxStrikes is how many answers 500 in a row make an endpoint down. One may be the file's: an ERP
-// that fails on one order takes the others.
-const maxStrikes = 3
+// mostRemembered bounds the deliveries remembered of one outage.
+const mostRemembered = 10_000
 
 type outage struct {
 	since  time.Time
 	next   time.Time // no try before
 	trying *probe    // the delivery that tries it, if any
 	last   error     // what its last delivery failed with
+	// answered says that the server did answer the last one, with an error that may pass. It may be for
+	// that file only, such as an ERP that fails on every invoice and takes the orders: so each delivery
+	// has a try of its own (own), and only then waits for the endpoint.
+	answered bool
+	own      map[string]bool // the deliveries that had it, by job
 }
 
-// probe is the one try of an endpoint that is down.
+// probe is a try of an endpoint that is down: the one that the others wait for, or with no outage the
+// own try of a delivery.
 type probe struct {
 	outage *outage
 	since  time.Time
@@ -65,29 +70,45 @@ type probe struct {
 
 // turn is how long a delivery to the endpoint waits before it may try it. Zero lets it try: with a
 // probe when the endpoint is down, and then the others wait until it gives the probe back (tried).
-func (o *outages) turn(endpoint string, now time.Time) (wait time.Duration, try *probe) {
+func (o *outages) turn(endpoint, job string, now time.Time) (wait time.Duration, try *probe) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e := o.down[endpoint]
-	switch {
-	case e == nil:
+	if e == nil {
 		return 0, nil
+	}
+	full := o.most > 0 && o.tries(now) >= o.most
+	switch {
+	case e.answered && !e.own[job] && len(e.own) < mostRemembered && !full:
+		e.own[job] = true
+		try := &probe{since: now}
+		if o.own == nil {
+			o.own = map[*probe]bool{}
+		}
+		o.own[try] = true
+		return 0, try
 	case e.trying != nil && now.Sub(e.trying.since) < deliveryTimeout: // beyond, its handler hangs
 		return minWait, nil
 	case now.Before(e.next):
 		return e.next.Sub(now), nil
-	case o.most > 0 && o.tries(now) >= o.most:
+	case full:
+		e.next = now // due still: an endpoint that waits for its turn is not to forget
 		return minWait, nil
 	}
 	e.trying = &probe{e, now}
 	return 0, e.trying
 }
 
-// tries counts the endpoints that are tried at now. The caller holds o.mu.
+// tries counts the tries of endpoints that are down at now. The caller holds o.mu.
 func (o *outages) tries(now time.Time) int {
 	n := 0
 	for _, e := range o.down {
 		if e.trying != nil && now.Sub(e.trying.since) < deliveryTimeout {
+			n++
+		}
+	}
+	for try := range o.own {
+		if now.Sub(try.since) < deliveryTimeout {
 			n++
 		}
 	}
@@ -98,12 +119,14 @@ func (o *outages) tries(now time.Time) int {
 func (o *outages) tried(try *probe) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if try.outage.trying == try { // another took its turn when it hangs
+	delete(o.own, try)
+	if try.outage != nil && try.outage.trying == try { // another took its turn when it hangs
 		try.outage.trying = nil
 	}
 }
 
-func (o *outages) failed(endpoint string, now time.Time, err error) {
+// failed notes that a delivery failed for what may pass.
+func (o *outages) failed(endpoint, job string, now time.Time, err error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.down == nil {
@@ -111,10 +134,20 @@ func (o *outages) failed(endpoint string, now time.Time, err error) {
 	}
 	e := o.down[endpoint]
 	if e == nil {
-		e = &outage{since: now}
+		e = &outage{since: now, own: map[string]bool{}}
 		o.down[endpoint] = e
 	}
-	e.next, e.last = now.Add(jobs.RetryDelayFor(err, now.Sub(e.since))), err
+	_, asked := retry.AfterOf(err)
+	// The next try is that of the last probe, or what the server asks for: the own tries of other
+	// deliveries would put it off for ever.
+	if next := now.Add(jobs.RetryDelayFor(err, now.Sub(e.since))); !now.Before(e.next) || asked && next.After(e.next) {
+		e.next = next
+	}
+	var status webhook.StatusError
+	e.last, e.answered = err, errors.As(err, &status) && status.Status != http.StatusTooManyRequests && !asked
+	if len(e.own) < mostRemembered {
+		e.own[job] = true
+	}
 }
 
 // lasted is the error of the last delivery to an endpoint down for endAfter or more, nil otherwise, or
@@ -144,18 +177,6 @@ func (o *outages) over(endpoint string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	delete(o.down, endpoint)
-	delete(o.strikes, endpoint)
-}
-
-// struck counts an answer 500 of an endpoint, and reports whether it had too many in a row.
-func (o *outages) struck(endpoint string) bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.strikes == nil {
-		o.strikes = map[string]int{}
-	}
-	o.strikes[endpoint]++
-	return o.strikes[endpoint] >= maxStrikes
 }
 
 // unansweredError ends a delivery past retryFor whose endpoint is still down. It holds the error of
@@ -174,7 +195,7 @@ func (e unansweredError) Unwrap() error { return e.last }
 // one try that the others wait for, to give back once it is over.
 func (s *Service) waitsFor(job jobs.ClaimedJob, environment, endpoint string) (try *probe, err error) {
 	now, key := s.clock(), senderKey(environment, endpoint)
-	wait, try := s.outages.turn(key, now)
+	wait, try := s.outages.turn(key, job.ID, now)
 	if wait <= 0 {
 		return try, nil
 	}
@@ -196,19 +217,16 @@ var errSilent = errors.New("the mail server does not answer")
 // delivery longer than any may be that it hangs. The archive's failures, or a delivery cut by the
 // service stopping, say nothing of it. A mail server that does not say whether it took a mail has ended
 // that delivery for good, and the next ones wait for it all the same.
-func (s *Service) outcome(ctx context.Context, environment, endpoint string, err error) {
+func (s *Service) outcome(ctx context.Context, environment, endpoint, job string, err error) {
 	key := senderKey(environment, endpoint)
 	cut := ctx.Err() != nil && !errors.Is(context.Cause(ctx), jobs.ErrTimeout)
-	var status webhook.StatusError
 	switch {
 	case errors.Is(err, archive.ErrUnavailable), err != nil && cut:
 	case errors.Is(err, email.ErrUnconfirmed):
-		s.outages.failed(key, s.clock(), errSilent)
+		s.outages.failed(key, job, s.clock(), errSilent)
 	case err == nil, retry.IsPermanent(err):
 		s.outages.over(key)
-	case errors.As(err, &status) && status.Status == http.StatusInternalServerError && !s.outages.struck(key):
-		// It answers, and may fail on this file only.
 	default:
-		s.outages.failed(key, s.clock(), err)
+		s.outages.failed(key, job, s.clock(), err)
 	}
 }

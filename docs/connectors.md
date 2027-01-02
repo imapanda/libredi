@@ -557,7 +557,7 @@ stays in the debug logs.
 
 | Code | What to do |
 | --- | --- |
-| `UNREACHABLE`, `UNAVAILABLE` (a webhook that answered 5xx, 408 or 429) | The server was down for the whole of `deliver.retryFor`: replay the message once it is back |
+| `UNREACHABLE`, `UNAVAILABLE` (a webhook that answered 5xx, 408 or 429) | The server was down for the whole of `deliver.retryFor`: once it is back, send the letter of the [dead-letter queue](operations.md#the-dead-letter-queue) again, and do not replay the message too |
 | `AUTHENTICATION_FAILED` | Correct the user, the password or the key of the endpoint |
 | `HOST_KEY_MISMATCH`, `TLS_UNTRUSTED` | Check with the partner, by another channel, before trusting a new key or certificate ([recovery](operations.md#a-certificate-or-a-host-key)) |
 | `FOLDER_MISSING`, `PERMISSION_DENIED`, `DISK_FULL` | The folder of the endpoint, its rights or its room, at the destination |
@@ -678,8 +678,8 @@ service restarted; this check then reads the key the server presents and alerts 
     one went through or was refused for good;
   - at most half of the workers try endpoints that are down, so that servers that hang leave the
     others to the partners that answer;
-  - an answer 500 may be the file's only, such as an order the ERP fails on: it puts its own delivery
-    off, and the endpoint is down after three in a row;
+  - a webhook's receiver that answers 5xx may refuse that file only, such as an ERP that fails on the
+    invoices and takes the orders: each delivery has a try of its own before it waits for the others;
   - the alert `LibrediDeliveriesFailing` fires once nothing went through for three hours: long before
     the messages fail;
   - after that time, it has five more tries, then the message is `failed` with the code of the last

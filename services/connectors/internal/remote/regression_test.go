@@ -443,6 +443,38 @@ func TestUploadsThatWereCutLeaveNothing(t *testing.T) {
 	}
 }
 
+// An account that may not remove files does not make every delivery ask for it again.
+func TestWhatAServerRefusesToRemoveIsForgotten(t *testing.T) {
+	for name, refusal := range map[string]error{"not allowed": fs.ErrPermission, "another failure": errors.New("sftp: failure")} {
+		t.Run(name, func(t *testing.T) {
+			s := &refusingServer{fake: newFake(nil), refusal: refusal}
+			p := &Pusher{}
+			for i := range 200 {
+				p.leave(s, fmt.Sprintf("/out/.%d.part", i), 0)
+			}
+			for range 30 { // as many sessions
+				p.clear(s)
+			}
+			if len(p.left) != 0 || s.asked > 200*maxLeftTries {
+				t.Errorf("%d files still remembered after %d removals", len(p.left), s.asked)
+			}
+			before := s.asked
+			p.clear(s)
+			if s.asked != before {
+				t.Errorf("%d more removals", s.asked-before)
+			}
+		})
+	}
+}
+
+type refusingServer struct {
+	*fake
+	refusal error
+	asked   int
+}
+
+func (r *refusingServer) Remove(string) error { r.asked++; return r.refusal }
+
 func TestRunStopsOnAPermanentConnectionFailure(t *testing.T) {
 	cfg, _ := startSFTP(t)
 	d, err := cfg.Dialer(func(string) string { return "wrong" })

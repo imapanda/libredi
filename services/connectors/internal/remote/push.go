@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path"
+	"slices"
 	"sync"
 	"time"
 
@@ -44,33 +45,42 @@ type Pusher struct {
 	mu sync.Mutex
 	// left are the temporary files of the tries that lost their connection: the next session removes
 	// them, or a server that goes down in the middle of each upload would fill with them for a day.
-	left []string
+	left []leftover
 }
 
-// maxLeft bounds the temporary files remembered.
-const maxLeft = 1000
+type leftover struct {
+	temp  string
+	tries int
+}
 
-// leave removes a temporary file, or remembers it for the next session.
-func (p *Pusher) leave(s Session, temp string) {
-	if err := s.Remove(temp); err == nil || errors.Is(err, fs.ErrNotExist) {
-		return
+const (
+	maxLeft       = 1000 // bounds the temporary files remembered
+	maxLeftTries  = 3    // the sessions that try to remove one
+	maxLeftAtOnce = 50   // how many one session tries, before its own delivery
+)
+
+// leave removes a temporary file, or remembers it for the next sessions.
+func (p *Pusher) leave(s Session, temp string, tries int) {
+	err := s.Remove(temp)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || retry.IsPermanent(classify(err)) || tries+1 >= maxLeftTries {
+		return // gone, or this account may not remove it: the partner does
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.left) < maxLeft {
-		p.left = append(p.left, temp)
+		p.left = append(p.left, leftover{temp, tries + 1})
 	}
 }
 
-// clear removes the temporary files earlier sessions left. Best effort, as they do no harm: what the
-// server refuses to remove is forgotten.
+// clear removes some of the temporary files earlier sessions left. Best effort, as they do no harm.
 func (p *Pusher) clear(s Session) {
 	p.mu.Lock()
-	left := p.left
-	p.left = nil
+	n := min(len(p.left), maxLeftAtOnce)
+	left := slices.Clone(p.left[:n])
+	p.left = slices.Delete(p.left, 0, n)
 	p.mu.Unlock()
-	for _, temp := range left {
-		p.leave(s, temp)
+	for _, l := range left {
+		p.leave(s, l.temp, l.tries)
 	}
 }
 
@@ -144,7 +154,7 @@ func (p *Pusher) attempt(ctx context.Context, target string, ref archive.Ref) (i
 	renamed := false
 	defer func() {
 		if !renamed {
-			p.leave(s, temp)
+			p.leave(s, temp, 0)
 		}
 	}()
 	size, err := io.Copy(w, src)

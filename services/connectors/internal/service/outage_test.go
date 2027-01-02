@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -147,7 +148,7 @@ func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
 		clock = clock.Add(time.Minute)
 		_ = deliver(clock) // a recent one tries the endpoint when it is time to
 	}
-	s.outages.failed(senderKey("test", "partner"), clock, answer) // and has just failed
+	s.outages.failed(senderKey("test", "partner"), "", clock, answer) // and has just failed
 	tries = 0
 	for _, sent := range []time.Time{old, {}} {
 		for range 100 {
@@ -165,7 +166,7 @@ func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
 	}
 	// Not while one tries the endpoint, which may answer.
 	later := clock.Add(time.Hour)
-	_, probe := s.outages.turn(senderKey("test", "partner"), later)
+	_, probe := s.outages.turn(senderKey("test", "partner"), "", later)
 	clock, later = later, clock
 	if err := deliver(old); !errors.Is(err, jobs.ErrBusy) {
 		t.Errorf("past its window, while another delivery tries the endpoint: %v, want it to wait", err)
@@ -176,7 +177,7 @@ func TestDeliveriesPastTheirWindowEndTogether(t *testing.T) {
 		t.Errorf("a recent delivery: %v, want it to wait", err)
 	}
 	// Any other failure of the connection has the code of a server out of reach.
-	s.outages.failed(senderKey("test", "partner"), clock, errors.New("put /in/other.edi: connection refused"))
+	s.outages.failed(senderKey("test", "partner"), "", clock, errors.New("put /in/other.edi: connection refused"))
 	err := deliver(old)
 	if code := classify(err).Code; code != "UNREACHABLE" {
 		t.Errorf("code %s", code)
@@ -221,7 +222,7 @@ func TestTheTryOfAnEndpointThatIsDownIsShared(t *testing.T) {
 		<-started
 		return done
 	}
-	s.outages.failed(senderKey("test", "partner"), clock, errors.New("no route"))
+	s.outages.failed(senderKey("test", "partner"), "", clock, errors.New("no route"))
 	for name, outcome := range map[string]error{"a failure": errors.New("i/o timeout"), "the archive, which says nothing of it": archive.ErrUnavailable} {
 		connections = 0
 		later(time.Hour)
@@ -244,7 +245,7 @@ func TestTheTryOfAnEndpointThatIsDownIsShared(t *testing.T) {
 	// it comes, is not that of the one that followed it.
 	key := senderKey("test", "partner")
 	later(time.Hour)
-	_, hung := s.outages.turn(key, s.now())
+	_, hung := s.outages.turn(key, "", s.now())
 	later(deliveryTimeout)
 	second := try()
 	s.outages.tried(hung)
@@ -270,8 +271,8 @@ func TestADeliveryCutAtItsLimitIsAnOutage(t *testing.T) {
 		s := &Service{}
 		ctx, cancel := context.WithCancelCause(t.Context())
 		cancel(cause)
-		s.outcome(ctx, "test", "partner", ctx.Err())
-		if wait, _ := s.outages.turn(senderKey("test", "partner"), time.Now()); wait > 0 != down {
+		s.outcome(ctx, "test", "partner", "1", ctx.Err())
+		if wait, _ := s.outages.turn(senderKey("test", "partner"), "", time.Now()); wait > 0 != down {
 			t.Errorf("%v: the next delivery waits %v", cause, wait)
 		}
 	}
@@ -282,7 +283,7 @@ func TestADeliveryCutAtItsLimitIsAnOutage(t *testing.T) {
 func TestAnOutageNoDeliveryTriesIsForgotten(t *testing.T) {
 	clock := time.Now()
 	var o outages
-	o.failed("test/partner", clock, errors.New("connection refused"))
+	o.failed("test/partner", "", clock, errors.New("connection refused"))
 	for _, step := range []struct {
 		after time.Duration
 		kept  bool
@@ -313,12 +314,12 @@ func TestEndpointsThatHangLeaveWorkersForTheOthers(t *testing.T) {
 	clock := time.Now()
 	o := outages{most: 2}
 	for i := range 10 {
-		o.failed(fmt.Sprint("hangs/", i), clock, errors.New("i/o timeout"))
+		o.failed(fmt.Sprint("hangs/", i), "", clock, errors.New("i/o timeout"))
 	}
 	clock = clock.Add(time.Hour)
 	var tries []*probe
 	for i := range 10 {
-		switch wait, try := o.turn(fmt.Sprint("hangs/", i), clock); {
+		switch wait, try := o.turn(fmt.Sprint("hangs/", i), "", clock); {
 		case try != nil:
 			tries = append(tries, try)
 		case wait < minWait:
@@ -328,51 +329,180 @@ func TestEndpointsThatHangLeaveWorkersForTheOthers(t *testing.T) {
 	if len(tries) != 2 {
 		t.Fatalf("%d endpoints tried at once, want 2", len(tries))
 	}
-	if wait, try := o.turn("answers/0", clock); wait != 0 || try != nil {
+	if wait, try := o.turn("answers/0", "", clock); wait != 0 || try != nil {
 		t.Errorf("an endpoint that answers waits %v", wait)
 	}
 	o.tried(tries[0])
-	if _, try := o.turn("hangs/9", clock); try == nil {
+	if _, try := o.turn("hangs/9", "", clock); try == nil {
 		t.Error("the next one is not tried once a try is over")
 	}
 }
 
-// An answer 500 may be the file's: an ERP that fails on one order takes the others. Several in a row
-// are the server's, as any other failure that may pass is at once.
-func TestAnAnswer500MayBeTheFiles(t *testing.T) {
+// The bound holds however long the outage of ten such servers lasts: one that waits for its turn is not
+// forgotten, and then taken as up, with two deliveries at once.
+func TestTheBoundOnTheTriesOutlastsALongOutage(t *testing.T) {
+	const most, lasts = 2, 10 * time.Minute
 	clock := time.Now()
-	var answer error
-	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor, now: func() time.Time { return clock },
-		senders: map[string]sender{senderKey("test", "erp"): func(context.Context, Delivery) error { return answer }}}
-	deliver := func(with error) error {
-		answer = with
-		return s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
-			map[string]any{"endpoint": "erp", "fileName": "po.csv", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+	o := outages{most: most}
+	type running struct {
+		endpoint string
+		try      *probe
+		ends     time.Time
 	}
-	failed := error(webhook.StatusError{Status: 500})
-	for range 5 {
-		for range maxStrikes - 1 {
-			if err := deliver(failed); !errors.Is(err, failed) {
-				t.Fatalf("an order the ERP fails on: %v, want it tried", err)
+	for i := range 10 {
+		o.failed(fmt.Sprint("hangs/", i), "", clock, errors.New("i/o timeout"))
+	}
+	var tries []running
+	tried := map[string]int{}
+	for end := clock.Add(14 * time.Hour); clock.Before(end); clock = clock.Add(15 * time.Second) {
+		tries = slices.DeleteFunc(tries, func(r running) bool {
+			if clock.Before(r.ends) {
+				return false
+			}
+			o.failed(r.endpoint, "", clock, errors.New("i/o timeout"))
+			if r.try != nil {
+				o.tried(r.try)
+			}
+			return true
+		})
+		for i := range 10 { // each has deliveries that come back every half a minute or so
+			endpoint := fmt.Sprint("hangs/", i)
+			if wait, try := o.turn(endpoint, "", clock); wait == 0 {
+				tries = append(tries, running{endpoint, try, clock.Add(lasts)})
+				tried[endpoint]++
 			}
 		}
-		if err := deliver(nil); err != nil {
-			t.Fatalf("the next order: %v", err)
+		if len(tries) > most {
+			t.Fatalf("%d tries of servers that hang at once, want %d at most", len(tries), most)
 		}
+		o.forget(clock)
 	}
-	for range maxStrikes {
-		_ = deliver(failed)
+	if len(tried) != 10 {
+		t.Errorf("only %d of the 10 endpoints were tried: %v", len(tried), tried)
 	}
-	if err := deliver(nil); !errors.Is(err, jobs.ErrBusy) {
-		t.Errorf("after %d in a row: %v, want the delivery to wait", maxStrikes, err)
+}
+
+// A receiver that answers with an error may refuse that file only: an ERP that fails on every invoice
+// takes the orders. Each delivery has a try of its own, so the orders go out as they come, and the
+// invoices are tried again for a day, then fail with what the ERP answered.
+func TestAReceiverThatRefusesOneKindOfFile(t *testing.T) {
+	for name, refusal := range map[string]error{"500": webhook.StatusError{Status: 500}, "503": webhook.StatusError{Status: 503}} {
+		t.Run(name, func(t *testing.T) {
+			clock := time.Now()
+			fails := false
+			tries := 0
+			s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor, now: func() time.Time { return clock },
+				senders: map[string]sender{senderKey("test", "erp"): func(context.Context, Delivery) error {
+					if tries++; fails {
+						return refusal
+					}
+					return nil
+				}}}
+			type delivery struct {
+				job     jobs.ClaimedJob
+				invoice bool
+				due     time.Time
+			}
+			var waiting []*delivery
+			invoices, orders, n := 0, 0, 0
+			for end := clock.Add(30 * time.Hour); clock.Before(end); clock = clock.Add(30 * time.Second) {
+				if clock.Before(end.Add(-time.Hour)) && n < 360 && n <= int(clock.Sub(end.Add(-30*time.Hour))/(5*time.Minute)) {
+					n++ // one every five minutes, an invoice then an order
+					waiting = append(waiting, &delivery{invoice: n%2 == 1, due: clock, job: jobs.ClaimedJob{EnqueuedAt: clock, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+						map[string]any{"endpoint": "erp", "fileName": "po.csv", "archiveSha256": fmt.Sprintf("%064d", 0)}), Claim: jobs.Claim{ID: fmt.Sprint(n)}}})
+				}
+				waiting = slices.DeleteFunc(waiting, func(d *delivery) bool {
+					if clock.Before(d.due) {
+						return false
+					}
+					age := clock.Sub(d.job.EnqueuedAt)
+					fails = d.invoice
+					err := s.handle(t.Context(), d.job, jobs.JobContext{})
+					switch wait, _ := retry.AfterOf(err); {
+					case err == nil:
+						orders++
+						if age > time.Minute {
+							t.Errorf("an order went out after %v", age)
+						}
+						return true
+					case errors.Is(err, jobs.ErrBusy):
+						d.due = clock.Add(wait)
+					case retry.IsPermanent(err) || age >= DefaultRetryFor: // the consumer ends it after some more
+						if !d.invoice || classify(err).Code != "UNAVAILABLE" {
+							t.Errorf("invoice %v given up as %s: %v", d.invoice, classify(err).Code, err)
+						}
+						invoices++
+						return true
+					default:
+						d.due = clock.Add(jobs.RetryDelayFor(err, age))
+					}
+					return false
+				})
+			}
+			if orders != n/2 || invoices == 0 {
+				t.Errorf("%d orders delivered of %d, %d invoices given up, %d still tried", orders, n/2, invoices, len(waiting))
+			}
+		})
 	}
-	clock = clock.Add(time.Hour)
-	if err := deliver(nil); err != nil {
-		t.Fatalf("the try of the endpoint: %v", err)
+}
+
+// The own tries of a receiver that takes minutes to answer with an error are bounded as the others.
+func TestTheOwnTriesOfASlowReceiverAreBounded(t *testing.T) {
+	now := time.Now()
+	o := outages{most: 2}
+	o.failed("slow", "0", now, webhook.StatusError{Status: 500})
+	_, first := o.turn("slow", "1", now)
+	_, second := o.turn("slow", "2", now)
+	if first == nil || second == nil {
+		t.Fatal("no own try for the first deliveries")
 	}
-	_ = deliver(webhook.StatusError{Status: 503})
-	if err := deliver(nil); !errors.Is(err, jobs.ErrBusy) {
-		t.Errorf("after one answer 503: %v, want the delivery to wait", err)
+	if wait, try := o.turn("slow", "3", now); wait <= 0 || try != nil {
+		t.Errorf("a third try at once: %v", wait)
+	}
+	o.tried(first)
+	if wait, try := o.turn("slow", "3", now); wait != 0 || try == nil {
+		t.Errorf("no own try once another is over: %v", wait)
+	}
+	if wait, _ := o.turn("healthy", "4", now); wait != 0 {
+		t.Errorf("another endpoint waits %v", wait)
+	}
+	// A handler that hangs for ever does not keep its place.
+	if wait, _ := o.turn("slow", "5", now.Add(deliveryTimeout)); wait != 0 {
+		t.Errorf("the place of a try that hangs is kept: %v", wait)
+	}
+}
+
+// A receiver that answers every delivery with an error, as a proxy whose ERP is down: each has its own
+// try, then they wait for the one that tries, as for a server that does not answer.
+func TestAReceiverThatRefusesEveryFile(t *testing.T) {
+	clock := time.Now()
+	tries := 0
+	s := &Service{log: slog.New(slog.NewTextHandler(io.Discard, nil)), retryFor: DefaultRetryFor, now: func() time.Time { return clock },
+		senders: map[string]sender{senderKey("test", "erp"): func(context.Context, Delivery) error {
+			tries++
+			return webhook.StatusError{Status: 502}
+		}}}
+	const deliveries = 200
+	for range 6 * 60 {
+		for i := range deliveries {
+			err := s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock, Claim: jobs.Claim{ID: fmt.Sprint(i)}, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+				map[string]any{"endpoint": "erp", "fileName": "po.csv", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{})
+			if err == nil {
+				t.Fatal("delivered")
+			}
+		}
+		clock = clock.Add(time.Minute)
+	}
+	if tries < deliveries+30 || tries > deliveries+90 { // and one every 5 to 10 minutes for six hours
+		t.Errorf("%d tries for %d deliveries", tries, deliveries)
+	}
+	// One that says when to come back is left alone by all.
+	before := tries
+	s.outages.failed(senderKey("test", "erp"), "1", clock, retry.After(webhook.StatusError{Status: 503}, 50*time.Minute))
+	clock = clock.Add(45 * time.Minute)
+	if err := s.handle(t.Context(), jobs.ClaimedJob{EnqueuedAt: clock, Claim: jobs.Claim{ID: "new"}, Message: envelope(t, "66666666-6666-4666-8666-666666666666",
+		map[string]any{"endpoint": "erp", "fileName": "po.csv", "archiveSha256": fmt.Sprintf("%064d", 0)})}, jobs.JobContext{}); !errors.Is(err, jobs.ErrBusy) || tries != before {
+		t.Errorf("a delivery before the time the receiver gave: %v", err)
 	}
 }
 
@@ -416,8 +546,8 @@ func TestAnArchiveThatFailsIsNotTheEndpoints(t *testing.T) {
 	if !errors.Is(err, archive.ErrUnavailable) || !errors.Is(err, syscall.EIO) || retry.IsPermanent(err) {
 		t.Fatalf("got %v", err)
 	}
-	s.outcome(t.Context(), "test", "erp", err)
-	if wait, _ := s.outages.turn(senderKey("test", "erp"), time.Now()); wait != 0 {
+	s.outcome(t.Context(), "test", "erp", "1", err)
+	if wait, _ := s.outages.turn(senderKey("test", "erp"), "", time.Now()); wait != 0 {
 		t.Errorf("the next delivery waits %v", wait)
 	}
 }

@@ -278,6 +278,44 @@ func TestAHungSFTPServerDoesNotHoldAPoll(t *testing.T) {
 	}
 }
 
+// Each request has a time limit of its own, long before that of the poll or the delivery.
+func TestARequestWithoutAnAnswerEndsTheSession(t *testing.T) {
+	limit, transfer := requestLimit, transferLimit
+	requestLimit, transferLimit = 500*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { requestLimit, transferLimit = limit, transfer })
+	for name, ask := range map[string]func(Session) error{
+		"list": func(s Session) error { _, err := s.List("/"); return err },
+		"stat": func(s Session) error { _, err := s.Stat("/a.edi"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem := sftp.InMemHandler()
+			h := &hungFiles{entered: make(chan struct{}, 1), release: make(chan struct{})}
+			t.Cleanup(func() { close(h.release) })
+			cfg := startSFTPWith(t, sftp.Handlers{FileGet: mem.FileGet, FilePut: mem.FilePut, FileCmd: mem.FileCmd, FileList: h})
+			cfg.Timeout = connconfig.Duration(300 * time.Millisecond) // its sshd goes on answering the keepalives
+			dial, err := cfg.Dialer(testEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := dial(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			done := make(chan error, 1)
+			go func() { done <- ask(s) }()
+			select {
+			case err := <-done:
+				if err == nil || retry.IsPermanent(classify(err)) {
+					t.Errorf("got %v, want a failure that may pass", err)
+				}
+			case <-time.After(30 * time.Second):
+				t.Fatal("the request has no end")
+			}
+		})
+	}
+}
+
 // A server that answers the SSH handshake, then nothing when the SFTP session opens, ends with the
 // context of the dial.
 func TestAnSFTPSessionThatNeverOpensEndsWithItsContext(t *testing.T) {
