@@ -367,7 +367,7 @@ describe("an ERP file of many documents", () => {
       (_, i) => `UNH+${i + 1}+ORDRSP:D:96A:UN'BGM+231+A${i + 1}'UNS+S'UNT+4+${i + 1}'`,
     );
     expect(Buffer.from(await archive.get(delivered[0] as string)).toString()).toBe(
-      `UNA:+.? 'UNB+UNOC:3+9520000000035:14+9520000000011:14+301015:0830+IC000001'` +
+      `UNA:+.? 'UNB+UNOC:3+9520000000035:14+9520000000011:14+301015:0830+IC000001++++++1'` +
         `${messages.join("")}UNZ+250+IC000001'`,
     );
     expect(archive.most.writes).toBeLessThanOrEqual(8);

@@ -1645,7 +1645,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /** The steps, by type of job; `attempt`: of the job, 1 for a step run with the one before it. */
   const steps: Record<string, (job: Job, client: SqlClient, attempt?: number) => Promise<void>> = {
-    "contrl.receive": receiveContrl,
+    // Not with the attempt, in the place of the file as `parse` read it.
+    "contrl.receive": (job, client) => receiveContrl(job, client),
     "message.parse": parse,
     "message.map": map,
     "message.render": render,
