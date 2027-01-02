@@ -489,7 +489,7 @@ describe.skipIf(TEST_DATABASE_URL === "")(
     it.each([
       {
         level: "a character its syntax does not allow",
-        change: (edi: string) => edi.replace("SAMPLE JUICE", "sample juice"),
+        change: (edi: string) => edi.replace("SAMPLE JUICE", "SAMPLE PURÉE"),
         code: "21",
       },
       {
