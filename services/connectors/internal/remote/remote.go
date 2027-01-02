@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/textproto"
 	"strings"
 	"sync/atomic"
@@ -26,6 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -137,9 +137,10 @@ func remoteSHA256(s Session, p string) (string, int64, error) {
 
 // idleConn bounds every read and write: a peer that stops answering (a half-open
 // connection) makes the next read or write fail after idle, instead of blocking forever.
-// Until, when set, is an absolute deadline that also applies (the handshake).
+// Until, when set, is an absolute deadline that also applies (the handshake). What the server
+// may send is bounded too, by what the session is doing: see replies.Conn.Allow.
 type idleConn struct {
-	net.Conn
+	*replies.Conn
 	idle  time.Duration
 	until atomic.Int64 // Unix nanoseconds; 0 means none
 }
@@ -167,5 +168,5 @@ func dialIdle(ctx context.Context, addr string, timeout time.Duration) (*idleCon
 	if err != nil {
 		return nil, err
 	}
-	return &idleConn{Conn: conn, idle: timeout}, nil
+	return &idleConn{Conn: replies.Limit(conn, replies.Unlimited), idle: timeout}, nil
 }
