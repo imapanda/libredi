@@ -395,6 +395,8 @@ export interface StoredTransition {
   readonly flowName?: string | null;
   /** For a move to `failed`: why, as it was then (a later move clears the message's error). */
   readonly error: { readonly code: string; readonly message: string } | null;
+  /** For a move to `delivered` in shadow mode: the files went to its folder, and to nobody. */
+  readonly shadow?: boolean;
 }
 
 export interface ArchivedObjectRef {

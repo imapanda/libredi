@@ -75,6 +75,8 @@ export interface Transition<From extends State = State, To extends State = State
   };
   /** For a move to `duplicate`: the message this one repeats. */
   readonly duplicateOf?: string;
+  /** For a move to `delivered` in shadow mode (#806): the files went to its folder, and to nobody. */
+  readonly shadow?: true;
 }
 
 /** A move the lifecycle does not have, or one without what it needs. */
@@ -114,13 +116,14 @@ export interface MoveDetails {
   readonly configuration?: Transition["configuration"];
   readonly error?: Transition["error"];
   readonly duplicateOf?: string;
+  readonly shadow?: boolean;
 }
 
 /**
  * Records a move. The types refuse a move the lifecycle does not have (`move("received",
  * "delivered", ...)` does not compile); at run time, for values read from elsewhere, it throws an
  * IllegalTransitionError. A move to `failed` needs its error, a move to `duplicate` its original,
- * and no other move takes either.
+ * and no other move takes either; only a move to `delivered` may say that it was in shadow mode.
  */
 export function move<From extends State, To extends Next<From>>(
   from: From,
@@ -149,6 +152,9 @@ export function move<From extends State, To extends Next<From>>(
       "the original goes with a move to duplicate, and only with it",
     );
   }
+  if (details.shadow === true && to !== "delivered") {
+    throw new IllegalTransitionError(from, to, "only a delivery goes to the shadow folder");
+  }
   return {
     from,
     to,
@@ -157,6 +163,7 @@ export function move<From extends State, To extends Next<From>>(
     ...(details.configuration === undefined ? {} : { configuration: details.configuration }),
     ...(details.error === undefined ? {} : { error: details.error }),
     ...(details.duplicateOf === undefined ? {} : { duplicateOf: details.duplicateOf }),
+    ...(details.shadow === true ? { shadow: true } : {}),
   } as Transition<From, To>;
 }
 

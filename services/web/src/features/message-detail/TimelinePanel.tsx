@@ -29,6 +29,7 @@ function Event({ event }: { event: TimelineEvent }) {
           {event.mappingVersions.length > 0 && (
             <p>{dt("detail.event.versions", { versions: event.mappingVersions.join(", ") })}</p>
           )}
+          {event.shadow && <p>{dt("detail.event.shadow")}</p>}
           {event.error !== null && (
             <p className="event-error">
               <span lang="en">{event.error.message}</span> (<code>{event.error.code}</code>)

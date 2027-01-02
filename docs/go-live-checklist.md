@@ -1,7 +1,8 @@
 # Go-live checklist
 
 What must hold before real partner traffic reaches a Libredi installation: the partners' files,
-the ERP's, the acknowledgements. After the [shadow pilot](pilot-exit-criteria.md), on the machine
+the ERP's, the acknowledgements. After the [shadow pilot](pilot-exit-criteria.md) and before the
+[switch of the first partner](switch-over.md), on the machine
 that will carry the traffic, installed with the [install guide](install.md).
 
 Most items are checked by one command, on the machine itself, from the folder of the installation:
@@ -40,8 +41,9 @@ shown under this item, and its problems count here, except the failed or stuck m
 `test`, which are notes: trying files that fail is what test is for. Fix them first: the other
 items assume a healthy stack.
 
-[Shadow mode](pilot.md#shadow-mode) must be off, in `COMPOSE_FILE` and in `connectors.json`: a
-machine that ran the pilot with it shows every message `delivered`, and sends none.
+[Shadow mode](pilot.md#shadow-mode) must be off, in `COMPOSE_FILE`, in `connectors.json` and in what
+runs (this is not the pilot's machine, where it is never taken off): a machine that ran the pilot
+with it shows every message `delivered`, and sends none.
 
 Every container runs as `compose.yaml` sets it: not root, read-only, without capabilities, within
 limits ([how the containers run](operations.md#how-the-containers-run)). CI checks `compose.yaml`

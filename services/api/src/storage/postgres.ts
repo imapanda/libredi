@@ -883,6 +883,7 @@ export class PgMessageRepository implements MessageRepository {
           mappingVersions: row.mapping_version_ids ?? strings(detail?.["mappingVersions"]),
           mappings: named(row.mapping_version_ids),
           error: codeAndMessage(detail?.["error"]),
+          shadow: detail?.["shadow"] === true,
         };
       }),
       transitionsTruncated: transitions.length > HISTORY_LIMITS.transitions,

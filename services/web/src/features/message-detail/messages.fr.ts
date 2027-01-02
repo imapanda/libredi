@@ -40,6 +40,8 @@ export const detailFr: DetailMessages = {
   "detail.event.versions": "Versions de mapping : {versions}.",
   "detail.event.output": "Sortie {version} écrite : {files}.",
   "detail.event.delivered": "Fichier {file} livré.",
+  "detail.event.shadow":
+    "En mode fantôme\u00A0: les fichiers ont été écrits dans le dossier fantôme, et personne ne les a reçus.",
   "detail.event.replayed": "Rejoué comme un nouveau message :",
   "detail.timeline.waiting": "Le worker n’a pas encore traité le message.",
   "detail.timeline.truncated":

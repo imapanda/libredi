@@ -119,6 +119,10 @@ export const en = {
   "form.cancel": "Cancel",
   "form.discard": "What you typed in the form is not saved. Lose it?",
   "form.saved": "“{name}” is saved.",
+  "shadow.title": "Shadow mode: nothing is sent.",
+  "shadow.text":
+    "What Libredi would send goes to a folder of its machine. A message shown as delivered reached neither the partner nor the ERP.",
+
   "partners.title": "Partners",
   "partners.new": "New partner",
   "partners.editTitle": "Change the partner",

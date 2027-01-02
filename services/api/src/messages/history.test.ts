@@ -306,6 +306,26 @@ describe("the history of a message", () => {
     });
   });
 
+  it("says which deliveries went to the shadow folder, and nothing of the others (#806)", async () => {
+    const { get, messages } = await setup();
+    const delivered = (from: "mapped" | "failed", shadow: boolean) => ({
+      from,
+      to: "delivered" as const,
+      at: new Date("2030-10-15T09:00:02Z"),
+      component: "worker",
+      flowId: "7",
+      mappingVersions: [],
+      error: null,
+      shadow,
+    });
+    messages.recordHistory(REPLAY, {
+      transitions: [delivered("mapped", true), delivered("failed", false)],
+    });
+    const { transitions } = (await get(`/messages/${REPLAY}/history`)).json();
+    expect(transitions[0].shadow).toBe(true);
+    expect(transitions[1]).not.toHaveProperty("shadow");
+  });
+
   it("names the flow and the mapping versions that mapped a message, and those a replay was given (#452)", async () => {
     const { get, messages } = await setup();
     const v3 = { versionId: "57", mappingId: "12", name: "orders-in", version: 3 };

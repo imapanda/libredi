@@ -26,6 +26,8 @@ export interface TransitionRecord {
   readonly component: string;
   /** For a move to `duplicate`: the message of the original. */
   readonly duplicateOf?: string;
+  /** For a move to `delivered` in shadow mode: the files went to its folder, and to nobody. */
+  readonly shadow?: true;
   readonly configuration?: {
     readonly flowId: string;
     readonly mappingVersionIds: readonly string[];
@@ -147,6 +149,8 @@ function configuration(transition: TransitionRecord) {
     transition.configuration?.engine === undefined
       ? {}
       : { engine: transition.configuration.engine };
+  // Delivered to the shadow folder, and to nobody (#806).
+  const shadow = transition.shadow === true ? { shadow: true } : {};
   return {
     flowId:
       transition.configuration === undefined
@@ -155,8 +159,8 @@ function configuration(transition: TransitionRecord) {
     mappingVersionIds: transition.configuration === undefined || !numeric ? null : ids,
     detail:
       transition.configuration !== undefined && !numeric
-        ? { mappingVersions: ids, at: transition.at.toISOString(), ...engine, ...error }
-        : { at: transition.at.toISOString(), ...engine, ...error },
+        ? { mappingVersions: ids, at: transition.at.toISOString(), ...engine, ...error, ...shadow }
+        : { at: transition.at.toISOString(), ...engine, ...error, ...shadow },
   };
 }
 

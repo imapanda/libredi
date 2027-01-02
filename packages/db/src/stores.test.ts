@@ -606,6 +606,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       });
     });
 
+    it("keeps that a delivery was one of shadow mode, and says nothing of the others (#806)", async () => {
+      const details = async (extra: Partial<TransitionRecord>) => {
+        const id = await message();
+        await pool.query("UPDATE api.messages SET state = 'mapped' WHERE id = $1", [id]);
+        await as("libredi_worker", (client) =>
+          store.record(client, id, move("mapped", "delivered", extra)),
+        );
+        const { rows } = await pool.query(
+          "SELECT detail - 'at' AS detail FROM api.transitions WHERE message_id = $1",
+          [id],
+        );
+        return rows;
+      };
+      expect(await details({ shadow: true })).toEqual([{ detail: { shadow: true } }]);
+      expect(await details({})).toEqual([{ detail: {} }]);
+    });
+
     it("records the output of a run once, marks its files delivered, and says when all are", async () => {
       const id = await message();
       const [a, b] = [hex("rendered a"), hex("rendered b")];

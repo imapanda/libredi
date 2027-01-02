@@ -11,6 +11,7 @@
 | [Shadow pilot](pilot.md) | The kit to run the shadow pilot on a machine of your own: where real data may be, the folders, feeding a copy of the provider's files, the comparison of each morning, stopping, and a try with fictitious data first |
 | [Pilot runbook](pilot-runbook.md) | For the person who runs the pilot: the checks of day 0 and a rehearsal, the ten minutes of each morning, what to do with a difference, keeping real data off GitHub, when to stop |
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi pilot report` computes it, and what is done with a difference |
+| [Leaving the EDI provider](switch-over.md) | After the pilot: what to ask of the provider and of each partner, the order of the partners, the day of the switch step by step, going back within the hour, and the end of the contract |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
 | [AS2](as2-gateway.md) | For the operator: switching AS2 on, adding a partner, changing a certificate without an interruption, what a receipt proves, and the limits |
 | [Permissions](permissions.md) | The role and the environments an API token needs for each operation of the api and each tool of the remote MCP server, written from the contract and checked by tests |

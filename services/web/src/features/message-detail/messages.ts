@@ -47,6 +47,8 @@ export const detailEn = {
   "detail.event.versions": "Mapping versions: {versions}.",
   "detail.event.output": "Output {version} written: {files}.",
   "detail.event.delivered": "File {file} delivered.",
+  "detail.event.shadow":
+    "In shadow mode: the files were written to the shadow folder, and nobody received them.",
   "detail.event.replayed": "Replayed as a new message:",
   "detail.timeline.waiting": "The worker has not processed the message yet.",
   "detail.timeline.truncated":

@@ -125,12 +125,28 @@ fi
 
 # In shadow mode every message is `delivered` into a folder of this machine, and reaches nobody
 # (compose.shadow.yaml, docs/pilot.md). The configuration holds the secrets of .env: only this
-# variable is taken from it, and nothing when it cannot be read.
+# variable is taken from it, and nothing when it cannot be read. What runs may have started before
+# .env changed, with the variables it had then: each container is asked for its own.
 shadow=$(compose config --format json 2>/dev/null |
   jq -r '"=" + (.services.connectors.environment.LIBREDI_SHADOW_DIR // "")' 2>/dev/null) || shadow=""
+# The containers of a service that have a variable, and a value in it.
+containers_with() {
+  for id in $(compose ps --quiet "$1" 2>/dev/null); do
+    timeout "$limit" docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null |
+      grep "^$2=." || true
+  done
+}
 case "$shadow" in
-  =) ok "shadow mode is off: the connectors deliver to the endpoints" ;;
-  =*) problem "shadow mode is on: nothing reaches the partners or the ERP. Take compose.shadow.yaml out of COMPOSE_FILE (docs/pilot.md#shadow-mode)" ;;
+  =)
+    if [ -n "$(containers_with connectors LIBREDI_SHADOW_DIR)" ]; then
+      problem "the connectors that run are in shadow mode, which .env no longer has: nothing reaches the partners or the ERP (docker compose up --detach --wait)"
+    elif containers_with api LIBREDI_SHADOW_MODE | grep -q '=on$'; then
+      problem "the console says that nothing is sent, and the connectors deliver: the api has LIBREDI_SHADOW_MODE (docker compose up --detach --wait)"
+    else
+      ok "shadow mode is off: the connectors deliver to the endpoints"
+    fi
+    ;;
+  =*) problem "shadow mode is on: nothing reaches the partners or the ERP. Production is another installation than the pilot's, whose shadow mode is never taken off (docs/pilot.md#shadow-mode)" ;;
   *) problem "cannot tell whether shadow mode is on (docker compose config)" ;;
 esac
 

@@ -170,7 +170,10 @@ export function registerConfigurationRoutes(
     "/environments",
     { config: read, schema: { response: { 200: EnvironmentList } } },
     () => ({
-      items: [...config.environments()],
+      items: config.environments().map(({ shadow, ...environment }) => ({
+        ...environment,
+        shadow: shadow === true,
+      })),
     }),
   );
 

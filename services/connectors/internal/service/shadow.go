@@ -66,7 +66,7 @@ func ShadowDir(getenv func(string) string) (string, error) {
 func (c *Config) CheckShadow(dir string) error {
 	switch {
 	case c.Shadow && dir == "":
-		return fmt.Errorf("the configuration says \"shadow\": true, and %s is not set: nothing starts, rather than deliver to the endpoints. Put compose.shadow.yaml back in COMPOSE_FILE, or, to leave shadow mode, take \"shadow\" out of the configuration", ShadowVariable)
+		return fmt.Errorf("the configuration says \"shadow\": true, and %s is not set: nothing starts, rather than deliver to the endpoints. Put compose.shadow.yaml back in COMPOSE_FILE. Shadow mode is never taken off on a pilot's machine: what it has queued would go to the real endpoints (docs/pilot.md)", ShadowVariable)
 	case !c.Shadow && dir != "":
 		return fmt.Errorf("%s is set, and the configuration does not say \"shadow\": true: add it, so that the loss of either stops the connectors instead of sending", ShadowVariable)
 	case dir == "":

@@ -535,6 +535,24 @@ describe("the detail page of a message", () => {
     expect(await audit()).toEqual([]);
   });
 
+  it("says of a delivery in shadow mode that nobody received the files (#806)", async () => {
+    const api = fakeApi();
+    const id = api.addMessage({ fileName: "orders.edi", state: "delivered" }, VALID);
+    const move = { from: "mapped", to: "delivered", component: "worker", flowId: "5" } as const;
+    const rest = { at: "2030-10-15T08:00:02.000Z", mappingVersions: [], mappings: [], error: null };
+    api.histories.set(id, { transitions: [{ ...move, ...rest, shadow: true }] });
+    const history = createMemoryHistory({ initialEntries: [`/messages/${id}`] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("API token"), api.add("reader", "viewer"));
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    // Also once the installation has left shadow mode: the page no longer says so at its top.
+    expect(
+      await screen.findByText(/written to the shadow folder, and nobody received them/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("complementary", { name: /^Shadow mode/ })).toBeNull();
+  });
+
   it("waits for the worker on a message it has not processed", async () => {
     const api = fakeApi();
     const id = api.addMessage({ fileName: "new.edi" }, VALID);

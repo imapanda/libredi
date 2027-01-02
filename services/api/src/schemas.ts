@@ -228,6 +228,7 @@ export const MessageTransition = z.strictObject({
   mappingVersions: z.array(z.string()),
   mappings: z.array(MappingVersionRef),
   error: z.strictObject({ code: z.string(), message: z.string() }).nullable(),
+  shadow: z.literal(true).optional(),
 });
 
 export const MessageProcessing = z.strictObject({
@@ -325,6 +326,7 @@ export const Environment = z.strictObject({
   key: EnvironmentKey,
   name: z.string(),
   isProduction: z.boolean(),
+  shadow: z.boolean(),
 });
 export const EnvironmentList = list(Environment);
 

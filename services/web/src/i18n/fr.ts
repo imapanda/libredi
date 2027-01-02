@@ -122,6 +122,10 @@ export const fr: Messages = {
   "form.discard":
     "Ce que vous avez saisi dans le formulaire n’est pas enregistré. Le perdre\u00A0?",
   "form.saved": "«\u00A0{name}\u00A0» est enregistré.",
+  "shadow.title": "Mode fantôme\u00A0: rien n’est envoyé.",
+  "shadow.text":
+    "Ce que Libredi enverrait va dans un dossier de sa machine. Un message affiché comme livré n’a atteint ni le partenaire ni l’ERP.",
+
   "partners.title": "Partenaires",
   "partners.new": "Nouveau partenaire",
   "partners.editTitle": "Modifier le partenaire",

@@ -35,6 +35,9 @@ case "$*" in
   "compose config --format json")
     [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1
     printf '{"services":{"connectors":{"environment":{"LIBREDI_SEAL_PRIVATE_KEYS":"the-private-keys"%s}}}}' "\${STUB_SHADOW:-}" ;;
+  "compose ps --quiet "*) echo "container-of-$4" ;;
+  "inspect --format "*container-of-connectors) printf 'PATH=/bin\\n%s\\n' "\${STUB_CONNECTORS_ENV:-}" ;;
+  "inspect --format "*container-of-api) printf 'PATH=/bin\\n%s\\n' "\${STUB_API_ENV:-}" ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
@@ -331,6 +334,17 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     const unknown = check({ STUB_CONFIG_FAILS: "1" });
     expect(problems(unknown.out)).toEqual([
       expect.stringContaining("cannot tell whether shadow mode is on"),
+    ]);
+  });
+
+  it("looks at what runs, which may have started before shadow mode was taken out", () => {
+    const connectors = check({ STUB_CONNECTORS_ENV: "LIBREDI_SHADOW_DIR=/var/lib/libredi/shadow" });
+    expect(problems(connectors.out)).toEqual([
+      expect.stringContaining("the connectors that run are in shadow mode"),
+    ]);
+    const api = check({ STUB_API_ENV: "LIBREDI_SHADOW_MODE=on" });
+    expect(problems(api.out)).toEqual([
+      expect.stringContaining("the console says that nothing is sent, and the connectors deliver"),
     ]);
   });
 

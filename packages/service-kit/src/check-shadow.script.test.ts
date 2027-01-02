@@ -21,6 +21,8 @@ writeFileSync(
   `#!/bin/sh
 case "$*" in
   "compose config --format json") [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1; printf '%s' "$STUB_CONFIG" ;;
+  "compose ps --quiet api") echo api1 ;;
+  *".Config.Env"*" api1") printf 'PATH=/bin\\n%s\\n' "\${STUB_API_ENV-LIBREDI_SHADOW_MODE=on}" ;;
   "ps --quiet --filter label=com.docker.compose.service=as2-gateway") printf '%s' "\${STUB_AS2:-}" ;;
   "ps --quiet --filter label=com.docker.compose.service=as2-receiver") printf '%s' "\${STUB_AS2_RECEIVER:-}" ;;
   "compose ps --quiet connectors") printf '%s\\n' \${STUB_IDS-c1} ;;
@@ -41,6 +43,7 @@ const config = (change: {
   internal?: boolean;
   networks?: object;
   hostIp?: string;
+  said?: string;
   as2?: boolean;
 }) =>
   JSON.stringify({
@@ -53,6 +56,7 @@ const config = (change: {
       },
     },
     services: {
+      api: { environment: { LIBREDI_SHADOW_MODE: change.said ?? "on" } },
       connectors: {
         environment: {
           LIBREDI_SEAL_PRIVATE_KEYS: "the-private-keys",
@@ -128,6 +132,11 @@ describe("scripts/check-shadow.sh", () => {
       "published beyond this machine: proxy",
     ],
     [
+      "a console that would show deliveries as real ones",
+      { STUB_CONFIG: config({ said: "" }) },
+      "the console would not say that nothing is sent",
+    ],
+    [
       "the AS2 gateway among what starts",
       { STUB_CONFIG: config({ as2: true }) },
       "take as2 out of COMPOSE_PROFILES",
@@ -143,6 +152,7 @@ describe("scripts/check-shadow.sh", () => {
       "an AS2 gateway runs on this machine (r1",
     ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
+    ["an api that started without it", { STUB_API_ENV: "" }, "the console does not say"],
     ["connectors that run without it", { STUB_ENV: "" }, "stop them now"],
     ["connectors that stopped", { STUB_IDS: "" }, "the connectors do not run"],
     ["connectors that restart", { STUB_STATE: "restarting" }, "are restarting"],

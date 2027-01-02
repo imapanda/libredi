@@ -14,7 +14,7 @@ import {
   FixturesBusy,
   PooledFixtureRunner,
 } from "./mappings.ts";
-import type { Flow } from "./model.ts";
+import { environmentsOf, type Flow } from "./model.ts";
 import { type ListQuery, type Position, pageOf } from "./pages.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
@@ -1517,6 +1517,29 @@ describe("configuration over HTTP", () => {
     expect(
       (await call("POST", "/environments/test/partners", { name: "X" }, viewer)).statusCode,
     ).toBe(403);
+  });
+
+  it("says of each environment whether it is in shadow mode (#806)", async () => {
+    const tokens = new TokenService(new InMemoryTokenRepository());
+    const viewer = (await tokens.create({ name: "viewer", role: "viewer", environments: ["test"] }))
+      .secret;
+    const shadowOf = async (env: NodeJS.ProcessEnv) => {
+      const configuration = new ConfigurationService({ environments: environmentsOf(env) });
+      const app = buildApp({ tokens, configuration });
+      const headers = { authorization: `Bearer ${viewer}` };
+      const { items } = (await app.inject({ url: "/environments", headers })).json();
+      return items.map((item: { key: string; shadow: boolean }) => [item.key, item.shadow]);
+    };
+    const all = (shadow: boolean) => [
+      ["test", shadow],
+      ["production", shadow],
+    ];
+    expect(await shadowOf({ LIBREDI_SHADOW_MODE: "on" })).toEqual(all(true));
+    for (const off of [{}, { LIBREDI_SHADOW_MODE: "" }, { LIBREDI_SHADOW_MODE: "off" }]) {
+      expect(await shadowOf(off)).toEqual(all(false));
+    }
+    // A mode that is not read is no mode at all: nobody would know.
+    expect(() => environmentsOf({ LIBREDI_SHADOW_MODE: "true" })).toThrow("is on or off");
   });
 
   it("answers one record, or a page of a list, and the whole list as before (#702, #838)", async () => {

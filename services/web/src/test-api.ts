@@ -36,6 +36,8 @@ export function fakeApi() {
   const histories = new Map<string, Partial<Schemas["MessageHistory"]>>();
   const files = new Map<string, Uint8Array<ArrayBuffer>>();
   const config = {
+    /** Whether the installation is in shadow mode (#806). */
+    shadow: false,
     /** Messages without a flow that several could handle. */
     ambiguous: new Set<string>(),
     /** Failed messages whose file went through by another replay, which the lists do not say. */
@@ -423,6 +425,17 @@ export function fakeApi() {
       if (numbered !== undefined) return json(200, numbering(numbered));
       if (path.endsWith("/partners")) {
         return json(200, { items: config.partners.filter((p) => p.environment === environment) });
+      }
+      if (path === "/environments") {
+        const environment = (key: string, name: string, isProduction: boolean) => ({
+          ...{ key, name, isProduction, shadow: config.shadow },
+        });
+        return json(200, {
+          items: [
+            environment("test", "Test", false),
+            environment("production", "Production", true),
+          ],
+        });
       }
       if (path === "/mappings") return json(200, { items: config.mappings });
       if (path.endsWith("/endpoints")) {

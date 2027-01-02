@@ -2647,7 +2647,7 @@ components:
           description: The full token, to send as a bearer token. Shown once.
     Environment:
       type: object
-      required: [key, name, isProduction]
+      required: [key, name, isProduction, shadow]
       additionalProperties: false
       properties:
         key:
@@ -2657,6 +2657,12 @@ components:
           type: string
         isProduction:
           type: boolean
+        shadow:
+          type: boolean
+          description: |
+            True in shadow mode, which is the same for every environment of an installation: what it
+            would send is written to a folder of the machine, and nobody receives it. A message is
+            `delivered` once its files are there.
     EnvironmentList:
       type: object
       required: [items]
@@ -3594,6 +3600,12 @@ components:
               type: string
             message:
               type: string
+        shadow:
+          type: boolean
+          const: true
+          description: |
+            For a move to `delivered` in shadow mode: the files were written to the shadow folder, and
+            nobody received them. Absent otherwise.
     MessageDocument:
       type: object
       description: |

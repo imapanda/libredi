@@ -120,7 +120,15 @@ describe("the results of deliveries", () => {
     expect(history(id)?.slice(-1)).toEqual(["mapped>delivered"]);
     const last = store.transitions.get(id)?.at(-1);
     expect(last?.at.toISOString()).toBe("2030-10-15T09:05:00.000Z");
+    expect(last).not.toHaveProperty("shadow");
     expect(history(id)).toHaveLength(4);
+  });
+
+  it("says in the history of a message that its file went to the shadow folder (#806)", async () => {
+    const { id, csv } = await mapped();
+    await result(id, { archiveSha256: csv, outcome: "delivered", shadow: true });
+    await handle();
+    expect(store.transitions.get(id)?.at(-1)).toMatchObject({ to: "delivered", shadow: true });
   });
 
   it("keeps the receipt of the partner with the file it is for, and the first one only", async () => {

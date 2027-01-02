@@ -65,13 +65,14 @@ what runs: exit status 0, or 1 with what is wrong. What remains yours is `compos
 which is read last and can undo anything, and this installation's database, which no other
 connectors may share: they would send its deliveries.
 
-In the console, a message is `delivered` once its files are in the shadow folder. So the partners,
-the endpoints and the flows can be those production will have, without their secrets: at the
-switch, they are what the pilot proved. The alerts of Libredi are held back too: nobody is told of
-a failed message, so the glance at the console [each day](#every-day) is what finds it. A shadow
-folder that is missing, or that cannot be written to, stops the connectors at their start. The
-folder holds real data and is never emptied for you: watch the disk, and delete it with the rest at
-the end ([Stopping](#stopping)).
+In the console, a message is `delivered` once its files are in the shadow folder. Every page says at
+its top that nothing is sent, and the timeline of such a message that nobody received its files,
+also once the mode is over. So the partners, the endpoints and the flows can be those production
+will have, without their secrets: at the switch, they are what the pilot proved. The alerts of
+Libredi are held back too: nobody is told of a failed message, so the glance at the console [each
+day](#every-day) is what finds it. A shadow folder that is missing, or that cannot be written to,
+stops the connectors at their start. The folder holds real data and is never emptied for you: watch
+the disk, and delete it with the rest at the end ([Stopping](#stopping)).
 
 What shadow mode does not hold back is Alertmanager, when you add `compose.monitoring.yaml`
 ([monitoring](monitoring.md)): it tells you, the operator, that the pilot's machine is unwell, by

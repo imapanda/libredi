@@ -52,6 +52,8 @@ type resultPayload struct {
 	At            string       `json:"at"`
 	Attempt       int          `json:"attempt"`
 	Error         *resultError `json:"error,omitempty"`
+	// Shadow: written to the shadow folder, and given to nobody (shadow.go).
+	Shadow bool `json:"shadow,omitempty"`
 	// Receipt is what an AS2 partner answered.
 	Receipt *resultReceipt `json:"receipt,omitempty"`
 }
@@ -138,7 +140,7 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 		return nil
 	}
 	p := resultPayload{DeliveryID: job.ID, ArchiveSha256: d.Ref, Outcome: "delivered",
-		At: s.now().UTC().Format(time.RFC3339Nano), Attempt: job.Attempt}
+		At: s.now().UTC().Format(time.RFC3339Nano), Attempt: job.Attempt, Shadow: s.shadow != "" && err == nil}
 	if err != nil {
 		p.Outcome, p.Error = "failed", classify(err)
 		s.log.Debug("delivery failed", append([]any{"deliveryId", job.ID, "code", p.Error.Code}, obs.ErrorDetails(err)...)...)

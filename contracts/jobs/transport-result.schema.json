@@ -48,6 +48,10 @@
       },
       "additionalProperties": false
     },
+    "shadow": {
+      "description": "For outcome delivered, in shadow mode (docs/pilot.md): the file was written to the shadow folder, and its endpoint never had it. Absent otherwise.",
+      "const": true
+    },
     "receipt": {
       "description": "For outcome delivered, what the partner answered when its transport has receipts: the MDN of AS2 (RFC 4130), signed by the partner, which proves that it has the file.",
       "type": "object",
@@ -99,6 +103,7 @@
       "then": {
         "properties": {
           "error": true,
+          "shadow": false,
           "receipt": false
         },
         "required": ["error"]

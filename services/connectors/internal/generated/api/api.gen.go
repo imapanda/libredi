@@ -819,6 +819,21 @@ func (e MessageTransitionFrom) Valid() bool {
 	}
 }
 
+// Defines values for MessageTransitionShadow.
+const (
+	MessageTransitionShadowTrue MessageTransitionShadow = true
+)
+
+// Valid indicates whether the value is a known member of the MessageTransitionShadow enum.
+func (e MessageTransitionShadow) Valid() bool {
+	switch e {
+	case MessageTransitionShadowTrue:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageTransitionTo.
 const (
 	MessageTransitionToAcknowledged MessageTransitionTo = "acknowledged"
@@ -1541,6 +1556,11 @@ type Environment struct {
 	IsProduction bool   `json:"isProduction"`
 	Key          string `json:"key"`
 	Name         string `json:"name"`
+
+	// Shadow True in shadow mode, which is the same for every environment of an installation: what it
+	// would send is written to a folder of the machine, and nobody receives it. A message is
+	// `delivered` once its files are there.
+	Shadow bool `json:"shadow"`
 }
 
 // EnvironmentList defines model for EnvironmentList.
@@ -2154,11 +2174,19 @@ type MessageTransition struct {
 
 	// Mappings Those versions that are versions of the configuration, named, in order. A name such as `orders-in@3` of a flow that was not stored stays in `mappingVersions` only.
 	Mappings []MappingVersionRef `json:"mappings"`
-	To       MessageTransitionTo `json:"to"`
+
+	// Shadow For a move to `delivered` in shadow mode: the files were written to the shadow folder, and
+	// nobody received them. Absent otherwise.
+	Shadow *MessageTransitionShadow `json:"shadow,omitempty"`
+	To     MessageTransitionTo      `json:"to"`
 }
 
 // MessageTransitionFrom defines model for MessageTransition.From.
 type MessageTransitionFrom string
+
+// MessageTransitionShadow For a move to `delivered` in shadow mode: the files were written to the shadow folder, and
+// nobody received them. Absent otherwise.
+type MessageTransitionShadow bool
 
 // MessageTransitionTo defines model for MessageTransition.To.
 type MessageTransitionTo string

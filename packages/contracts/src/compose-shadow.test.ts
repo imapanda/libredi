@@ -55,8 +55,15 @@ describe("compose.shadow.yaml", () => {
     expect(overlay.services["connectors"]?.networks).toBeUndefined();
   });
 
+  it("tells the api, which the console asks (#806)", () => {
+    const source = read("services/api/src/configuration/model.ts");
+    const variable = /const SHADOW_VARIABLE = "([A-Z_]+)"/.exec(source)?.[1] as string;
+    expect(overlay.services["api"]).toEqual({ environment: { [variable]: "on" } });
+    expect(read("compose.yaml")).not.toContain(`${variable}:`);
+  });
+
   it("changes nothing else, and is not on by default", () => {
-    expect(Object.keys(overlay.services)).toEqual(["connectors"]);
+    expect(Object.keys(overlay.services)).toEqual(["api", "connectors"]);
     expect(Object.keys(overlay.networks)).toEqual(["egress"]);
     expect(read("compose.yaml")).not.toContain("LIBREDI_SHADOW_DIR:");
   });

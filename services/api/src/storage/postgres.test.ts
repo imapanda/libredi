@@ -516,6 +516,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         code: "UNKNOWN_CODE",
         message: "Code 999 is not in the list.",
       });
+      expect(history?.transitions.map((t) => t.shadow)).toEqual([false, false, false, false]);
       expect(history?.transitionsTruncated).toBe(false);
       expect(history?.error).toEqual({
         code: "UNKNOWN_CODE",

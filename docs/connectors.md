@@ -648,7 +648,9 @@ service stops at the start-up (exit code 2) when one is set without the other, s
 never sends anything, when the folder is not there or cannot be written to, and when a polled
 folder is inside it. The folder is on a file system of this machine: on one without hard links,
 two replicas could replace each other's files. `scripts/check-shadow.sh` checks the mode of an
-installation. The log says `shadow mode` at each start, and the gauge
+installation. The result of each delivery tells the worker (`shadow` of
+[`transport.result`](../contracts/jobs/transport-result.schema.json)), which keeps it in the history
+of the message. The log says `shadow mode` at each start, and the gauge
 `libredi_connector_shadow_mode` is 1.
 
 ## Results

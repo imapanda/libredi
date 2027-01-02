@@ -44,6 +44,7 @@ limit=${CHECK_STACK_TIMEOUT:-20}
 facts=$(timeout "$limit" docker compose config --format json 2>/dev/null | jq -r '
   .networks as $networks | .services.connectors as $c |
   "dir=" + ($c.environment.LIBREDI_SHADOW_DIR // ""),
+  "said=" + (.services.api.environment.LIBREDI_SHADOW_MODE // ""),
   ($c.networks | keys[] | select($networks[.].internal != true) | "open=" + .),
   (.services | to_entries[] | .key as $s | (.value.ports // [])[] |
     select((.host_ip // "") | test("^(127\\.|::1$)") | not) | "published=" + $s),
@@ -56,6 +57,8 @@ esac
 if [ -n "$facts" ]; then
   if printf '%s\n' "$facts" | grep -q '^dir=.'; then
     ok "compose.shadow.yaml is in force: the connectors would start with LIBREDI_SHADOW_DIR"
+    printf '%s\n' "$facts" | grep -q '^said=on$' ||
+      problem "the console would not say that nothing is sent: LIBREDI_SHADOW_MODE of the api is not on (compose.override.yaml)"
   else
     problem "the connectors would start without LIBREDI_SHADOW_DIR: compose.shadow.yaml is not in COMPOSE_FILE (.env, or the shell's)"
   fi
@@ -117,6 +120,15 @@ if [ -n "$running" ]; then
     elif [ "$state" = running ]; then
       ok "the connectors run in shadow mode, and their networks lead nowhere"
     fi
+  done
+fi
+
+# The console says what its api was started with.
+if [ -n "$running" ]; then
+  for id in $(timeout "$limit" docker compose ps --quiet api 2>/dev/null); do
+    timeout "$limit" docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$id" 2>/dev/null |
+      grep -q '^LIBREDI_SHADOW_MODE=on$' ||
+      problem "the console does not say that nothing is sent: the api that runs ($id) started without LIBREDI_SHADOW_MODE (docker compose up --detach --wait)"
   done
 fi
 
