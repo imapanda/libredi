@@ -651,6 +651,11 @@ func TestGatewayDeliversIntoTheOutFolder(t *testing.T) {
 	store := &archive.Memory{}
 	pusher := g.outbox("collects", store)
 	c := g.login(t, "collects")
+	// What goes into out/ is no upload of the partner: the rules of the gateway do not post it.
+	stopHook := g.hookServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("the gateway posted a delivery to the hook: %s", r.URL)
+	}))
+	defer stopHook()
 
 	large := strings.Repeat("UNB+UNOA:3+9520000000011'", 800_000) // 20 MB
 	ref := archived(t, store, large)
@@ -685,7 +690,8 @@ func TestGatewayDeliversIntoTheOutFolder(t *testing.T) {
 	if _, err := pusher.Push(t.Context(), "despatch.edi", archived(t, store, "UNB+OTHER'")); !errors.Is(err, remote.ErrConflict) {
 		t.Errorf("another file under the name: %v, want a conflict", err)
 	}
-	for name, content := range map[string]string{"empty.edi": "", "été 100%+1 #2.edi": "UNB+NAMES'"} {
+	longest := strings.Repeat("n", 196) + ".edi" // what the contract of the deliveries allows
+	for name, content := range map[string]string{"empty.edi": "", "été 100%+1 #2.edi": "UNB+NAMES'", longest: "UNB+LONG'"} {
 		if _, err := pusher.Push(t.Context(), name, archived(t, store, content)); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
@@ -703,12 +709,16 @@ func TestGatewayDeliversIntoTheOutFolder(t *testing.T) {
 	if err != nil || string(got) != large {
 		t.Errorf("the partner took %d bytes, %v; want %d", len(got), err, len(large))
 	}
-	if list := names(t, c, OutDir); len(list) != 3 {
+	if list := names(t, c, OutDir); len(list) != 4 {
 		t.Errorf("in the folder: %v", list)
 	}
+	// SFTPGo itself refuses what the Pusher looks at first: two deliveries at the same moment.
+	if err := (&API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}).Move(t.Context(), "collects", "/out/empty.edi", "/out/despatch.edi"); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a file moved onto another: %v, want it refused", err)
+	}
 	untaken, err := (&API{URL: g.api, Key: g.sweeperKey, Account: "libredi-sweeper"}).Untaken(t.Context(), []string{"no-such-user", "collects"})
-	if err != nil || len(untaken) != 2 || untaken[0].Files != 0 || untaken[1].Files != 3 || time.Since(untaken[1].Oldest).Abs() > time.Minute {
-		t.Errorf("what nobody took yet: %+v, %v; want 3 files of a moment ago", untaken, err)
+	if err != nil || len(untaken) != 2 || untaken[0].Files != 0 || untaken[1].Files != 4 || time.Since(untaken[1].Oldest).Abs() > time.Minute {
+		t.Errorf("what nobody took yet: %+v, %v; want 4 files of a moment ago", untaken, err)
 	}
 	if err := put(c, "/out/mine.edi", "UNB"); err == nil {
 		t.Error("the partner wrote into its out folder")

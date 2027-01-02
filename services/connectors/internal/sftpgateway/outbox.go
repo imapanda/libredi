@@ -2,6 +2,8 @@ package sftpgateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -92,6 +94,15 @@ func (o *outboxes) state() (known bool, err error) {
 		return false, fmt.Errorf("sftpgo: no delivery for now, after: %w", o.why)
 	}
 	return o.known, nil
+}
+
+// Resting is how long no delivery calls SFTPGo from now: nothing, or what is left of the time it is given
+// after it refused the connectors, was full or did not answer.
+func (a *API) Resting() time.Duration {
+	o := &a.outboxes
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return max(o.rest.Sub(o.clock()), 0)
 }
 
 // outFolderError is a file the gateway does not take into the out folder of a user: the folder is not
@@ -224,6 +235,7 @@ func (o *outbox) Open(p string) (io.ReadCloser, error) {
 // Create writes a new file: the account may not overwrite, so SFTPGo refuses one that exists. What is
 // written is there, whole, once Close returns nil.
 func (o *outbox) Create(p string) (io.WriteCloser, error) {
+	p = shortened(p)
 	content, w := io.Pipe()
 	answer := make(chan error, 1)
 	go func() {
@@ -262,10 +274,11 @@ func (u *upload) Close() error {
 }
 
 func (o *outbox) Rename(from, to string) error {
-	return o.whileFull(o.ctx, func(ctx context.Context) error { return o.api.Move(ctx, o.user, from, to) })
+	return o.whileFull(o.ctx, func(ctx context.Context) error { return o.api.Move(ctx, o.user, shortened(from), to) })
 }
 
 func (o *outbox) Remove(p string) error {
+	p = shortened(p)
 	// Also after the session's own time is over: a temporary file is not left in the partner's folder.
 	return o.whileFull(context.WithoutCancel(o.ctx), func(ctx context.Context) error {
 		resp, err := o.api.call(ctx, "remove", o.user, http.MethodDelete, "files", url.Values{"path": {p}})
@@ -274,6 +287,22 @@ func (o *outbox) Remove(p string) error {
 		}
 		return done(resp)
 	})
+}
+
+// longestUpload is the longest name SFTPGo can be given for an upload: it writes the file as
+// ".sftpgo-upload.<20 characters>.<name>" first (v2.8.0, atomic uploads), 36 bytes more, and a name has 255
+// at most.
+const longestUpload = 255 - 36
+
+// shortened is the temporary name of a remote.Pusher, 36 bytes longer than that of its file, as SFTPGo can
+// take it: another one, always the same, when it is over longestUpload.
+func shortened(p string) string {
+	dir, name := path.Split(p)
+	if len(name) <= longestUpload {
+		return p
+	}
+	sum := sha256.Sum256([]byte(name))
+	return dir + "." + hex.EncodeToString(sum[:16]) + ".part"
 }
 
 // whileFull makes the last call of a delivery, whose file is there already, again and again while the

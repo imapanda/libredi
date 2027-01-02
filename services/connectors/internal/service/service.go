@@ -83,6 +83,7 @@ type Service struct {
 	busy        map[string]int       // endpoint -> deliveries running
 	fullSince   map[string]time.Time // endpoint -> since when all its slots are taken, none freed
 	lastCheck   map[string]time.Time // endpoint -> last check asked by a refused transfer
+	gatewaySaid map[string]time.Time // endpoint -> when the log last said that its files wait for the gateway
 	checks      sync.WaitGroup       // the checks refused transfers started, which Run waits for
 	stopChecks  context.CancelFunc   // ends them when the service stops
 	checksCtx   context.Context
@@ -906,7 +907,7 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	defer release()
 	if err := send(ctx, d); err != nil {
 		s.refused(string(env.Environment), d.Endpoint, err)
-		return err
+		return s.waitForGateway(ctx, job, senderKey(string(env.Environment), d.Endpoint), err)
 	}
 	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.delivered }, d.Endpoint)
 	obs.Logger(ctx, s.log).Info("delivered", "endpoint", d.Endpoint, "deliveryId", job.ID, "attempt", job.Attempt)
@@ -1121,6 +1122,9 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, leaser lease.Le
 			Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 		s.senders[key] = func(ctx context.Context, d Delivery) error {
 			_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
+			if err != nil && !retry.IsPermanent(err) {
+				return gatewayError{err, api.Resting()}
+			}
 			return err
 		}
 		delivered[of[0]] = key
@@ -1128,6 +1132,50 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, leaser lease.Le
 	if len(delivered) > 0 {
 		s.watchOutboxes(cfg.Intake.Environment+":"+api.URL, api, delivered, leaser, owner)
 	}
+}
+
+// gatewayError is a delivery into an out folder of the SFTP gateway that fails for what may pass: the
+// gateway is stopped, full, refuses the connectors, or has no such folder yet. rest is how long no
+// delivery calls it.
+type gatewayError struct {
+	error
+	rest time.Duration
+}
+
+func (g gatewayError) Unwrap() error { return g.error }
+
+const (
+	// gatewayFor is how long a file waits for the gateway, from when its delivery was asked for.
+	gatewayFor = 24 * time.Hour
+	// gatewaySaid is how often the log says that files wait for it, for each endpoint.
+	gatewaySaid = 10 * time.Minute
+)
+
+// waitForGateway gives back a job whose delivery met a gatewayError, its attempt not counted: the gateway
+// is ours, so its outage, of a minute or of a night, fails no message. Any other error is returned as is,
+// and so is this one after gatewayFor: the job then runs out of attempts.
+func (s *Service) waitForGateway(ctx context.Context, job jobs.ClaimedJob, endpoint string, err error) error {
+	var ours gatewayError
+	waited := time.Since(job.EnqueuedAt)
+	if !errors.As(err, &ours) || ctx.Err() != nil || job.EnqueuedAt.IsZero() || waited >= gatewayFor {
+		return err
+	}
+	now := s.clock()
+	s.slotsMu.Lock()
+	if s.gatewaySaid == nil {
+		s.gatewaySaid = map[string]time.Time{}
+	}
+	say := now.Sub(s.gatewaySaid[endpoint]) >= gatewaySaid
+	if say {
+		s.gatewaySaid[endpoint] = now
+	}
+	s.slotsMu.Unlock()
+	if say {
+		obs.LogWarn(ctx, s.log, "files for a user of the SFTP gateway wait: it does not take them now (said every 10 minutes for each endpoint)", ours.error,
+			"endpoint", endpoint, "waitedSeconds", int(waited.Seconds()))
+	}
+	return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, ours.error),
+		ours.rest+giveBackDelay(cmp.Or(s.foreignDelay, jobs.DefaultBusyDelay), waited))
 }
 
 const (

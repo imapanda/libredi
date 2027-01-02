@@ -487,14 +487,18 @@ these folders. Without it, the endpoint is no destination, and a delivery to it 
   ago, **taken or not**: give more days than a partner may stay away, and no more than the archive
   keeps its files ([retention](operations.md#retention)), whose copies they are. Nothing deletes them
   without it, and the go-live check says so.
+- **The connectors killed in the middle of a delivery** can leave a temporary name in the folder,
+  and the file comes again under its own. `--keep-out` deletes what is left so.
 - **Two users with one endpoint** have no destination: the connectors say so when they start, since
   they cannot tell whose folder it is. Give each its own (#546). An endpoint of `endpoints` in
   `connectors.json` that has the same name and environment is the destination, as before.
-- **When it fails**, it is tried again, as with a server that does not answer. `SFTPGO_OUT_FOLDER`
-  in the connectors' log is a user without an `out/` (`scripts/sftp-gateway.sh user <name>` makes
-  it), or an account made by an earlier version, which may not write there
-  (`scripts/sftp-gateway.sh sweeper`; the go-live check says so too). Once SFTPGo refuses the key
-  or the account, or has banned the connectors, no delivery calls it for as long as the
+- **When the gateway does not take it**, the file waits, for 24 hours at most, and the message does
+  not fail: the gateway is stopped, full, refuses the connectors, or has no folder for the user
+  yet. The connectors' log says so every 10 minutes for each endpoint. `SFTPGO_OUT_FOLDER` in the
+  connectors' log is a user without an `out/` (`scripts/sftp-gateway.sh user <name>` makes it), or
+  an account made by an earlier version, which may not write there (`scripts/sftp-gateway.sh
+  sweeper`; the go-live check says so too). Once SFTPGo refuses the key or the account, or has
+  banned the connectors, no delivery calls it for as long as the
   [sweeper](#against-password-guessing-and-floods) waits, then one asks for all: a backlog gets
   nobody banned.
 

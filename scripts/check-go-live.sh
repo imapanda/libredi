@@ -442,7 +442,8 @@ SELECT username,
   (coalesce(quota_size, 0) > 0)::int + (coalesce(quota_files, 0) > 0)::int,
   (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int,
   array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'upload', 'rename_files', 'delete_files']) AS need
-    WHERE NOT coalesce(p -> '/*/out', '[]'::jsonb) ? need), ',')
+    WHERE NOT coalesce(p -> '/*/out', '[]'::jsonb) ? need), ','),
+  (coalesce(p -> '/out', p -> '/', '[]'::jsonb) ?| ARRAY['delete_files', 'delete', '*'])::int
 FROM (SELECT username, password, max_sessions, home_dir, quota_size, quota_files, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
@@ -454,7 +455,7 @@ SQL
     account=$(printf '%s' "${gateway:-null}" | jq -r '.sweep.account // empty' 2>/dev/null | clean)
     # The sweeper's account is no partner's, named in the configuration yet or not.
     partners=$(printf '%s\n' "$users" | awk -F'|' -v a="${account:-libredi-sweeper}" '$1 != "" && $1 != a')
-    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size _; do
+    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size _ takes; do
       [ -n "$user" ] || continue
       [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
       [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
@@ -464,6 +465,7 @@ SQL
       [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
       [ "$quota" -eq 2 ] || printf '  note     %s\n' "$user has no quota, or one that does not bound both the size and the number of its files: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
       [ "$size" -ne 0 ] || printf '  note     %s\n' "$user may send files of any size, which stay on the gateway once refused (scripts/sftp-gateway.sh user $user)"
+      [ "$takes" -ne 0 ] || printf '  note     %s\n' "$user may not delete the files it takes from out/, and finds them again each time (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done
     bad=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) + ($9 != 0) } END { print n + 0 }')

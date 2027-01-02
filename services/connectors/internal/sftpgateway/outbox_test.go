@@ -7,6 +7,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -58,6 +60,25 @@ func TestOutboxDeliversOnce(t *testing.T) {
 	}
 	if names := fake.in("libredi-sweeper", "/retail/out"); !slices.Equal(names, []string{"despatch.edi"}) {
 		t.Errorf("in the folder: %v", names)
+	}
+}
+
+// The longest name a delivery may have fits, with what the Pusher and then SFTPGo add to it while the file
+// is written.
+func TestOutboxTakesTheLongestName(t *testing.T) {
+	fake, _, pusher, ref := outboxSetup(t, "UNB'")
+	name := strings.Repeat("n", 200)
+	if _, err := pusher.Push(t.Context(), name, ref); err != nil {
+		t.Fatal(err)
+	}
+	if names := fake.in("libredi-sweeper", "/retail/out"); !slices.Equal(names, []string{name}) {
+		t.Errorf("in the folder: %v", names)
+	}
+	for _, c := range fake.calls {
+		_, query, _ := strings.Cut(c, "?")
+		if q, err := url.ParseQuery(query); err != nil || len(path.Base(q.Get("path"))) > longestUpload {
+			t.Errorf("a name too long for SFTPGo: %s", c)
+		}
 	}
 }
 

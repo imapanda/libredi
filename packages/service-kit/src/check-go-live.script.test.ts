@@ -117,15 +117,17 @@ const READY: Record<string, string> = {
 };
 /** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
 function gatewayUsers(...partners: string[]) {
-  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0|", ...partners.map(homed)]
+  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0||0", ...partners.map(homed)]
     .map((row) => `${row}\n`)
     .join("");
 }
 /** A user with its home folder in its place, a quota and a limit to its files unless it says. */
 function homed(row: string) {
   const cells = row.split("|");
-  const [risky = "", quota = "2", size = "1"] = cells.slice(10);
-  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size, ""].join("|");
+  const [risky = "", quota = "2", size = "1", takes = "1"] = cells.slice(10);
+  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size, "", takes].join(
+    "|",
+  );
 }
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
@@ -606,7 +608,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
   });
 
   it("names what is wrong with the sweeper's account, its users' folders and its last sweep", () => {
-    const earlier = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||0|0|", "/srv/sftpgo||0|0|upload,delete_files")}`;
+    const earlier = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||0|0||", "/srv/sftpgo||0|0|upload,delete_files|")}`;
     expect(problems(check({ STUB_SFTP_USERS: earlier }).out)).toEqual([
       "the account libredi-sweeper lacks upload,delete_files in the out/ folders: no file for a partner can be put there (scripts/sftp-gateway.sh sweeper)",
     ]);
@@ -651,6 +653,15 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("note     retail has no quota, or one that does not bound both");
     expect(run.out).toContain("note     retail may send files of any size");
     expect(run.out).not.toContain("wholesale has no quota");
+    expect(run.out).not.toContain("may not delete the files it takes");
+    const earlier = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0||2|1|0",
+        "wholesale|0|2|4|1|0|1||0|0|",
+      ),
+    });
+    expect(problems(earlier.out)).toEqual([]);
+    expect(earlier.out).toContain("note     retail may not delete the files it takes from out/");
     const sizeOnly = check({
       STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0||1|1", "wholesale|0|2|4|1|0|1||0|0|"),
     });

@@ -272,9 +272,9 @@ go_live_query() {
 }
 go_live_query 'FROM users WHERE status' >"$work/go-live-users" || fail "the query of the go-live check on the users"
 no_out=list,download,upload,rename_files,delete_files # what only the connectors' account has in every out/
-for row in 'libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0|' \
-  "strict|0|1|2|0|0|1|download,create_dirs|0|0|/srv/sftpgo/strict||2|1|$no_out" \
-  "alpha|0|1|0|0|0|0||1|0|/srv/sftpgo/alpha|*|0|0|$no_out"; do
+for row in 'libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0||0' \
+  "strict|0|1|2|0|0|1|download,create_dirs|0|0|/srv/sftpgo/strict||2|1|$no_out|1" \
+  "alpha|0|1|0|0|0|0||1|0|/srv/sftpgo/alpha|*|0|0|$no_out|1"; do
   grep -qxF -e "$row" "$work/go-live-users" ||
     { cat "$work/go-live-users" >&2; fail "the go-live check does not read a user as it is: $row"; }
 done
