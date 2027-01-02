@@ -50,13 +50,13 @@ describe("format configurations", () => {
   it("refuses what the schema does not allow", () => {
     const column = { name: "A", field: "a" };
     expect(problems(loadCsvFormat, csv([lineFile([column])], { extra: 1 }))).toContain(
-      " must NOT have additional properties",
+      " must NOT have additional properties (extra)",
     );
     expect(problems(loadCsvFormat, csv([lineFile([{ ...column, value: "X" }])]))).toContain(
       "/files/0/records/0/columns/0 must match exactly one schema in oneOf",
     );
     expect(problems(loadCsvFormat, csv([lineFile([{ ...column, separatr: ";" }])]))).toContain(
-      "/files/0/records/0/columns/0 must NOT have unevaluated properties",
+      "/files/0/records/0/columns/0 must NOT have unevaluated properties (separatr)",
     );
     expect(
       problems(loadCsvFormat, csv([lineFile([{ name: "A", field: "a.__proto__.b" }])])),

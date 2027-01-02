@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { loadFormat, valuesOf } from "@libredi/erp-formats";
+import { type FormatValue, loadFormat, valuesOf } from "@libredi/erp-formats";
 import { describe, expect, it } from "vitest";
 import { missingIn, shapeOfMapping, shapeOfSchema } from "./shape.ts";
 
@@ -10,11 +10,12 @@ const schema = async (name: string) =>
       "utf8",
     ),
   );
-const value = (sources: string[], field: string) => ({
+const value = (sources: string[], field: string): FormatValue => ({
   sources,
   field,
   required: false,
   place: "",
+  type: "string",
 });
 
 describe("the shape of a canonical document", () => {
@@ -90,9 +91,15 @@ describe("the values of a format", () => {
       ],
     });
     expect(valuesOf(format)).toEqual([
-      { sources: [], field: "n", required: true, place: "/@n" },
-      { sources: ["pallets"], field: "code", required: false, place: "/P/@code" },
-      { sources: ["pallets", "contents"], field: "q", required: false, place: "/P/C/@q" },
+      { sources: [], field: "n", required: true, place: "/@n", type: "string" },
+      { sources: ["pallets"], field: "code", required: false, place: "/P/@code", type: "string" },
+      {
+        sources: ["pallets", "contents"],
+        field: "q",
+        required: false,
+        place: "/P/C/@q",
+        type: "string",
+      },
     ]);
   });
 });

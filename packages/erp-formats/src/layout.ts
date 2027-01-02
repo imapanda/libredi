@@ -1,4 +1,4 @@
-import Ajv2020 from "ajv/dist/2020.js";
+import Ajv2020, { type ErrorObject } from "ajv/dist/2020.js";
 import common from "../../../contracts/erp-formats/v1/common.schema.json" with { type: "json" };
 import csv from "../../../contracts/erp-formats/v1/csv.schema.json" with { type: "json" };
 import fixedWidth from "../../../contracts/erp-formats/v1/fixed-width.schema.json" with {
@@ -12,7 +12,7 @@ import {
   DatePatternError,
   hasTwoDigitYear,
 } from "./dates.ts";
-import { LayoutError, type LayoutProblem } from "./errors.ts";
+import { LayoutError, type LayoutProblem, shownName } from "./errors.ts";
 import type {
   ColumnType,
   DecimalMark,
@@ -140,8 +140,14 @@ export function validateSchema(name: SchemaName, config: unknown): LayoutProblem
   if (validate(config)) return [];
   return (validate.errors ?? []).map((error) => ({
     path: error.instancePath,
-    message: error.message ?? "is invalid",
+    message: messageOf(error),
   }));
+}
+
+/** The message of the schema, with the name of a property that a format does not have. */
+function messageOf({ message = "is invalid", params }: ErrorObject): string {
+  const name: unknown = params["additionalProperty"] ?? params["unevaluatedProperty"];
+  return typeof name === "string" ? `${message} (${shownName(name)})` : message;
 }
 
 const DEFAULT_DATE = "yyyy-MM-dd";

@@ -376,7 +376,7 @@ describe("loadFixedWidthFormat", () => {
     expect(problems({ field: "a" })).toEqual([]);
     expect(problems({ field: "a", width: 0 })).toEqual([`${at}/width must be >= 1`]);
     expect(problems({ field: "a", separator: ";" })).toEqual([
-      `${at} must NOT have unevaluated properties`,
+      `${at} must NOT have unevaluated properties (separator)`,
     ]);
   });
 });

@@ -126,7 +126,7 @@ describe("the reference flows", () => {
           "field: quantity.amount, type: decimal, required: true",
         ),
       ).toEqual([
-        "orders.csv.yaml: line.QUANTITY is required and never there, so that every document fails: a canonical order has no lines[].quantity.amount; it has value, unit",
+        "orders.csv.yaml: line.QUANTITY is required and never there, so that every document that has one fails: a canonical order has no lines[].quantity.amount; it has value, unit",
       ]);
     });
 

@@ -11,7 +11,8 @@ import {
   pathOf,
   readFiles,
   renderFiles,
-  Unfilled,
+  type SeenValue,
+  SeenValues,
   whyNotReadable,
 } from "@libredi/erp-formats";
 import { parse } from "yaml";
@@ -25,9 +26,11 @@ without a flow, a mapping or a registry. Try a month of exports on a description
 the mapping.
 
 For each file it says how many documents the file holds, or the first thing in it that does not
-follow the description, with its place, and whether the documents written again give the same file.
-Then it lists what has no value in any of them: a column that is always empty, or a field whose path
-is not the one of the files.
+follow the description, with its place, and whether the documents written again give the same file:
+nothing was lost, which does not say that each value is what you think. So it then shows what the
+files hold at each column or field: the smallest and the largest number or date, or the first text.
+Two amounts taken for each other, a day taken for a month or a column cut too early show there, and
+so does a field without a value in any file, whose path may not be the one of the files.
 
 Arguments:
   <description>         The description, in YAML or JSON.
@@ -37,13 +40,14 @@ Arguments:
 
 Options:
   --documents           Write the documents to standard output, as JSON, and the report to standard
-                        error. They are what a mapping takes, and what its fixtures are made of.
+                        error. They are what a mapping takes, and the start of its fixtures, once
+                        the values of your customers and partners are replaced.
   --json                Write the report as one JSON document.
   -h, --help            Show this help.
 
 Exit status:
-  0  the description is valid, and reads every file
-  1  a file does not follow the description
+  0  the description is valid, reads every file, and finds a document
+  1  a file does not follow the description, or none of them gives a document
   2  the command line is wrong
   3  the description is not valid, or a file cannot be opened
   4  something else went wrong: the output cannot be written, or a bug
@@ -88,6 +92,10 @@ type Result =
       /** Whether the documents written again give the same file, and where not. */
       readonly same: boolean;
       readonly differsAtLine?: number | undefined;
+      /** Why the documents cannot be written again. */
+      readonly notWritten?: string;
+      /** Whether the last line of a file of lines has no end, as when a file was cut. */
+      readonly noLineEnd?: boolean;
     };
 
 /** One export: the bytes of its files by the names that the format gives them. */
@@ -148,7 +156,13 @@ function tryExport(
       documents: [],
     };
   }
-  const read = { file: label, reads: true, documents: documents.length } as const;
+  const cut = "files" in format && Object.values(files).some(endsInALine);
+  const read = {
+    file: label,
+    reads: true,
+    documents: documents.length,
+    ...(cut ? { noLineEnd: true } : {}),
+  } as const;
   let differsAtLine: number | undefined;
   try {
     const [name = label] = Object.keys(files);
@@ -159,11 +173,17 @@ function tryExport(
   } catch (error) {
     // What a tolerant reader takes may be what the writer refuses: the file is read all the same.
     if (!(error instanceof FormatError)) throw error;
-    return { result: { ...read, same: false }, documents };
+    const notWritten = problemOf(error, several);
+    return { result: { ...read, same: false, notWritten }, documents };
   }
   const same = differsAtLine === undefined;
   return { result: { ...read, same, ...(same ? {} : { differsAtLine }) }, documents };
 }
+
+/** Whether a file of lines stops before the end of its last one. */
+const endsInALine = (bytes: Uint8Array): boolean =>
+  // In UTF-16, a zero byte follows the one of the line feed.
+  bytes.length > 0 && bytes.at(-1) !== 0x0a && !(bytes.at(-1) === 0 && bytes.at(-2) === 0x0a);
 
 /** Throws when a file cannot be read: a folder opens, and only fails once it is read. */
 async function openable(path: string): Promise<void> {
@@ -179,12 +199,40 @@ const count = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one
 
 function lineOf(result: Result): string {
   if (!result.reads) return `${result.file}: ${result.problem}`;
-  if (result.documents === 0) return `${result.file}: no document, and a flow refuses such a file`;
-  const holds = `${result.file}: ${count(result.documents, "document")}`;
-  if (result.same) return `${holds}; written again, the same file`;
-  const where = result.differsAtLine === undefined ? "" : ` from line ${result.differsAtLine}`;
-  return `${holds}; written again, another file${where}`;
+  const parts: string[] = [];
+  if (result.documents === 0) parts.push("no document, and a flow refuses such a file");
+  else {
+    parts.push(count(result.documents, "document"));
+    const where = result.differsAtLine === undefined ? "" : ` from line ${result.differsAtLine}`;
+    if (result.notWritten !== undefined) {
+      parts.push(`cannot be written again: ${result.notWritten}`);
+    } else
+      parts.push(
+        result.same ? "written again, the same file" : `written again, another file${where}`,
+      );
+  }
+  if (result.noLineEnd) parts.push("its last line has no end, as in a file that was cut");
+  return `${result.file}: ${parts.join("; ")}`;
 }
+
+/** What the files hold at one value, for a person to recognize. */
+function seenLine(value: SeenValue): string {
+  const { place, count: times, from = "", to = from, type } = value;
+  const where = `  ${place} (${pathOf(value)}): `;
+  const values = count(times, type === "string" ? "text" : type === "date" ? "date" : "number");
+  if (type === "string" || type === "boolean")
+    return `${where}${values}, the first ${quoted(from)}`;
+  const range = times === 1 ? from : from === to ? `all ${from}` : `from ${from} to ${to}`;
+  const doubt = value.monthOrDay
+    ? `; no day is over 12, so that ${value.datePattern} may take the month for the day`
+    : "";
+  return `${where}${values}, ${range}${doubt}`;
+}
+
+/** Characters of a text that the report shows. */
+const SHOWN = 40;
+const quoted = (text: string): string =>
+  JSON.stringify(text.length > SHOWN ? `${text.slice(0, SHOWN)}...` : text);
 
 /** `libredi format check` */
 export async function formatCheck(argv: readonly string[], context: CliContext): Promise<number> {
@@ -244,7 +292,7 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
   }
 
   const results: Result[] = [];
-  const unfilled = new Unfilled(format);
+  const seen = new SeenValues(format);
   let written = 0;
   for (const one of exports) {
     const bytes: Record<string, Uint8Array> = {};
@@ -259,7 +307,7 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
     const { result, documents } = tryExport(format, one, bytes);
     results.push(result);
     for (const document of documents) {
-      unfilled.add(document);
+      seen.add(document);
       if (!args.documents) continue;
       // One at a time: no text holds them all.
       await context.stdout(`${written === 0 ? "[" : ","}\n${indented(document)}`);
@@ -269,24 +317,47 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
   if (args.documents) await context.stdout(written === 0 ? "[]\n" : "\n]\n");
 
   const read = results.filter((result) => result.reads).length;
+  const found = results.some((result) => result.reads && result.documents > 0);
   // Without a document, everything is missing, which says nothing of the description.
-  const empty = results.some((result) => result.reads && result.documents > 0)
-    ? unfilled.values.map((value) => ({ place: value.place, field: pathOf(value) }))
-    : [];
+  const values = found ? seen.values : [];
+  const empty = values.filter((value) => value.count === 0);
   if (args.json) {
-    await context.stdout(`${JSON.stringify({ valid: true, files: results, empty }, null, 2)}\n`);
+    const report = {
+      valid: true,
+      files: results,
+      values: values.map(({ place, count: times, from, to, monthOrDay, ...value }) => ({
+        place,
+        field: pathOf({ ...value, place }),
+        count: times,
+        from,
+        to,
+        monthOrDay,
+      })),
+    };
+    await context.stdout(`${JSON.stringify(report, null, 2)}\n`);
   } else {
+    const filled = values.filter((value) => value.count > 0);
     const lines = [
       `${args.description}: a valid description of ${NAMES[format.format]}`,
       ...results.map(lineOf),
       ...(results.length > 1 ? [`${read} of ${count(results.length, "file")} read`] : []),
+      ...(found || read === 0
+        ? []
+        : [
+            "No file gives a document: the description may name another element or list than theirs.",
+          ]),
+      ...(filled.length === 0
+        ? []
+        : ["What the files hold, to compare with what you know of them:"]),
+      ...filled.map(seenLine),
       ...(empty.length === 0 ? [] : ["No file that was read has a value for:"]),
-      ...empty.map(({ place, field }) => `  ${place} (${field})`),
+      ...empty.map((value) => `  ${value.place} (${pathOf(value)})`),
     ];
     const text = `${lines.map(plain).join("\n")}\n`;
     if (args.documents) context.stderr(text);
     else await context.stdout(text);
   }
+  if (results.length > 0 && !found) return EXIT.invalid;
   return read === results.length ? EXIT.ok : EXIT.invalid;
 }
 

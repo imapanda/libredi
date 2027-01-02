@@ -53,10 +53,12 @@ without the column that it leaves out).
    pnpm --filter @libredi/cli libredi format check despatches.csv.yaml exports/*.csv
    ```
 
-   It reads each file, says where one does not follow the description, and lists the columns and
-   fields without a value in any of them: with `unknown: ignore`, a name that is not quite the one
-   of the files shows there and nowhere else. With `--documents`, it writes the documents that your
-   mapping will take.
+   It reads each file, says where one does not follow the description, and shows what the files hold
+   at each column or field: the smallest and the largest number or date, the first text. **Read
+   that list.** Two amounts exchanged, a month taken for a day or a column cut too early give a file
+   that reads well and is wrong, and show there only. A field without a value in any file may have
+   another name in the files. With `--documents`, it writes the documents that your mapping will
+   take: replace the values of your customers before you keep one.
 6. **Write the flow** with your mapping ([starting flows](starting-flows.md)) and run
    `libredi convert`. It warns of a column whose path nothing fills. To check a file that Libredi
    writes against the one your ERP imports today, use `libredi compare`.

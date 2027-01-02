@@ -86,6 +86,11 @@ files:
       `${other}: 1 document; written again, another file from line 2`,
       expect.stringMatching(/2030-10-03\.csv: line 3, .*column DATE: "31\/02\/2030" is not a date/),
       "2 of 3 files read",
+      "What the files hold, to compare with what you know of them:",
+      '  ORDER (lines[].number): 4 texts, the first "PO-1"',
+      "  DATE (date): 3 dates, from 2030-10-15 to 2030-10-17",
+      '  ITEM (lines[].item): 4 texts, the first "A"',
+      "  QUANTITY (lines[].quantity): 4 numbers, from 1 to 12.50",
       "No file that was read has a value for:",
       "  BATCH (lines[].batch)",
       "",
@@ -105,6 +110,65 @@ files:
     expect(right.out).not.toContain("has a value for");
   });
 
+  it("says what a description that reads everything may have wrong", async () => {
+    // Every date of the sample could be read the other way round, and every line written again.
+    const early = await write(
+      "early.csv",
+      `${HEADER}PO-1;01/02/2030;A;1;\nPO-1;01/02/2030;B;-2;\n`,
+    );
+    const ran = await check(description, early);
+    expect(ran.status).toBe(0);
+    expect(ran.out).toContain("written again, the same file");
+    expect(ran.out).toContain(
+      "DATE (date): 1 date, 2030-02-01; no day is over 12, so that dd/MM/yyyy may take the month for the day",
+    );
+    expect(ran.out).toContain("QUANTITY (lines[].quantity): 2 numbers, from -2 to 1");
+    // The same day and month, or a day over 12 in any file: no doubt is left.
+    const same = await write("same.csv", `${HEADER}PO-1;02/02/2030;A;1;\n`);
+    expect((await check(description, same)).out).not.toContain("no day is over 12");
+    const late = await write("late.csv", `${HEADER}PO-2;25/02/2030;A;1;\n`);
+    expect((await check(description, early, late)).out).not.toContain("no day is over 12");
+  });
+
+  it("compares numbers as numbers, whatever their length", async () => {
+    const file = await write(
+      "numbers.csv",
+      `${HEADER}PO-1;15/10/2030;A;9,5;\nPO-1;15/10/2030;B;10,25;\nPO-1;15/10/2030;C;-3;\nPO-1;15/10/2030;D;-20,5;\nPO-1;15/10/2030;E;123456789012345678901,10;\n`,
+    );
+    expect((await check(description, file)).out).toContain(
+      "QUANTITY (lines[].quantity): 5 numbers, from -20.5 to 123456789012345678901.10",
+    );
+  });
+
+  it("says that a file may be cut, and why one cannot be written again", async () => {
+    const cut = await write("cut.csv", `${HEADER}PO-1;15/10/2030;COF;1;`);
+    const ran = await check(description, cut);
+    expect([ran.status, ran.out.split("\n")[1]]).toEqual([
+      0,
+      `${cut}: 1 document; written again, the same file; its last line has no end, as in a file that was cut`,
+    ]);
+    const strict = await write(
+      "strict.yaml",
+      (await readFile(description, "utf8")).replace(
+        "lineEnding: lf",
+        "lineEnding: lf\nformulaGuard: reject",
+      ),
+    );
+    const formula = await write("formula.csv", `${HEADER}PO-1;15/10/2030;=12+1;1;\n`);
+    expect((await check(strict, formula)).out).toMatch(
+      /formula\.csv: 1 document; cannot be written again: document 1, .*formulaGuard: reject/,
+    );
+  });
+
+  it("fails when no file gives a document, as with the name of another element", async () => {
+    const text = await readFile(DESPATCHES, "utf8");
+    const other = await write("other.yaml", text.replace("root: Despatch", "root: Delivery"));
+    const ran = await check(other, XML);
+    expect(ran.status).toBe(1);
+    expect(ran.out).toContain("no document, and a flow refuses such a file");
+    expect(ran.out).toContain("No file gives a document: the description may name another element");
+  });
+
   it("writes the documents, as a mapping takes them, and the report apart", async () => {
     const file = await write("documents.csv", `${HEADER}PO-1;15/10/2030;A;12,50;B\nPO-2;;A;3;\n`);
     const ran = await check(description, file, "--documents");
@@ -118,7 +182,8 @@ files:
     ]);
     expect(ran.err).toContain("2 documents; written again, the same file");
     const none = await check(description, await write("none.csv", HEADER), "--documents");
-    expect([none.status, JSON.parse(none.out)]).toEqual([0, []]);
+    expect([none.status, JSON.parse(none.out)]).toEqual([1, []]);
+    expect(none.err).toContain("No file gives a document: the description may name another");
     expect(none.err).toContain("none.csv: no document, and a flow refuses such a file");
     expect(none.err).not.toContain("has a value for");
   });
@@ -149,7 +214,13 @@ files:
         { file, reads: true, documents: 1, same: true },
         { file: bad, reads: false, problem: expect.stringContaining("line 1") },
       ],
-      empty: [{ place: "BATCH", field: "lines[].batch" }],
+      values: [
+        { place: "ORDER", field: "lines[].number", count: 1, from: "PO-1" },
+        { place: "DATE", field: "date", count: 1, from: "2030-10-15", to: "2030-10-15" },
+        { place: "ITEM", field: "lines[].item", count: 1, from: "A" },
+        { place: "QUANTITY", field: "lines[].quantity", count: 1, from: "12.50", to: "12.50" },
+        { place: "BATCH", field: "lines[].batch", count: 0 },
+      ],
     });
   });
 

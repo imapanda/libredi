@@ -331,24 +331,34 @@ despatches.csv.yaml: a valid description of CSV files
 2030-10-02.csv: 3 documents; written again, another file from line 4
 2030-10-03.csv: line 3, character 8, byte 52, record line, column DATE: "31/02/2030" is not a date such as 15/10/2030
 2 of 3 files read
+What the files hold, to compare with what you know of them:
+  ORDER (lines[].number): 84 texts, the first "PO-1"
+  DATE (date): 15 dates, from 2030-10-01 to 2030-10-12; no day is over 12, so that dd/MM/yyyy may take the month for the day
+  QUANTITY (lines[].quantity): 84 numbers, from 1 to 1250.00
 No file that was read has a value for:
   BATCH (lines[].batch)
 ```
 
 A file written again as another one is read all the same: `007,50` is written `7,50`, for instance.
-It matters when Libredi writes that file. The list at the end is where a mistake in a path shows: a
-field whose element or property has another name in the files is empty in every document, and no
-file is refused for it when the description says `unknown: ignore`.
+It matters when Libredi writes that file.
+
+**The same file is not a right description**: it proves that nothing was lost, and a quantity taken
+for a price, a day for a month or a column cut too early are written back where they were. Read what
+the files hold at each column: an amount of 9520000010010, a day that is never over 12 or a text
+that starts in the middle of a word show there. The list at the end is where a mistake in a path
+shows: a field whose element or property has another name in the files is empty in every document,
+and no file is refused for it when the description says `unknown: ignore`.
 
 For a description of several files, give the files of one export, named as the description says, and
 one export at a time. All the files are opened before the first is read.
 `--documents` writes the documents to standard output, and the report to standard error: they are
-what a mapping takes, so a document is the start of a fixture.
+what a mapping takes, so a document is the start of a fixture, once the names, the prices and the
+numbers of your customers are replaced. The report quotes some of them too.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The description is valid, and reads every file |
-| 1 | A file does not follow the description |
+| 0 | The description is valid, reads every file, and finds a document |
+| 1 | A file does not follow the description, or none of them gives a document |
 | 2 | The command line is wrong |
 | 3 | The description is not valid, or a file cannot be opened |
 | 4 | Something else went wrong: the output cannot be written, or a bug |

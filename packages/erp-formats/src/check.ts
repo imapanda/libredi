@@ -1,5 +1,5 @@
 import type { ErpFormat } from "./formats.ts";
-import { type RecordFile, sourcesOf } from "./layout.ts";
+import { type Column, type RecordFile, sourcesOf } from "./layout.ts";
 import type { TreeField, TreeLayout } from "./tree.ts";
 import { getPath, type JsonObject } from "./values.ts";
 
@@ -18,7 +18,17 @@ export interface FormatValue {
   readonly required: boolean;
   /** Its place in the file, for a person: `line.GTIN`, or `/Lines/Line/Gtin`. */
   readonly place: string;
+  readonly type: Column["type"];
+  /** How the file writes its dates. */
+  readonly datePattern?: string;
 }
+
+type Described = Pick<Column, "required" | "type" | "date">;
+const describe = ({ required, type, date }: Described) => ({
+  required,
+  type,
+  ...(date === undefined ? {} : { datePattern: date.text }),
+});
 
 /** The path of a value from the document, for a person: `lines[].product.gtin`. */
 export const pathOf = ({ sources, field }: FormatValue): string =>
@@ -47,11 +57,13 @@ export function valuesOf(format: ErpFormat): readonly FormatValue[] | undefined 
 function addColumns(file: RecordFile, several: boolean, add: (value: FormatValue) => void): void {
   for (const record of file.records) {
     const sources = sourcesOf(file, record);
-    for (const { name, field, documentField, required } of record.columns) {
-      const column = file.records.length > 1 ? `${record.name}.${name}` : name;
-      const place = several ? `${file.name}, ${column}` : column;
-      if (field !== undefined) add({ sources, field, required, place });
-      if (documentField !== undefined) add({ sources: [], field: documentField, required, place });
+    for (const column of record.columns) {
+      const { name, field, documentField } = column;
+      const named = file.records.length > 1 ? `${record.name}.${name}` : name;
+      const place = several ? `${file.name}, ${named}` : named;
+      const about = { ...describe(column), place };
+      if (field !== undefined) add({ sources, field, ...about });
+      if (documentField !== undefined) add({ sources: [], field: documentField, ...about });
     }
   }
 }
@@ -60,9 +72,10 @@ type Fields = Pick<TreeLayout, "fields" | "records">;
 
 function addFields(tree: TreeLayout, add: (value: FormatValue) => void): void {
   const one = (fields: readonly TreeField[], sources: readonly string[], at: string) => {
-    for (const { path, field, required } of fields) {
+    for (const column of fields) {
+      const { path, field } = column;
       const place = path === "." ? at || "/" : `${at}/${path}`;
-      if (field !== undefined) add({ sources, field, required, place });
+      if (field !== undefined) add({ sources, field, ...describe(column), place });
     }
   };
   const all = ({ fields, records }: Fields, sources: readonly string[], at: string) => {
@@ -75,29 +88,100 @@ function addFields(tree: TreeLayout, add: (value: FormatValue) => void): void {
   all(tree, tree.rows === undefined ? [] : [tree.rows.source], "");
 }
 
-/** Looks, in the documents of one file after the other, for the values that none of them has. */
-export class Unfilled {
-  #left: readonly FormatValue[];
+const compareTexts = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Compares two decimal numbers as a document writes them, whatever their length. */
+function compareDecimals(a: string, b: string): number {
+  const negative = a.startsWith("-");
+  if (negative !== b.startsWith("-")) return negative ? -1 : 1;
+  const [x, y] = negative ? [b.slice(1), a.slice(1)] : [a, b];
+  const [wholeX = "", decimalsX = ""] = x.split(".");
+  const [wholeY = "", decimalsY = ""] = y.split(".");
+  if (wholeX.length !== wholeY.length) return wholeX.length - wholeY.length;
+  const length = Math.max(decimalsX.length, decimalsY.length);
+  return compareTexts(
+    wholeX + decimalsX.padEnd(length, "0"),
+    wholeY + decimalsY.padEnd(length, "0"),
+  );
+}
+
+/** What the documents hold at one value of a format. */
+export interface SeenValue extends FormatValue {
+  /** How many times there is one. */
+  readonly count: number;
+  /** The first one, for a text; the smallest and the largest, for a number or a date. */
+  readonly from?: string;
+  readonly to?: string;
+  /** Dates whose day could be their month: every day is 12 or less, and the pattern says which. */
+  readonly monthOrDay?: boolean;
+}
+
+/** What was seen of a value so far. */
+interface Seen {
+  readonly value: FormatValue;
+  /** Whether its dates have a day that may be a month. */
+  readonly day: boolean;
+  count: number;
+  from?: string;
+  to?: string;
+  /** Whether a day is over 12, and whether one differs from its month. */
+  beyond12: boolean;
+  swapped: boolean;
+}
+
+/** Goes through the documents of one file after the other, and says what each value was. */
+export class SeenValues {
+  readonly #values: readonly Seen[];
 
   constructor(format: ErpFormat) {
-    this.#left = valuesOf(format) ?? [];
-  }
-
-  /** The values that no document had, in the order of the format. */
-  get values(): readonly FormatValue[] {
-    return this.#left;
+    this.#values = (valuesOf(format) ?? []).map((value) => ({
+      value,
+      // yyyyMMdd leaves no doubt: nobody writes the day before the month after the year.
+      day: value.datePattern !== undefined && !value.datePattern.startsWith("y"),
+      count: 0,
+      beyond12: false,
+      swapped: false,
+    }));
   }
 
   add(document: JsonObject): void {
-    this.#left = this.#left.filter((value) => !holds(document, value, 0));
+    for (const seen of this.#values) this.#look(document, seen, 0);
   }
-}
 
-function holds(item: unknown, value: FormatValue, depth: number): boolean {
-  const source = value.sources[depth];
-  const found = getPath(item, source ?? value.field, {});
-  if (source === undefined) return found !== undefined && found !== null && found !== "";
-  return Array.isArray(found) && found.some((each) => holds(each, value, depth + 1));
+  /** In the order of the format. */
+  get values(): readonly SeenValue[] {
+    return this.#values.map(({ value, count, from, to, day, beyond12, swapped }) => ({
+      ...value,
+      count,
+      ...(from === undefined ? {} : { from }),
+      ...(to === undefined ? {} : { to }),
+      ...(day && swapped && !beyond12 ? { monthOrDay: true } : {}),
+    }));
+  }
+
+  #look(item: unknown, seen: Seen, depth: number): void {
+    const { value } = seen;
+    const source = value.sources[depth];
+    const found = getPath(item, source ?? value.field, {});
+    if (source !== undefined) {
+      if (Array.isArray(found)) for (const each of found) this.#look(each, seen, depth + 1);
+      return;
+    }
+    if (found === undefined || found === null || found === "") return;
+    seen.count++;
+    const text = String(found);
+    if (value.type === "string" || value.type === "boolean") {
+      seen.from ??= text;
+      return;
+    }
+    const compare = value.type === "date" ? compareTexts : compareDecimals;
+    if (seen.from === undefined || compare(text, seen.from) < 0) seen.from = text;
+    if (seen.to === undefined || compare(text, seen.to) > 0) seen.to = text;
+    if (!seen.day) return;
+    const [month, day] = [Number(text.slice(5, 7)), Number(text.slice(8, 10))];
+    if (day > 12) seen.beyond12 = true;
+    if (day !== month) seen.swapped = true;
+  }
 }
 
 /** The line where two files first differ, from 1. A line end after the last line does not count. */

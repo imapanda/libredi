@@ -276,7 +276,7 @@ function missingValues(
       direction === "outbound"
         ? `is read into ${pathOf(value)}`
         : value.required
-          ? "is required and never there, so that every document fails"
+          ? `is required and never there, so that every document ${value.sources.length > 0 ? "that has one " : ""}fails`
           : "is empty in every file";
     return [`${formatFile}: ${value.place} ${result}: ${giver} has no ${missing.path}${has}`];
   });
