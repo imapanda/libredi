@@ -19,6 +19,7 @@ import { parse } from "yaml";
 import { contractProblem } from "./contract.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { reason } from "./plain.ts";
+import { InputError, type LoadedOverrides, readOverridesFiles } from "./registries.ts";
 import { missingIn, type Shape, shapeOfMapping, shapeOfSchema } from "./shape.ts";
 
 /*
@@ -67,6 +68,8 @@ export interface Flow {
     readonly associationCode?: string;
   };
   readonly envelope?: FlowEnvelope;
+  /** What the partner changes in the directory (contracts/overrides), applied in order. */
+  readonly overrides: readonly LoadedOverrides[];
   readonly fixtures: readonly FlowFixture[];
   /** The folder the paths of the flow are relative to. */
   readonly folder: string;
@@ -84,6 +87,7 @@ interface FlowFile {
   readonly format: string;
   readonly message?: { readonly agency?: string; readonly associationCode?: string };
   readonly envelope?: Omit<FlowEnvelope, "lineBreak"> & { readonly lineBreak?: "lf" | "crlf" };
+  readonly overrides?: readonly string[];
   readonly fixtures?: readonly FlowFixture[];
 }
 
@@ -367,6 +371,22 @@ export async function loadFlow(path: string): Promise<Flow> {
       );
     }
   });
+  let overrides: LoadedOverrides[];
+  try {
+    overrides = await readOverridesFiles(flow.overrides ?? [], folder);
+  } catch (error) {
+    if (error instanceof InputError) throw new FlowError(error.message);
+    throw error;
+  }
+  for (const { path: file, overrides: document } of overrides) {
+    const of = document.directory;
+    const agency = flow.message?.agency ?? "UN";
+    if (of.agency !== agency || of.version !== directory || of.release !== release) {
+      throw new FlowError(
+        `${file} is for ${of.version}.${of.release} (${of.agency}), and the messages of the flow are of ${directory}.${release} (${agency}): it would change nothing`,
+      );
+    }
+  }
   const { lineBreak, ...envelope } = flow.envelope ?? {};
   return {
     name: flow.name,
@@ -391,6 +411,7 @@ export async function loadFlow(path: string): Promise<Flow> {
           },
         }
       : {}),
+    overrides,
     fixtures,
     folder,
     warnings,

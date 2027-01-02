@@ -84,14 +84,14 @@ describe("the values of a format", () => {
         {
           path: "P",
           source: "pallets",
-          fields: [{ path: ".", field: "text" }],
+          fields: [{ path: "@code", field: "code" }],
           records: [{ path: "C", source: "contents", fields: [{ path: "@q", field: "q" }] }],
         },
       ],
     });
     expect(valuesOf(format)).toEqual([
       { sources: [], field: "n", required: true, place: "/@n" },
-      { sources: ["pallets"], field: "text", required: false, place: "/P" },
+      { sources: ["pallets"], field: "code", required: false, place: "/P/@code" },
       { sources: ["pallets", "contents"], field: "q", required: false, place: "/P/C/@q" },
     ]);
   });

@@ -192,13 +192,17 @@ On `main`:
   declares its entry, and a test fails otherwise (#460); the log is in the database, shared by the
   replicas and append-only for the api (#484). API tokens rotate without downtime, with a grace
   period (#460).
-- **Mail from partners** (#308): a message is accepted only if the topmost `Authentication-Results`
-  header, written by the receiving server and carrying its configured authserv-id, says
-  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it; a forged header
-  lower down never lets a mail in, and one that carries the same authserv-id refuses it. The
-  authserv-id is required: a mailbox without it stays off. Turning the check off takes an explicit
-  `"requireAuthentication": "none"`, which the service warns about at start. Refused mail goes to
-  the error mailbox when the endpoint names one; without, it is marked as read and logged.
+- **Mail from partners** (#308, #662): a message is accepted only if the receiving server says
+  `dmarc=pass` for the From domain (the default), or `dkim=pass` aligned with it, in the
+  `Authentication-Results` headers it writes at the top of the mail with its configured
+  authserv-id, one for all its checks or one per check, which must agree; a forged header lower down
+  does not let a mail in. This rests on that server, which has to report the check for every mail, to
+  remove the incoming headers that carry its id, and to quote what it copies from the mail;
+  signatures that hold more than plain values are refused, as not every server quotes them
+  ([connectors](connectors.md#files-in)). The authserv-id is required: a mailbox without it stays
+  off. Turning the check off takes an explicit `"requireAuthentication": "none"`, which the service
+  warns about at start. Refused mail is counted by reason, and goes to the error mailbox when the
+  endpoint names one; without, it is marked as read and logged.
 - **Hostile input is parsed defensively**: the EDIFACT engine works within a memory budget and
   reports positions instead of throwing; values shown in a terminal or a log have their control
   characters replaced ([validation errors](validation-errors.md)). The readers of ERP files (CSV,
@@ -340,7 +344,7 @@ on `main` but its test partner (#342).
 | T, D, I | A hostile or damaged XML or JSON file on the ERP side names an entity or a file to read, goes as deep as a parser can, or repeats a value so that one of them is lost | The reader refuses a document type declaration, so it knows no entity but the five of XML and opens nothing (`packages/erp-formats/src/xml-read.ts`); 100 levels deep, 1,000 attributes on an element, 10,000 names in an object, 1,048,576 characters in a value and 200,000 records at most ([limits](../contracts/erp-formats/README.md#limits)); a value or a property that comes twice, and what the format does not describe unless it says `unknown: ignore`, is an error with its position. Both readers are fuzzed with damaged files | |
 | I | A mapping reads what it should not | Runs in the sandbox without network, file system or database, which Node.js refuses to its process too; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#671) |
-| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
+| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381), whose time and whole memory are limited from outside; the service itself never reads a document; the flows take turns, and a call waits for a bounded time ([translator](translator.md#what-a-document-cannot-do)) | |
 | E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381): it has no environment, and may open no file, connection or process | |
 
 ### `mcp` and the local MCP server
