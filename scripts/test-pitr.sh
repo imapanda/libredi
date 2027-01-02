@@ -831,10 +831,10 @@ grep -q "sample-operator: token.rotate token t2 (sample-new-token)" "$work/repor
 ok "a token revoked since stays revoked, and one that replaced another is kept"
 grep -q "the delivery of under-way.edi to partner-in was tried (1)" "$work/report" || die "the report does not name the delivery that was under way"
 ok "a delivery that was under way is done again, and the report says so"
-# From its address, where a password is asked for.
+# From an address of its own (it has one on each network), where a password is asked for.
 # shellcheck disable=SC2016 # expanded in the container
 in_dir docker compose exec -T --env PGPASSWORD=a-new-fictitious-password postgres sh -c \
-  'psql --host="$(hostname -i)" --username=libredi --dbname=libredi --command="SELECT 1"' >/dev/null 2>"$work/out" </dev/null ||
+  'psql --host="$(hostname -i | cut -d " " -f 1)" --username=libredi --dbname=libredi --command="SELECT 1"' >/dev/null 2>"$work/out" </dev/null ||
   { cat "$work/out" >&2; die "the database has the password of before, and .env the one of now"; }
 ok "the database has the password that .env gives the services"
 [ "$(sql "SELECT count(*) FROM api.messages WHERE file_name IN ('deleted-and-sent-again', 'sent-again')")" = 1 ] || die "the file that was deleted and sent again is there twice"
