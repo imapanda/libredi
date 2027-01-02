@@ -163,6 +163,27 @@ INSERT INTO api.deliveries AS d SELECT l.* FROM deliveries_later l
     SET attempts = greatest(d.attempts, excluded.attempts), delivered_at = coalesce(d.delivered_at, excluded.delivered_at);
 INSERT INTO api.transitions OVERRIDING SYSTEM VALUE SELECT l.* FROM transitions_later l
   WHERE EXISTS (SELECT FROM api.messages m WHERE m.id = l.message_id) ON CONFLICT DO NOTHING;
+SQL
+  if has api.acknowledgements; then cat <<'SQL'; fi
+-- A CONTRL is a message of its own, which may be left out, or be gone since.
+UPDATE acknowledgements_later l SET contrl_message_id = NULL
+  WHERE contrl_message_id IS NOT NULL AND NOT EXISTS (SELECT FROM api.messages m WHERE m.id = l.contrl_message_id);
+INSERT INTO api.acknowledgements OVERRIDING SYSTEM VALUE SELECT l.* FROM acknowledgements_later l
+  WHERE EXISTS (SELECT FROM api.message_files f WHERE f.message_id = l.message_id AND f.role = l.role AND f.sha256 = l.sha256)
+  ON CONFLICT (id) DO UPDATE SET delivered_at = excluded.delivered_at, failed_at = excluded.failed_at, error = excluded.error;
+-- What an interchange that went on waits for (its trigger is not running).
+UPDATE api.interchanges i SET acknowledgement_awaited_since = l.acknowledgement_awaited_since
+  FROM interchanges_later l WHERE l.id = i.id AND i.message_id IN (SELECT id FROM moved);
+SQL
+  if has api.messages_in_progress; then cat <<'SQL'; fi
+-- Which messages a step is working on: of those that came, and no more of those that went on.
+INSERT INTO api.messages_in_progress (message_id)
+  SELECT m.id FROM api.messages m JOIN fresh USING (id) WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
+  ON CONFLICT DO NOTHING;
+DELETE FROM api.messages_in_progress p USING api.messages m
+  WHERE m.id = p.message_id AND m.state NOT IN ('received', 'parsed', 'validated', 'mapped');
+SQL
+  cat <<'SQL'
 
 ALTER TABLE api.messages ENABLE TRIGGER USER;
 ALTER TABLE api.interchanges ENABLE TRIGGER USER;
@@ -261,27 +282,35 @@ SQL
 
 # The tables, the referenced before those that refer to them.
 tables=(api.archive_objects api.messages api.interchanges api.documents api.message_files
-  api.outputs api.output_files api.deliveries api.transitions api.audit_log api.reference_counters
-  api.tokens api.alert_acknowledgements worker.alert_sends connectors.file_failures)
+  api.acknowledgements api.outputs api.output_files api.deliveries api.transitions api.audit_log
+  api.reference_counters api.tokens api.alert_acknowledgements worker.alert_sends
+  connectors.file_failures)
 queues=(messages messages_dlq worker_events worker_events_dlq connectors_deliver connectors_deliver_dlq)
+# Made again from the others, above.
+made=(api.messages_in_progress)
 # The others stay as they were at the time recovered: the configuration, which is what a recovery
 # undoes; constants; what the services make again by themselves. A table or a queue that a migration
-# adds belongs to one list or the other (packages/service-kit/src/pitr-carry.script.test.ts).
+# adds belongs to one of these lists (packages/service-kit/src/pitr-carry.script.test.ts).
 # shellcheck disable=SC2034 # for the reader, and that test
 stay=(api.environments api.partners api.partner_identifiers api.endpoints api.endpoint_secrets
   api.mappings api.mapping_versions api.flows api.flow_mappings api.specifications
   api.alert_settings api.alert_tests api.retention_floors
   api.message_states api.state_moves api.enqueuing_moves
-  worker.schedules worker.archive_removals
+  worker.schedules worker.archive_removals worker.retention_progress worker.archive_watch
+  worker.archive_blind_times connectors.turns
   queue:worker_schedules queue:worker_schedules_dlq queue:worker_retention queue:worker_retention_dlq)
+# Of all these, the tables that came after this script: the database recovered may not have them.
+recent=(api.acknowledgements api.messages_in_progress worker.retention_progress worker.archive_watch
+  worker.archive_blind_times connectors.turns)
 
 # Libredi may have been upgraded since: the columns are compared, not a version.
 columns="SELECT coalesce(string_agg(format('%s.%s %s %s', c.table_schema, c.table_name, c.column_name, c.udt_name), ',' ORDER BY c.table_schema, c.table_name, c.ordinal_position), '')
-  FROM information_schema.columns c WHERE c.table_schema || '.' || c.table_name IN ($(printf "'%s', " "${tables[@]}")$(printf "'pgmq.q_%s', " "${queues[@]}")'')"
+  FROM information_schema.columns c WHERE c.table_schema || '.' || c.table_name IN ($(printf "'%s', " "${tables[@]}" "${made[@]}")$(printf "'pgmq.q_%s', " "${queues[@]}")'')"
 then=$(recovered --command="$columns")
 now=$(later --command="$columns")
+has() { [[ ,$then == *",$1 "* ]]; }
 for table in "${tables[@]}" "${queues[@]/#/pgmq.q_}"; do
-  [[ ,$then == *",$table "* ]] || fail "the recovered database has no table $table: what came after cannot be carried over. Give --forget, with --advance-numbering"
+  has "$table" || [[ " ${recent[*]} " == *" $table "* ]] || fail "the recovered database has no table $table: what came after cannot be carried over. Give --forget, with --advance-numbering"
 done
 # The migrations too, where they are recorded: one can change rows, such as the moves allowed.
 applied() {
@@ -292,6 +321,10 @@ then+=" $(applied recovered)"
 now+=" $(applied later)"
 [[ $then == "$now" ]] ||
   fail "Libredi was upgraded after that time, and its tables are not the same: what came after cannot be carried over. Give a time after the upgrade, or --forget, with --advance-numbering"
+
+present=()
+for table in "${tables[@]}"; do if has "$table"; then present+=("$table"); fi; done
+tables=("${present[@]}")
 
 now=$(later --command="SELECT pg_snapshot_xmax(pg_current_snapshot())")
 age=$((now - since + margin))

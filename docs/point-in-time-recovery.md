@@ -264,7 +264,7 @@ send it a second time, under another reference. So `--to` carries over, from the
 
 | Kept as it is now | As it was at the time recovered |
 | --- | --- |
-| The messages received since, and those of before that moved on: their state, history, interchanges, outputs and deliveries | The partners, endpoints, flows, mappings, alert settings |
+| The messages received since, and those of before that moved on: their state, history, interchanges, outputs, deliveries and acknowledgements | The partners, endpoints, flows, mappings, alert settings |
 | Their jobs: what waits goes on, what is done is not done again | The API tokens made since: they are gone, but for one that replaced another (a rotation) |
 | The counters of references | Everything of PostgreSQL that is not Libredi's messages, the SFTP gateway's users included |
 | A token revoked, a file under legal hold: they stay so | What was deleted since: it is back |

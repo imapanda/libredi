@@ -587,11 +587,27 @@ BEGIN
     api.apply_transition(m.id, 'validated', 'mapped', 'worker');
   PERFORM api.worker_record_output(m.id, '{}', file);
   reference := api.allocate_reference(m.environment_id, m.partner_id, 'interchange');
-  PERFORM api.worker_record_sent(m.id, 'SELLER', '14', 'BUYER', '14', reference);
+  -- It asks for an acknowledgement, where Libredi knows of that.
+  IF to_regclass('api.acknowledgements') IS NULL THEN
+    PERFORM api.worker_record_sent(m.id, 'SELLER', '14', 'BUYER', '14', reference);
+  ELSE
+    EXECUTE 'SELECT api.worker_record_sent(\$1, ''SELLER'', ''14'', ''BUYER'', ''14'', \$2, true)' USING m.id, reference;
+  END IF;
   PERFORM api.worker_mark_delivered(m.id, file -> 0 ->> 'sha256', now());
   PERFORM api.apply_transition(m.id, 'mapped', 'delivered', 'worker');
   RETURN reference;
+END \$\$;
+-- The sender of a message gets its CONTRL.
+CREATE FUNCTION public.is_answered(p_name text) RETURNS void LANGUAGE plpgsql AS \$\$
+DECLARE message uuid; hash text := encode(sha256(convert_to('answer to ' || p_name, 'UTF8')), 'hex');
+BEGIN
+  SELECT id INTO message FROM api.messages WHERE file_name = p_name;
+  PERFORM api.worker_record_acknowledgements_sent(message, jsonb_build_array(jsonb_build_object('sha256', hash, 'size', 1,
+    'fileName', p_name || '.contrl', 'position', 1, 'interchangeReference', 'THEIRS1', 'outcome', 'accepted', 'controlReference', 'OURS1')));
+  PERFORM api.worker_acknowledgement_result(message, hash, true, now());
 END \$\$;"
+# The tables of a later version of Libredi than the first that could be recovered.
+there() { [ "$(sql "SELECT to_regclass('$1') IS NOT NULL")" = t ]; }
 receive() { sql "SELECT public.arrives('$1', '${2:-Sample Retail}', '${3:-outbound}', '${4:-file $1}')" >/dev/null; }
 send() { sql "SELECT public.is_sent('$1')"; }
 # Everything Libredi knows of messages, with the ids: one line each.
@@ -603,6 +619,13 @@ known() {
     || '|' || coalesce((SELECT string_agg(j.msg_id || ':' || (j.message ->> 'type'), ',' ORDER BY j.msg_id) FROM pgmq.q_messages j WHERE j.message ->> 'messageId' = m.id::text), 'no job')
     || '|' || coalesce((SELECT string_agg(d.id || encode(d.edifact_sha256, 'hex') || encode(d.canonical_sha256, 'hex'), ',' ORDER BY d.id) FROM api.documents d WHERE d.message_id = m.id), 'no document')
     FROM api.messages m WHERE m.file_name = ANY ('{$1}') ORDER BY m.file_name"
+  if there api.messages_in_progress; then
+    sql "SELECT 'in progress: ' || m.file_name FROM api.messages_in_progress p JOIN api.messages m ON m.id = p.message_id WHERE m.file_name = ANY ('{$1}') ORDER BY 1"
+  fi
+  if there api.acknowledgements; then
+    sql "SELECT 'awaits an answer: ' || m.file_name || ' ' || i.acknowledgement_awaited_since FROM api.interchanges i JOIN api.messages m ON m.id = i.message_id WHERE i.acknowledgement_awaited_since IS NOT NULL AND m.file_name = ANY ('{$1}') ORDER BY 1"
+    sql "SELECT 'answer to ' || m.file_name || ' ' || to_jsonb(a) FROM api.acknowledgements a JOIN api.messages m ON m.id = a.message_id WHERE m.file_name = ANY ('{$1}') ORDER BY 1"
+  fi
 }
 audit() { sql "INSERT INTO api.audit_log (actor_kind, actor, action, entity_type, entity_id) VALUES ('user', 'sample-operator', '$1', '$2', '$3')"; }
 
@@ -614,6 +637,7 @@ documents() {
   sql "SELECT api.worker_record_documents(m.id, '$1', jsonb_build_array(jsonb_build_object('sha256', encode(sha256('$2'), 'hex'), 'size', 1, 'messageType', 'DESADV'))) FROM api.messages m WHERE file_name = 'on-its-way'" >/dev/null
 }
 documents edifact read
+receive answered-since "Sample Retail" inbound
 receive deleted-and-sent-again "Sample Retail" inbound
 receive deleted-after-its-step
 sql "INSERT INTO api.tokens (id, name, role, secret_hash, created_at) VALUES ('t1', 'sample-old-token', 'admin', repeat('a', 64), now()), ('t0', 'sample-rotated', 'operator', repeat('0', 64), now())"
@@ -628,6 +652,7 @@ went_on=$(send on-its-way)
 receive arrived-since
 receive arrived-and-sent
 arrived_and_sent=$(send arrived-and-sent)
+if there api.acknowledgements; then sql "SELECT public.is_answered('answered-since')" >/dev/null; fi
 sql "INSERT INTO api.partners (environment_id, name) SELECT id, 'Sample Tomorrow' FROM api.environments WHERE key = 'sample'"
 tomorrow=$(sql "SELECT id FROM api.partners WHERE name = 'Sample Tomorrow'")
 audit partner.create partner "$tomorrow"
@@ -649,14 +674,21 @@ sql "DELETE FROM api.messages WHERE file_name = 'deleted-after-its-step'"
 sql "UPDATE api.messages SET state = 'failed', error = '{\"code\": \"BY_HAND\"}' WHERE file_name = 'sent-before'"
 sql "SELECT pgmq.send('connectors_deliver', '{\"type\": \"transport.deliver\", \"payload\": {\"endpoint\": \"partner-in\", \"fileName\": \"under-way.edi\"}}')" >/dev/null
 sql "SELECT * FROM pgmq.read('connectors_deliver', 30, 1)" >/dev/null
-after_moment=$(known on-its-way,arrived-since,arrived-and-sent)
-[ "$(echo "$after_moment" | grep -c 'no document$')" = 2 ] || die "the document of the test"
+since=answered-since,arrived-and-sent,arrived-since,on-its-way
+after_moment=$(known "$since")
+[ "$(echo "$after_moment" | grep -c 'no document$')" = 3 ] || die "the document of the test"
+if there api.acknowledgements; then
+  [ "$(echo "$after_moment" | grep -c '^awaits an answer: \|^answer to ')" = 3 ] || die "the acknowledgements of the test: $after_moment"
+fi
+if there api.messages_in_progress; then
+  [ "$(echo "$after_moment" | grep -c '^in progress: ')" = 2 ] || die "the messages in progress of the test: $after_moment"
+fi
 next=$(counter)
 close_log
 # shellcheck disable=SC2086
 must scripts/pitr-restore.sh --to "$moment" $signer $sign $identity --yes
 cp "$work/out" "$work/report"
-[ "$(known on-its-way,arrived-since,arrived-and-sent)" = "$after_moment" ] || { known on-its-way,arrived-since,arrived-and-sent >&2; die "what the gateway did since is not what it was"; }
+[ "$(known "$since")" = "$after_moment" ] || { known "$since" >&2; die "what the gateway did since is not what it was"; }
 ok "the messages received or sent since ($went_on, $arrived_and_sent) are as they were, with their references, outputs and jobs: nothing is sent twice, nothing is lost"
 [ "$(known sent-before)" = "$before_moment" ] || die "a state written by hand since is carried over"
 ok "a message that was changed by hand is as it was before"
