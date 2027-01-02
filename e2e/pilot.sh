@@ -133,6 +133,10 @@ pilot_reached() {
 }
 # pilot_sent <message id>: the control reference of the interchange a message became.
 pilot_sent() { query "SELECT control_reference FROM api.interchanges WHERE message_id = '$1' AND direction = 'outbound'"; }
+# pilot_file <message id>: the name of the file it was delivered as, which says test or not.
+pilot_file() {
+  query "SELECT f.file_name FROM api.output_files f JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = '$1'"
+}
 pilot_count() { query "SELECT count(*) FROM api.messages m LEFT JOIN api.endpoints e ON e.id = m.endpoint_id WHERE $1"; }
 pilot_exists() { [ -e "$work/$1" ]; }
 pilot_gone() { [ ! -e "$work/$1" ]; }
@@ -205,8 +209,8 @@ pilot_despatch() {
   pilot_id=$(pilot_message "des-$4-$5.csv")
   pilot_until 60 "the despatch $5 of $4 delivered" pilot_reached "$pilot_id" delivered
   pilot_ref=$(pilot_sent "$pilot_id")
-  produced "pilot/$1/in/$pilot_ref.edi" >"$work/pilot/desadv.edi"
-  grep -q "^UNB+UNOC:3+9520000000035:14+$3:14+[0-9:]*+$pilot_ref++++1'" "$work/pilot/desadv.edi" ||
+  produced "pilot/$1/in/$(pilot_file "$pilot_id")" >"$work/pilot/desadv.edi"
+  grep -q "^UNB+UNOC:3+9520000000035:14+$3:14+[0-9:]*+$pilot_ref++++1\(++1\)\{0,1\}'" "$work/pilot/desadv.edi" ||
     pilot_fail "$pilot_ref.edi is not the interchange $pilot_ref to $3 that asks for a CONTRL"
   grep -q "^BGM+351+DES-$4-$5+9'" "$work/pilot/desadv.edi" || pilot_fail "$pilot_ref.edi is not the despatch DES-$4-$5"
 }
@@ -309,7 +313,7 @@ pilot_refused() {
   pilot_until 60 "the replay delivered" pilot_reached "$pilot_id" delivered
   pilot_ref=$(pilot_sent "$pilot_id")
   [ "$pilot_ref" != "$pilot_refused_ref" ] || pilot_fail "The replay went out under the number of the refused interchange"
-  produced "pilot/sftp/in/$pilot_ref.edi" >"$work/pilot/desadv.edi"
+  produced "pilot/sftp/in/$(pilot_file "$pilot_id")" >"$work/pilot/desadv.edi"
   pilot_answer pilot/sftp/out PS3
   pilot_until 60 "the replay acknowledged" pilot_reached "$pilot_id" acknowledged
   [ "$(pilot_state "$pilot_refused_id")" = failed ] || pilot_fail "The refused despatch changed state"
