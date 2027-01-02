@@ -179,8 +179,8 @@ In this order; each step is a page of its own:
 Production has no switch for one flow yet
 ([#782](https://github.com/imapanda/libredi/issues/782)). What holds the files, and loses none:
 
-**Everything, now.** The files go on arriving and wait in their queues; nothing is mapped and nothing
-leaves:
+**Everything, now.** Nothing is mapped and nothing leaves. The files that partners and the ERP send
+wait where they put them, and those the api had taken wait in their queues:
 
 ```bash
 docker compose stop worker connectors
@@ -192,13 +192,16 @@ fires meanwhile.
 **One flow: hold what it starts from**, in `config/connectors/connectors.json`, then
 `docker compose restart connectors`. What was received before goes on to its end.
 
-- Files uploaded to the SFTP gateway: take its user out of `sftpGateway.endpoints`. The uploads wait
-  in the user's `in/.waiting/`, and the alert `LibrediIntakeRefused` fires.
-- A drop folder, a partner's server or a mailbox: take its entry out of `endpoints`. The files wait
-  where they are.
+- **Files uploaded to the SFTP gateway**: give its user, in `sftpGateway.endpoints`, the name of an
+  endpoint that the api does not have (`"retail": "on-hold"`). The api refuses it, the uploads wait
+  in the user's `in/.waiting/`, and the alert `LibrediIntakeRefused` fires. Taking the user out of
+  the list is not enough: with an empty list, every upload goes through the endpoint `sftp-gateway`.
+- **A partner's server, or a drop folder**: take out the `poll` of its entry, and leave the rest,
+  which may be where other files go. The files wait where they are.
+- **A mailbox**: take out its entry, which only receives. The mails wait, unread.
 
-Put it back, restart the connectors, and the files are taken. **Do not disable the flow** to hold its
-files: those that arrive meanwhile fail without a flow, and cannot be replayed
+Put back what you took out, restart the connectors, and the files are taken. **Do not disable the
+flow** to hold its files: those that arrive meanwhile fail without a flow, and cannot be replayed
 ([#680](https://github.com/imapanda/libredi/issues/680)).
 
 ## Take back a promotion
@@ -207,10 +210,11 @@ Nothing keeps the flow that a promotion replaced: the audit log has the versions
 not its ERP format, its envelope or its endpoints
 ([#782](https://github.com/imapanda/libredi/issues/782)). So **keep the folder of each flow in a Git
 repository of your own**, and mark the commit of each promotion. To go back, import that commit into
-test and promote it, as any change ([partner onboarding](partner-onboarding.md#7-put-it-in-test-and-promote-it)):
+test and promote it, as any change
+([partner onboarding](partner-onboarding.md#7-put-it-in-test-and-promote-it)):
 
 ```bash
-git -C flows checkout promoted-2027-01-15 -- retailer-orders      # your repository, the mark of the last good one
+git -C flows checkout promoted-2027-01-15 -- retailer-orders      # the mark of the last good one
 LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libredi flow import \
   "$PWD/flows/retailer-orders/flow.yaml" --api http://127.0.0.1:8080/api \
   --partner 'Sample Retail' --source retailer-sftp --destination erp-orders

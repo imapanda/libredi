@@ -217,8 +217,9 @@ check them against checksums kept elsewhere.
 Someone sends as the partner, or the partner's own system is compromised.
 
 1. **Stop the intake** from it. Over the SFTP gateway, disable its gateway user (above), which also
-   closes its open sessions. From its servers or mailbox, remove the `poll` of the endpoints that
-   reach them from `config/connectors/connectors.json` and restart the connectors
+   closes its open sessions. From its servers, remove the `poll` of the endpoints that reach them from
+   `config/connectors/connectors.json`, and for a mailbox its whole entry (a mailbox without `poll`
+   keeps the connectors from starting), then restart the connectors
    (`docker compose restart connectors`), and disable those endpoints in the api
    (`PATCH /api/environments/<env>/endpoints/<id>` with `{"enabled": false}`, or the console),
    which then refuses a polled file that names them.
