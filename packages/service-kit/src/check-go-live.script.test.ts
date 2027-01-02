@@ -40,6 +40,9 @@ stub(
   `rows() { printf '%s' "$1" | tr '\\n' '\\000'; }
 case "$*" in
   "compose config --services") printf '%s\\n' $STUB_SERVICES ;;
+  "compose config --format json")
+    [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1
+    printf '{"services":{"connectors":{"environment":{"LIBREDI_SEAL_PRIVATE_KEYS":"the-private-keys"%s}}}}' "\${STUB_SHADOW:-}" ;;
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
@@ -244,6 +247,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.err).toBe("");
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain("    ok       api: 1 running, healthy");
+    expect(run.out).toContain("ok       shadow mode is off");
     expect(run.out).toContain("ok       https://edi.pilot.invalid answers, with a certificate");
     expect(run.out).toContain("ok       HSTS is sent");
     expect(run.out).toContain("ok       http://edi.pilot.invalid is sent to HTTPS");
@@ -325,26 +329,40 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).not.toContain("\u001b");
   });
 
-  it("says when the newest backup is not signed, has no encryption line, or is missing", () => {
+  it("refuses a go-live in shadow mode, and one it cannot tell the mode of", () => {
+    const on = check({ STUB_SHADOW: ',"LIBREDI_SHADOW_DIR":"/var/lib/libredi/shadow"' });
+    expect(on.status).toBe(1);
+    expect(problems(on.out)).toEqual([expect.stringContaining("shadow mode is on")]);
+    expect(on.out + on.err).not.toContain("the-private-keys");
+    const unknown = check({ STUB_CONFIG_FAILS: "1" });
+    expect(problems(unknown.out)).toEqual([
+      expect.stringContaining("cannot tell whether shadow mode is on"),
+    ]);
+  });
+
+  it("says when the newest backup is not signed, and when HSTS is not sent", () => {
     backup(
       "libredi-2030-10-15",
       "2030-10-15T02:15:00Z",
       "encryption: age, to the public keys:\n  age1only",
       false,
     );
-    let run = check({ STUB_HSTS: "x-content-type-options: nosniff" });
+    const run = check({ STUB_HSTS: "x-content-type-options: nosniff" });
     expect(problems(run.out)).toEqual([
       "https://edi.pilot.invalid sends no HSTS (LIBREDI_HSTS_MAX_AGE, docs/operations.md#before-exposing-the-stack)",
       "the newest backup, libredi-2030-10-15, is not signed: give backup.sh --sign-key (docs/backup.md#the-keys)",
     ]);
     expect(run.status).toBe(1);
+  });
 
+  it("says when the newest backup has no encryption line", () => {
     backup("libredi-2030-10-16", "2030-10-16T02:15:00Z", "", true);
-    run = check();
-    expect(problems(run.out)).toEqual([
+    expect(problems(check().out)).toEqual([
       "the newest backup, libredi-2030-10-16, is not encrypted to a public key: give backup.sh --recipients (docs/backup.md#the-keys)",
     ]);
+  });
 
+  it("says when there is no backup", () => {
     rmSync(backups, { recursive: true });
     mkdirSync(backups);
     expect(problems(check().out)).toEqual([
@@ -429,33 +447,41 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     ]);
   });
 
-  it("takes the alert settings saved on the console over the file's", () => {
+  it("takes the alert settings saved on the console when the file has none", () => {
     rmSync(join(install, "config/alerts/alerts.json"));
-    let run = check({ STUB_SAVED_ALERTS: "2|0" });
+    const run = check({ STUB_SAVED_ALERTS: "2|0" });
     expect(problems(run.out)).toEqual([]);
     expect(run.out).toContain(
       "ok       the alerts of production go to 2 channels (saved on the console)",
     );
-    // Saved with no channel, they turn the alerts off even where the file has channels.
+  });
+
+  it.each([
+    [
+      "with no channel, which turns the alerts off",
+      { STUB_SAVED_ALERTS: "0|0" },
+      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
+    ],
+    [
+      "that still send to the example's addresses",
+      { STUB_SAVED_ALERTS: "1|1" },
+      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
+    ],
+    [
+      "that cannot be read",
+      { STUB_SAVED_FAILS: "1" },
+      "cannot read the alert settings saved on the console (api.alert_settings)",
+    ],
+  ])("takes the alert settings saved on the console over the file's: %s", (_what, env, problem) => {
+    const channels = [{ type: "email", to: ["a@b.invalid"] }];
     writeFileSync(
       join(install, "config/alerts/alerts.json"),
-      JSON.stringify({
-        environments: { production: { channels: [{ type: "email", to: ["a@b.invalid"] }] } },
-      }),
+      JSON.stringify({ environments: { production: { channels } } }),
     );
-    expect(problems(check({ STUB_SAVED_ALERTS: "0|0" }).out)).toEqual([
-      "the alert settings of production saved on the console have no channel: they turn its alerts off, whatever ./config/alerts/alerts.json says (docs/operations.md#alerts)",
-    ]);
-    expect(problems(check({ STUB_SAVED_ALERTS: "1|1" }).out)).toEqual([
-      "the alert settings of production saved on the console still send to the example's addresses (example.org)",
-    ]);
-    run = check({ STUB_SAVED_FAILS: "1" });
-    expect(problems(run.out)).toEqual([
-      "cannot read the alert settings saved on the console (api.alert_settings)",
-    ]);
-    expect(run.out).toContain(
-      "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)",
-    );
+    const run = check(env);
+    expect(problems(run.out)).toEqual([problem]);
+    const file = "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)";
+    expect(run.out.includes(file)).toBe("STUB_SAVED_FAILS" in env);
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {
@@ -486,10 +512,15 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("note     SFTPGO_ADMIN_PASSWORD is still in .env");
     expect(run.out).toMatch(/3 problems to fix before real traffic\n$/);
     expect(run.status).toBe(1);
+  });
 
+  it("notes a gateway without users", () => {
     expect(check({ STUB_SFTP_USERS: "" }).out).toContain(
       "note     the gateway has no active user yet",
     );
+  });
+
+  it("says when it cannot read the gateway's users", () => {
     expect(problems(check({ STUB_SFTP_FAILS: "1" }).out)).toEqual([
       "cannot read the gateway's users (database sftpgo)",
     ]);
@@ -610,7 +641,7 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([]);
   });
 
-  it("names what is wrong with the sweeper of the gateway", () => {
+  it("says when the gateway has no sweeper", () => {
     const { sweep: _, ...noSweep } = CONNECTORS.sftpGateway;
     writeFileSync(
       join(install, "config/connectors/connectors.json"),
@@ -619,8 +650,9 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(check().out)).toEqual([
       "no sweeper (sftpGateway.sweep of ./config/connectors/connectors.json): a file whose hook call failed stays in in/ unseen (docs/sftp-gateway.md#files-left-in-in)",
     ]);
+  });
 
-    writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
+  it("says when the sweeper's key and its account are missing", () => {
     rmSync(join(install, "config/secrets/sftpgo-api-key"));
     const noAccount = check({ STUB_SFTP_USERS: `${homed("retail|0|1|2|1|0|1||0|0|")}\n` });
     expect(problems(noAccount.out)).toEqual([
