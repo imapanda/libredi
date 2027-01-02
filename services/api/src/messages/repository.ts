@@ -47,8 +47,8 @@ export interface Delivering extends TakenOver {
 /**
  * Why a replay of a message would deliver orders that were delivered, or are on their way, a second
  * time (#665, #686): undefined when it would not. `others` are the messages of the same file, by
- * replays, the newest first, without those the message itself replays: somebody asked for this one
- * after them.
+ * replays, the newest first. Those the message itself replays are left out, since somebody asked for
+ * this one after them, unless they were delivered later (a dead letter sent again).
  */
 export function deliversAgain(
   message: Delivering & { readonly errorCode: string | undefined },
@@ -60,6 +60,12 @@ export function deliversAgain(
   }
   if (message.state !== "failed" && message.state !== "duplicate") {
     return `The message was ${message.state}.`;
+  }
+  if (message.errorCode === "CONTRL_REJECTED") {
+    return "Its file was delivered, and the partner refused it.";
+  }
+  if (message.errorCode === "UNCONFIRMED") {
+    return "The server that took its file did not say whether it kept it: it may have arrived.";
   }
   if (message.inPart) return "Some of its files were delivered before it failed.";
   if (other !== undefined) {
@@ -116,8 +122,12 @@ export const REPLAYABLE_STATES: readonly MessageState[] = [
  * Whether a message is a partner's acknowledgement (CONTRL) that could not be read: the worker
  * reads one without a flow, so it is replayed without one (#680).
  */
-export const isUnreadAcknowledgement = (message: Pick<StoredMessage, "error">): boolean =>
-  message.error?.code.startsWith("CONTRL") ?? false;
+export const isUnreadAcknowledgement = ({
+  direction,
+  error,
+}: Pick<StoredMessage, "direction" | "error">): boolean =>
+  // Outbound, CONTRL_REJECTED is an interchange of ours that the partner refused.
+  direction === "inbound" && (error?.code.startsWith("CONTRL_") ?? false);
 
 /**
  * A replay the rules refuse: no such message (404), a key used for another message or a state that
@@ -480,7 +490,13 @@ export class MemoryMessageRepository implements MessageRepository {
       before.add(original.id);
       root = original;
     }
-    const others = this.#after(root.id).filter(({ id }) => id !== message.id && !before.has(id));
+    const deliveredSince = ({ id }: StoredMessage) =>
+      (this.#histories.get(id)?.transitions ?? []).some(
+        ({ to, at }) => to === "delivered" && at > message.receivedAt,
+      );
+    const others = [root, ...this.#after(root.id)].filter(
+      (other) => other.id !== message.id && (!before.has(other.id) || deliveredSince(other)),
+    );
     return deliversAgain(
       { ...this.#delivering(message), errorCode: message.error?.code },
       others.sort((a, b) => (a.id < b.id ? 1 : -1)).map((other) => this.#delivering(other)),

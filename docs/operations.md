@@ -13,8 +13,8 @@ and what to do when a token, a credential or a key leaks:
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
@@ -629,12 +629,14 @@ segment and what to do (#335); the codes and what to do are in
 
    **No file is delivered twice by mistake.** A replay that would deliver again what was delivered,
    or is on its way, is refused with 409 (`WOULD_DELIVER_AGAIN`) unless the request asks for it
-   (`"deliverAgain": true`; the console asks you to confirm): the message was delivered or
-   acknowledged, a replay of it went through or is still running, or some of its interchanges were
-   received already in another message
+   (`"deliverAgain": true`; the console asks): the message was delivered or acknowledged, or its
+   partner refused it after the delivery (`CONTRL_REJECTED`), a part of its files arrived before
+   another failed it, a replay of it went through or is still running, or some of its interchanges
+   were received already in another message
    ([`INTERCHANGE_RECEIVED_ALREADY`](validation-errors.md#interchange_received_already)). A replayed
-   message stays `failed`: the api shows which message took it over, and its state, in `replay`.
-   Replaying the same list again the next day so replays only what still waits.
+   message stays `failed`: the list and the api (`replay`) show which message took it over, and its
+   state. So *Messages*, state `failed`, select all, *Replay* may be done again the next day: "all"
+   leaves out what was replayed, and the api refuses the rest one by one.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version

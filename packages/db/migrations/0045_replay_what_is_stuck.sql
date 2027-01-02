@@ -96,7 +96,7 @@ BEGIN
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
     -- An acknowledgement (CONTRL) is read without a flow. Nothing else is.
-    IF message.error->>'code' IS NULL OR message.error->>'code' NOT LIKE 'CONTRL%' THEN
+    IF message.direction <> 'inbound' OR NOT coalesce(message.error->>'code', '') ^@ 'CONTRL_' THEN
       RAISE EXCEPTION 'message % has no flow: name the one that handles it', p_message_id
         USING ERRCODE = 'invalid_parameter_value';
     END IF;

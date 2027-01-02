@@ -2,8 +2,8 @@ import { partiesProblem } from "@libredi/edifact";
 import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
 import { endpointMaxFileBytes } from "../messages/partner-limits.ts";
 import type { KnownEndpoint, KnownPartner } from "../messages/ports.ts";
+import { MappingChecker } from "./document-checker.ts";
 import {
-  checkMappingDocument,
   type FixtureResult,
   type FixtureRunner,
   lowConfidenceFields,
@@ -318,6 +318,7 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
 export class ConfigurationService {
   readonly #repository: ConfigurationRepository;
   readonly #fixtures: FixtureRunner;
+  readonly #checker: MappingChecker;
   readonly #environments: readonly Environment[];
   readonly #now: () => Date;
 
@@ -325,12 +326,14 @@ export class ConfigurationService {
     options: {
       repository?: ConfigurationRepository;
       fixtures?: FixtureRunner;
+      checker?: MappingChecker;
       environments?: readonly Environment[];
       now?: () => Date;
     } = {},
   ) {
     this.#repository = options.repository ?? new InMemoryConfigurationRepository();
     this.#fixtures = options.fixtures ?? new PooledFixtureRunner();
+    this.#checker = options.checker ?? new MappingChecker();
     this.#environments = options.environments ?? DEFAULT_ENVIRONMENTS;
     this.#now = options.now ?? (() => new Date());
   }
@@ -362,9 +365,14 @@ export class ConfigurationService {
     return partner === undefined ? undefined : { active: partner.active };
   }
 
-  /** Stops the workers that run fixtures; the app calls it when it closes. */
+  /** Stops the workers that check mappings and run fixtures; the app calls it when it closes. */
   async close(): Promise<void> {
-    await this.#fixtures.close?.();
+    await Promise.all([this.#fixtures.close?.(), this.#checker.close()]);
+  }
+
+  /** The value of a mapping file in YAML, to add as a version. */
+  readMappingFile(yaml: string): Promise<unknown> {
+    return this.#checker.readYaml(yaml);
   }
 
   environments(): readonly Environment[] {
@@ -638,7 +646,7 @@ export class ConfigurationService {
 
   /** Adds a version, numbered after the last one. A version never changes once created. */
   async createVersion(mappingId: string, document: Readonly<Record<string, unknown>>) {
-    checkMappingDocument(document);
+    await this.#checker.check(document);
     return this.#repository.transaction(async () => {
       await this.#repository.lockMapping(mappingId);
       const mapping = await this.#repository.getMapping(mappingId);
@@ -893,6 +901,7 @@ export class ConfigurationService {
     const destinationEndpoint = await endpointIn(flow.destinationEndpointId);
     // The CONTRLs of an inbound flow go to an endpoint its settings name (the worker sends them
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
+    let acknowledgementEndpoint: Endpoint | undefined;
     if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
       const acknowledgements = flow.settings["acknowledgements"];
       const named =
@@ -903,10 +912,13 @@ export class ConfigurationService {
         problems.push(
           "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
         );
-      } else if (!production.some((candidate) => candidate.name === named)) {
-        problems.push(
-          `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
-        );
+      } else {
+        acknowledgementEndpoint = production.find((candidate) => candidate.name === named);
+        if (acknowledgementEndpoint === undefined) {
+          problems.push(
+            `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
+          );
+        }
       }
     }
 
@@ -957,6 +969,7 @@ export class ConfigurationService {
       versions: versions.map(({ mappingId, version, sha256 }) => [mappingId, version, sha256]),
       sourceEndpoint: asItIs(sourceEndpoint),
       destinationEndpoint: asItIs(destinationEndpoint),
+      acknowledgementEndpoint: asItIs(acknowledgementEndpoint),
       partner:
         partner === undefined
           ? null
@@ -977,7 +990,15 @@ export class ConfigurationService {
           check.lowConfidence.length === 0 && check.fixtures.every((fixture) => fixture.passed),
       );
     const report: PromotionReport = { passed, digest, mappings: checks, problems, warnings };
-    return { report, versions, sourceEndpoint, destinationEndpoint, partner, replaced };
+    return {
+      report,
+      versions,
+      sourceEndpoint,
+      destinationEndpoint,
+      acknowledgementEndpoint,
+      partner,
+      replaced,
+    };
   }
 
   /**
@@ -1033,8 +1054,9 @@ export class ConfigurationService {
       await this.#repository.lockPartners(target);
       // Nor does the flow change before it is there, or an endpoint of production that it uses.
       await this.#repository.lockFlow(id);
-      for (const endpoint of [found.sourceEndpoint, found.destinationEndpoint]) {
-        if (endpoint !== null) await this.#repository.lockEndpoint(endpoint.id);
+      const { sourceEndpoint, destinationEndpoint, acknowledgementEndpoint } = found;
+      for (const endpoint of [sourceEndpoint, destinationEndpoint, acknowledgementEndpoint]) {
+        if (endpoint != null) await this.#repository.lockEndpoint(endpoint.id);
       }
       const flow = await this.#repository.getFlow(source, id);
       if (flow === undefined) throw notFound("flow");

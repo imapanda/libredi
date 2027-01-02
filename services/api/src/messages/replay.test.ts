@@ -212,6 +212,15 @@ describe("replaying a message", () => {
       ],
     });
     await refused(IN_PART, /Some of its files were delivered before it failed\./);
+    for (const [code, why] of [
+      ["CONTRL_REJECTED", /was delivered, and the partner refused it\./],
+      ["UNCONFIRMED", /did not say whether it kept it: it may have arrived\./],
+    ] as const) {
+      const id = `01900000-0000-7000-8000-${code.length.toString().padStart(12, "0")}`;
+      await messages.insert(message({ id, direction: "outbound", error: { code, message: "x" } }));
+      messages.setFlow(id, "1");
+      await refused(id, why);
+    }
     await refused(PARTLY, /received already, in another message or twice/);
     expect((await audit.list({ limit: 1 })).items[0]).toMatchObject({ outcome: "refused" });
 
@@ -253,6 +262,17 @@ describe("replaying a message", () => {
     await moved(resent.id, "failed");
     const third = await replay("test", resent.id, chosen);
     expect(third.statusCode).toBe(201);
+    // Unless it was delivered since, as by its dead letter sent again.
+    await moved(third.json().id, "failed");
+    const at = new Date(Date.now() + 1_000);
+    const late = { from: "failed", to: "delivered", at, component: "worker" } as const;
+    messages.recordHistory(DELIVERED, {
+      transitions: [{ ...late, flowId: null, mappingVersions: [], error: null }],
+    });
+    await refused(
+      third.json().id,
+      new RegExp(`Message ${DELIVERED}, of the same file, is delivered`),
+    );
     const list = await app.inject({
       url: "/messages?environment=test",
       headers: { authorization: `Bearer ${admin}` },
@@ -261,7 +281,7 @@ describe("replaying a message", () => {
       list.json().items.map((item: { id: string; replay: unknown }) => [item.id, item.replay]),
     );
     expect(replays.get(FAILED)).toEqual({ id: wanted.json().id, state: "received" });
-    expect(replays.get(DELIVERED)).toEqual({ id: third.json().id, state: "received" });
+    expect(replays.get(DELIVERED)).toEqual({ id: third.json().id, state: "failed" });
     expect(replays.get(ACKNOWLEDGED)).toBeNull();
   });
 
