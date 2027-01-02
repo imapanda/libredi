@@ -1,14 +1,24 @@
 package service
 
 import (
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+	"github.com/imapanda/libredi/services/connectors/internal/webhook"
 )
 
 // #425: in the marker mode, a retry after a stop between the file and its marker writes the
@@ -106,5 +116,36 @@ func TestMailMessageIDIsTheDeliveryKey(t *testing.T) {
 	}
 	if m.MessageID != deliveryKey(d)+"@connectors.libredi" {
 		t.Fatalf("Message-ID %q, want the delivery's key", m.MessageID)
+	}
+}
+
+// #707: a failed delivery says what an operator must do about it, with the codes of the connection
+// test, and never what the partner's server wrote.
+func TestTheCodesOfAFailedDelivery(t *testing.T) {
+	for want, err := range map[string]error{
+		"HOST_KEY_MISMATCH":     fmt.Errorf("connect: %w for partner.example", remote.ErrHostKey),
+		"TLS_UNTRUSTED":         fmt.Errorf("dial: %w", x509.UnknownAuthorityError{}),
+		"AUTHENTICATION_FAILED": retry.Permanent(fmt.Errorf("%w: secret of the partner", remote.ErrAuthentication)),
+		"FOLDER_MISSING":        retry.Permanent(fmt.Errorf("create /in/secret.edi: %w", fs.ErrNotExist)),
+		"PERMISSION_DENIED":     &fs.PathError{Op: "open", Path: "/srv/secret", Err: syscall.EACCES},
+		"DISK_FULL":             &fs.PathError{Op: "write", Path: "/srv/secret", Err: syscall.ENOSPC},
+		"UNAVAILABLE":           fmt.Errorf("webhook: %w", webhook.StatusError{Status: 503}),
+		"REJECTED":              retry.Permanent(webhook.StatusError{Status: 400}),
+		"UNREACHABLE":           errors.New("dial tcp: connection refused by secret.example"),
+		"WORKER_STOPPED":        &obs.PanicError{Value: "secret"},
+		"UNCONFIRMED":           retry.Permanent(fmt.Errorf("%w: %w", jobs.ErrInterrupted, &obs.PanicError{Value: "secret"})),
+	} {
+		got := classify(err)
+		if got.Code != want {
+			t.Errorf("%v: %s, want %s", err, got.Code, want)
+		}
+		if strings.Contains(got.Message, "secret") || strings.Contains(got.Message, "example") {
+			t.Errorf("%s: the message quotes the error: %s", want, got.Message)
+		}
+	}
+	for status, text := range map[int]string{503: "HTTP 503", 429: "HTTP 429", 400: "HTTP 400"} {
+		if got := classify(webhook.StatusError{Status: status}); !strings.Contains(got.Message, text) {
+			t.Errorf("%d: %s", status, got.Message)
+		}
 	}
 }
