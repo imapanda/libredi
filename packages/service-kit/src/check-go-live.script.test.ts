@@ -500,6 +500,16 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("ok       2 active users log in with keys only");
   });
 
+  it("says so of the HTTPS proxy too", () => {
+    const run = check({
+      STUB_SERVICES: "postgres migrate api worker connectors sftp-gateway",
+      STUB_STRAY: "proxy-tls",
+    });
+    expect(problems(run.out)).toEqual([
+      expect.stringMatching(/^the HTTPS proxy was started with a profile that \.env does not name/),
+    ]);
+  });
+
   it.skipIf(process.getuid?.() === 0)(
     "says which files it could not read, and not that none holds an age private key",
     () => {

@@ -101,14 +101,17 @@ query() {
 services=$(compose config --services 2>/dev/null || true)
 # A gateway started with a profile that .env does not name: checked all the same (section 7).
 stray=""
-if ! printf '%s\n' "$services" | grep -qx sftp-gateway &&
-  compose ps --all --format '{{.Service}}' 2>/dev/null | grep -qx sftp-gateway; then
-  stray=1
-  profiles=${COMPOSE_PROFILES:-$(setting COMPOSE_PROFILES)}
-  export COMPOSE_PROFILES="${profiles:+$profiles,}sftp"
-  services="$services
-sftp-gateway"
-fi
+for pair in sftp-gateway:sftp proxy-tls:tls; do
+  service=${pair%:*}
+  if ! printf '%s\n' "$services" | grep -qx "$service" &&
+    compose ps --all --format '{{.Service}}' 2>/dev/null | grep -qx "$service"; then
+    stray="$stray $service"
+    profiles=${COMPOSE_PROFILES:-$(setting COMPOSE_PROFILES)}
+    export COMPOSE_PROFILES="${profiles:+$profiles,}${pair#*:}"
+    services="$services
+$service"
+  fi
+done
 database=""
 compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 && database=1
 
@@ -138,6 +141,11 @@ fi
 # HSTS, and sends HTTP to HTTPS; nothing else is published on every address.
 section "2. DNS, HTTPS and published ports"
 domain=$(setting LIBREDI_DOMAIN)
+case "$stray" in
+  *proxy-tls*)
+    problem "the HTTPS proxy was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is. Set COMPOSE_PROFILES=tls in .env, beside the others (docs/install.md#dns-and-https)"
+    ;;
+esac
 case "$domain" in
   "")
     note "no LIBREDI_DOMAIN in .env (install.sh --domain): the stack is published by a front of your own"
@@ -486,8 +494,11 @@ section "7. SFTP gateway"
 if ! printf '%s\n' "$services" | grep -qx sftp-gateway; then
   note "no SFTP gateway in this stack"
 else
-  [ -z "$stray" ] ||
-    problem "the SFTP gateway was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is, with its old image and password. Set COMPOSE_PROFILES=sftp in .env, or remove it if it is no longer used (docs/sftp-gateway.md#running-it-with-compose)"
+  case "$stray" in
+    *sftp-gateway*)
+      problem "the SFTP gateway was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is, with its old image and password. Set COMPOSE_PROFILES=sftp in .env, or remove it if it is no longer used (docs/sftp-gateway.md#running-it-with-compose)"
+      ;;
+  esac
   # Its admin API, whatever the database answers.
   admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
   case "$admin" in

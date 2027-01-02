@@ -146,7 +146,7 @@ owned .env .rotation
 # One writer of .env at a time (scripts/new-admin-token.sh takes this lock too): two would write it over
 # each other. The lock goes with the process.
 exec 9>.rotation/lock
-flock -n 9 || fail "another rotation is running, or scripts/new-admin-token.sh"
+flock -w 5 9 || fail "another rotation is running, or scripts/new-admin-token.sh"
 owned .env .rotation/lock
 # In this folder, and not in /tmp: it holds secrets, and a run that was killed leaves it, for the next
 # one to remove (and .env.new, which only the holder of the lock writes).
@@ -154,7 +154,7 @@ rm -rf .rotation/work.* .env.new 2>/dev/null || true
 # Another rotation, or this one, stopped before its end.
 unfinished() { find .rotation -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' | grep -q .; }
 # The counts of containers that nobody takes up any more say nothing.
-unfinished || [ -n "$(find .rotation/replicas -mmin -1440 2>/dev/null)" ] || rm -f .rotation/replicas
+unfinished || rm -f .rotation/replicas
 work=$(mktemp -d "$PWD/.rotation/work.XXXXXX") || fail "cannot write in .rotation: is the disk full?"
 trap 'rm -rf "$work"' EXIT
 on_signals() {
@@ -217,9 +217,8 @@ under_way() {
 }
 end() {
   rm -f ".rotation/$what"
-  forget_replicas
+  unfinished || rm -f .rotation/replicas
 }
-forget_replicas() { unfinished || rm -f .rotation/replicas; }
 # Sets in .env every NAME=value of a file, in one step: a reader of .env sees all of the old values or
 # all of the new ones. No value goes on a command line, which ps shows to every user.
 put_settings() {
@@ -345,7 +344,11 @@ database_passwords() {
   # which writes the statement of an error.
   step "Changing them in PostgreSQL, and starting the services again with them: let this end"
   trap '' HUP INT
-  ! command -v setsid >/dev/null 2>&1 || ! setsid --wait true 2>/dev/null || guarded="setsid --wait"
+  if setsid --wait true 2>/dev/null; then
+    guarded="setsid --wait"
+  else
+    echo "rotate: this machine has no setsid --wait: do not press Ctrl-C, nor close this terminal, until the next step" >&2
+  fi
   {
     echo "SET log_statement = 'none'; SET log_min_error_statement = 'panic'; SET log_min_duration_statement = -1;"
     echo "SET password_encryption = 'scram-sha-256';"
@@ -503,8 +506,9 @@ connectors_token() {
   step "Revoking the old one ($old)"
   status=$(ask DELETE "/tokens/$old" "$work/admin")
   case "$status" in 204 | 404) ;; *) fail "the api answers $status to the revocation of $old" ;; esac
+  # One that the api could not have taken, with a space at its end for example, needs no trial.
   before SECRET >"$work/old-token"
-  if [ -s "$work/old-token" ] && [ "$(before SECRET)" != "$(pending SECRET)" ]; then
+  if grep -qxE 'libredi_[0-9a-f]{16}_[A-Za-z0-9_-]+' "$work/old-token" && [ "$(before SECRET)" != "$(pending SECRET)" ]; then
     bearer "$work/old-token" >"$work/revoked"
     status=$(ask GET /auth/me "$work/revoked")
     [ "$status" = 401 ] || fail "the api answers $status to the old token, and not 401"
@@ -532,7 +536,8 @@ sealing_keys() {
     if [ "$current" = "$keys" ]; then
       # A run stopped after it wrote .env left the connectors with the old keys.
       up
-      forget_replicas
+      what=sealing-keys-finish
+      end
       echo "Nothing to do: .env holds one sealing key, $id."
       return 0
     fi
@@ -543,11 +548,12 @@ sealing_keys() {
       fail "the backups made before the rotation hold secrets that only the old keys open (${old% }). Copy LIBREDI_SEAL_PRIVATE_KEYS of .env to your password manager, for as long as you keep those backups, then add --old-keys-kept"
     fi
     step "Removing the old private keys from .env: ${old% }"
-    keep_replicas
+    what=sealing-keys-finish
+    echo "COMMAND=sealing-keys --finish --old-keys-kept" | begin
     printf 'LIBREDI_SEAL_PRIVATE_KEYS=%s\n' "$current" >"$work/settings"
     put_settings "$work/settings"
     up
-    forget_replicas
+    end
     echo "Done: .env holds one sealing key, $id."
     return 0
   fi
