@@ -182,12 +182,13 @@ fields:
           the total of the amounts taxed, 125.
       taxTotal: { expression: 'SG48.MOA.e1[c1 = "176"].c2' }
       grossTotal: { expression: 'SG48.MOA.e1[c1 = "77"].c2' }
+      prepaidAmount: { expression: 'SG48.MOA.e1[c1 = "113"].c2' }
       payableAmount: { expression: 'SG48.MOA.e1[c1 = "9"].c2' }
     specRef:
       source: UN/EDIFACT D.96A
       location: >-
         Data element 5025, monetary amount type (79 total line items, 125 taxable amount, 176
-        total tax, 77 invoice amount, 9 amount due)
+        total tax, 77 invoice amount, 113 prepaid amount, 9 amount due)
 fixtures:
   - name: a credit note of one line
     input:

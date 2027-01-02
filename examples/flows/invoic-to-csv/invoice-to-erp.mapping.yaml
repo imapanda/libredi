@@ -4,8 +4,8 @@ name: Canonical invoice to the supplier invoice file of the ERP
 description: >-
   Turns a canonical invoice or credit note into what the accounts payable of the ERP import: a
   header with the supplier, the order and the totals, one line per invoice line, one per discount or
-  charge on the whole invoice, and one per VAT rate, so that the ERP can match the invoice with its
-  order and receipt and book the VAT.
+  charge on the whole invoice, one per VAT rate, and one for what was paid in advance, so that the
+  ERP can match the invoice with its order and receipt, book the VAT and pay what is left.
 version: 1
 flow:
   direction: outbound
@@ -67,6 +67,11 @@ fields:
       vatRate: { expression: rate }
       taxableAmount: { expression: taxableAmount }
       taxAmount: { expression: taxAmount }
+  prepayments:
+    expression: >-
+      totals.prepaidAmount
+        ? [{"amount": totals.prepaidAmount, "payableAmount": totals.payableAmount}]
+    note: One at most, when something was paid in advance.
 fixtures:
   - name: a credit note of one line
     input:

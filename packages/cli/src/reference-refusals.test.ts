@@ -198,6 +198,11 @@ describe("invoic-to-csv", () => {
     );
   });
 
+  it("gives what was paid in advance its row, and what is left to pay", async () => {
+    const prepaid: Change = ["MOA+9:162.36'", "MOA+113:50.00'\nMOA+9:112.36'"];
+    expect(await invoice(prepaid)).toBe(`${await invoice()}P;50,00;112,36\r\n`);
+  });
+
   it("refuses a discount in another currency", async () => {
     const [[from, to], ...others] = discount as [Change, ...Change[]];
     const dollars: Change = [from, to.replace("204:14.40", "204:14.40:USD")];

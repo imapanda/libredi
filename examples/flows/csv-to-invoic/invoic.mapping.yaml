@@ -156,6 +156,7 @@ fields:
         adjustments ? {"MOA": {"e1": {"c1": "125", "c2": totals.netTotal}}},
         {"MOA": {"e1": {"c1": "176", "c2": totals.taxTotal}}},
         {"MOA": {"e1": {"c1": "77", "c2": totals.grossTotal}}},
+        totals.prepaidAmount ? {"MOA": {"e1": {"c1": "113", "c2": totals.prepaidAmount}}},
         {"MOA": {"e1": {"c1": "9", "c2": totals.payableAmount}}}
       ]
     note: >-

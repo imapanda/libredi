@@ -4,7 +4,8 @@ format: csv
 name: ERP supplier invoices, header, lines and VAT in one file
 description: >-
   The supplier invoice file of a fictitious ERP: one H row per invoice or credit note, one L row
-  per line, then one T row per VAT rate. French conventions: semicolons, a decimal comma, UTF-8
+  per line, one A row per discount or charge on the whole invoice, one T row per VAT rate, then a P
+  row when something was paid in advance. French conventions: semicolons, a decimal comma, UTF-8
   with a byte order mark, CRLF.
 encoding: utf-8
 bom: true
@@ -57,3 +58,9 @@ files:
           - { name: VAT_RATE, field: vatRate, type: decimal }
           - { name: TAXABLE_AMOUNT, field: taxableAmount, type: decimal, scale: 2, required: true }
           - { name: VAT_AMOUNT, field: taxAmount, type: decimal, scale: 2, required: true }
+      - name: prepayment
+        source: prepayments
+        columns:
+          - { name: RECORD, value: P }
+          - { name: PREPAID_AMOUNT, field: amount, type: decimal, scale: 2, required: true }
+          - { name: PAYABLE_AMOUNT, field: payableAmount, type: decimal, scale: 2, required: true }
