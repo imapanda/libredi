@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ArchiveError } from "@libredi/archive";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
 import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
@@ -38,7 +39,9 @@ export class MemoryArchive implements Archive {
 
   async get(sha256: string): Promise<Uint8Array> {
     const bytes = this.objects.get(sha256);
-    if (bytes === undefined) throw new Error(`the archive has no object ${sha256}`);
+    if (bytes === undefined) {
+      throw new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
+    }
     return bytes;
   }
 

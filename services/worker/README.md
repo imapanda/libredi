@@ -203,7 +203,9 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   `api.worker_flow` says it (`destination_shared`, `acknowledgements_shared`, migration 0036), and
   the setting `fileNames` asks for it
   ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
-  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+  it, the connectors refuse the second file of a name (`CONFLICT`): the message of an interchange
+  fails, and that of a CONTRL, the order it answers, stays as it is
+  ([what to do](../../docs/operations.md#the-dead-letter-queue)).
 
 ## Results of deliveries
 
@@ -271,7 +273,8 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 What each CONTRL said is kept with the message it is about (`api.acknowledgements`, migration
 `0038`): its outcome, its file, the message that carried it, and whether the answer was taken. The
 file is kept as long as the message it acknowledges, even when retention has removed the CONTRL's
-own message.
+own message. The api gives them with the history of the message (`GET /messages/{id}/history`,
+`acknowledgements`), and their files.
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by
@@ -348,7 +351,7 @@ the api's).
 | The CONTRLs of a file whose interchanges ask for more than 500 | None: the file is refused (`TOO_MANY_INTERCHANGES`) before one is written |
 | The same interchange twice, in two files, read at the same moment | One is accepted, the other rejected with 26 |
 | The step stops after the CONTRL is written, before it commits | Nothing of it stays, nor its number: the next attempt writes the one CONTRL |
-| The CONTRL cannot be delivered | The order goes on to the ERP. The failure is kept with the CONTRL and alerts (`acknowledgement-not-delivered`): the same file is sent again [from the dead-letter queue](../../docs/operations.md#the-dead-letter-queue), never another one |
+| The CONTRL cannot be delivered | The order goes on to the ERP. The failure is kept with the CONTRL and alerts (`acknowledgement-not-delivered`): a person sends the same file again through the api ([how](../../docs/runbook.md#in-app-acknowledgement-not-delivered)), never another one |
 
 ## When a job is given up
 
@@ -365,13 +368,18 @@ mapped; `contrl.receive`: received): a stray or duplicate job of a message alrea
 leaves it as it is, with a `warn` line. A job that names no message gets an `error` line. Outcomes
 are logged by level: a dead letter at `error`, a retry or a lost lease at `warn`.
 
-The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes,
-so that an outage of the translator, of the archive's disk or of the database needs no person.
+The jobs of that queue are tried 16 times, 5 s apart and doubling up to 300 s: about 50 minutes.
+A job that fails because the translator does not answer, or because the archive cannot be read or
+written, spends no attempt: it waits for as long as the outage has lasted, 5 minutes at most, for
+up to three days (`UnavailableError` of `@libredi/queue`), so that an outage needs no person. A file
+that the archive has lost is given up at the third attempt: the message fails with
+`ARCHIVE_FILE_MISSING` or `ARCHIVE_FILE_DAMAGED`. What the worker does for each thing that can fail
+is in [failure modes](../../docs/failure-modes.md#the-worker).
 A mapping the ERP format cannot write (a value it requires is missing from the partner's document)
 fails the message at once with `ERP_FILE_NOT_WRITTEN` (`EINVOICE_NOT_WRITTEN` for an electronic
 invoice): sending it again would fail the same way.
-Also given up at once: a request the translator refuses (a 4xx but 408 and 429), and a step that
-finds its message moved on by another attempt.
+Also given up at once: a request the translator refuses (a 4xx but 404, 408 and 429), and a step
+that finds its message moved on by another attempt.
 
 To send such a message again, replay it: from the console, or with
 `POST /environments/{environment}/messages/{id}/replay`, which runs with the versions of the

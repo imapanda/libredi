@@ -764,6 +764,13 @@ works in a database of its own, copied from a template.
   `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
   the messages sent to the partner of the CONTRL only. The api reads the table.
 
+### Sending an acknowledgement again ([`0048`](migrations/0048_resend_acknowledgement.sql))
+
+`api.resend_acknowledgement(environment, message, sha256)`, for the api only, puts the job of a CONTRL
+whose delivery was given up back from `connectors_deliver_dlq` into `connectors_deliver`, as it was:
+the partner gets the same file, under the same name and reference. The CONTRL is then on its way
+again. In one transaction, with its row locked: of two calls at the same moment, one sends it.
+
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
 - A move to `failed` with `MISSING_PARTY` or `UNEXPECTED_PARTY` (the flow's expected parties,

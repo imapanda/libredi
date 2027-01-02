@@ -9,7 +9,7 @@ import type { EInvoiceFormat } from "@libredi/einvoice";
 import type { CsvFormat, FixedWidthFormat, JsonFormat, XmlFormat } from "@libredi/erp-formats";
 import type { State, Transition } from "@libredi/lifecycle";
 import type { Mapping } from "@libredi/mapping";
-import type { SqlClient } from "@libredi/queue";
+import { type SqlClient, UnavailableError } from "@libredi/queue";
 
 /*
  * What the pipeline of the worker needs from the rest of Libredi, as ports. Until the data model
@@ -264,11 +264,25 @@ export class MappingFailed extends Error {
   }
 }
 
+/** The translator does not find the document in its archive, or finds it damaged. */
+export class MappingInputUnreadable extends Error {
+  override readonly name = "MappingInputUnreadable";
+}
+
+/**
+ * The translator cannot read a file that the worker reads: they do not share one archive folder, or
+ * the disk of the translator fails. No message can be mapped until they do: the jobs wait.
+ */
+export class ArchiveNotShared extends UnavailableError {
+  override readonly name = "ArchiveNotShared";
+}
+
 /**
  * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
- * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
- * error (503, a network failure) is retried. `signal` ends the call, and any wait for a translator
- * that is busy.
+ * reference of the output. Throws MappingFailed when the mapping fails on the document,
+ * MappingInputUnreadable when it cannot read it, and an UnavailableError of @libredi/queue when it
+ * does not answer or cannot work now: the job then waits for it. Any other error is retried.
+ * `signal` ends the call, and any wait for a translator that is busy.
  */
 export interface Translator {
   runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
