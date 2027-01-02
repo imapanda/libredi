@@ -37,6 +37,8 @@ type Metric struct {
 	labels           []string
 	buckets          []float64
 
+	collect func() // sets the values before each rendering, when they are read rather than told
+
 	mu      sync.Mutex
 	series  map[string]*series
 	dropped int
@@ -51,7 +53,10 @@ type series struct {
 }
 
 func (r *Registry) add(name, help, kind string, labels []string, buckets []float64) *Metric {
-	m := &Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, series: map[string]*series{}}
+	return r.register(&Metric{name: name, help: help, kind: kind, labels: labels, buckets: buckets, series: map[string]*series{}})
+}
+
+func (r *Registry) register(m *Metric) *Metric {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.metrics = append(r.metrics, m)
@@ -66,6 +71,14 @@ func (r *Registry) Counter(name, help string, labels ...string) *Metric {
 // Gauge adds a gauge.
 func (r *Registry) Gauge(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "gauge", labels, nil)
+}
+
+// GaugeFunc adds a gauge without labels of its own but label and its value, whose value is read each
+// time the metrics are.
+func (r *Registry) GaugeFunc(name, help, label, value string, read func() float64) {
+	m := &Metric{name: name, help: help, kind: "gauge", labels: []string{label}, series: map[string]*series{}}
+	m.collect = func() { m.Set(read(), value) }
+	r.register(m)
 }
 
 // Histogram adds a histogram with DefaultBuckets.
@@ -194,6 +207,9 @@ func (r *Registry) Render() string {
 	metrics := slices.Clone(r.metrics)
 	r.mu.Unlock()
 	for _, m := range metrics {
+		if m.collect != nil {
+			m.collect()
+		}
 		m.render(&b)
 	}
 	var dropped []string
