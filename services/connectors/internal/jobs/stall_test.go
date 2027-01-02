@@ -156,7 +156,10 @@ func TestNoReturnIsRefusedWhenTheDatabaseDoesNotAnswer(t *testing.T) {
 		}
 		sent.Add(1)
 		return nil
-	}, func(o *Options) { o.Lease, o.Heartbeat = 3*time.Second, -1 }) // a statement takes a third of the lease at most
+	}, func(o *Options) {
+		o.Concurrency = 1                        // the job is claimed again only once this run has let go
+		o.Lease, o.Heartbeat = 3*time.Second, -1 // a statement takes a third of the lease at most
+	})
 	c.Start()
 	defer c.Stop(time.Second)
 	eventually(t, "the job run again and completed", func() bool {
