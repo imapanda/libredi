@@ -84,7 +84,7 @@ echo "Destroyed every volume of the stack, the archive and the configuration but
 services up --detach --wait postgres sftp-gateway
 services stop sftp-gateway
 COMPOSE_PROJECT_NAME="$project" scripts/restore.sh "$drill/backup" --signer "$drill/keys/sign.pub" \
-  --identity "$drill/keys/identity.txt" --archive "$work/archive" --yes
+  --identity "$drill/keys/identity.txt" --archive "$work/archive" --no-advance --yes
 
 # 4. Row for row and byte for byte.
 fingerprint >"$drill/after"

@@ -1,5 +1,7 @@
 # End to end on the Compose stack (#114, #115): scripts/e2e-compose.sh, by hand and every night,
 # then the restore drill (e2e/restore-drill.sh): back up, destroy every volume, restore, compare.
+# A second job, on a stack of its own, puts a partner in place through the MCP server alone
+# (e2e/assistant.sh).
 # Not required to merge: it builds every image and runs the whole chain, about fifteen minutes, so
 # it runs on a pull request only when the suite itself, the backup scripts or the drill change (the
 # minutes of the CI are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
@@ -77,5 +79,39 @@ jobs:
             echo
             echo '```text'
             grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' e2e.log | tail -n 150
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  # A partner put in place through the tools of the MCP server alone (docs/mcp-remote.md), on a stack
+  # of its own. Every night and by hand.
+  assistant:
+    name: An assistant, end to end
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Put a fictitious partner in place, through the MCP server alone
+        run: |
+          set -o pipefail
+          e2e/assistant.sh 2>&1 | tee assistant.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## An assistant, end to end"
+            echo
+            echo '```text'
+            grep -v '^#[0-9]\+ \|^ *Container \|^ *Network \|^ *Volume \|^ *Image ' assistant.log | tail -n 150
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"

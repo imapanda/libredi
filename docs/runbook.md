@@ -81,6 +81,36 @@ needs someone now, even at night; `warning` the same day.
 - **Resolved when**: no job is dead-lettered for 15 minutes; empty the letters as
   [LibrediDeadLetters](#libredideadletters) says.
 
+### LibrediMessagesWaiting
+
+- **Means**: for more than 5 minutes, messages have waited for the translator or the archive, which
+  cannot be used. None is lost: they go on by themselves within 6 minutes of the end of the outage,
+  and are given up only after three days.
+- **Confirm**: `docker compose logs --since 15m worker | grep 'jobs wait for'`: one line a minute,
+  whose `errorName` says what they wait for.
+- **Do**:
+  - `TranslatorUnavailable`: [LibrediDependencyUnavailable](#libredidependencyunavailable);
+  - `ArchiveUnavailable`: its `errorCode` says why. `ENOSPC`: make room
+    ([LibrediStorageAlmostFull](#libredistoragealmostfull)). `EACCES`: the folder is not the user's
+    that the services run as (`LIBREDI_UID`). `EROFS`, `EIO`: the disk. `ARCHIVE_EMPTY`: its folder
+    is not mounted, or `LIBREDI_ARCHIVE_PATH` names another one;
+  - `TranslatorBusy`: it works, and has more calls than it can take: more replicas
+    (`docker compose up --detach --scale translator=2`), or fewer consumers
+    (`LIBREDI_WORKER_CONCURRENCY`);
+  - `ArchiveNotShared`: the translator does not see the files of the worker: both must mount the same
+    `LIBREDI_ARCHIVE_PATH`.
+- **Resolved when**: no message has waited for 7 minutes. Do not replay those that waited.
+
+### LibrediDependencyUnavailable
+
+- **Means**: for 5 minutes, a service has failed in its calls to another one (`dependency`), and
+  leaves it alone between two tries, a minute apart at most.
+- **Confirm**: `docker compose ps <dependency>` and its logs: stopped, restarting (`OOMKilled` in
+  `docker inspect`), or too busy to answer.
+- **Do**: start it again, give it more memory, or add replicas
+  (`docker compose up --detach --scale translator=2`).
+- **Resolved when**: a call has worked, or nothing has needed it for 10 minutes.
+
 ### LibrediDeadLetters
 
 - **Means**: jobs wait in a dead-letter queue (`<queue>_dlq`), from `check-postgres.sh`.
@@ -95,7 +125,9 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
   its request id.
 - **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
-  time: report it with the request id).
+  time: report it with the request id). No such line, and `libredi_http_requests_refused_total`
+  grows: the replica is full, and refuses what it cannot take
+  ([when more comes than a replica can handle](operations.md#when-more-comes-than-a-replica-can-handle)).
 - **Resolved when**: errors fall under 5 %.
 
 ### LibrediApiTokenExpiring
@@ -133,12 +165,15 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: an endpoint answers, but at least one file has failed at every poll for three hours
   (eight intervals, when it is polled less often). The other files come in; those that fail stay at
-  their source.
+  their source. Or its folder holds more files than one listing may, and some are never taken, so
+  that new ones may be hidden behind them ([limits](connectors.md#in-compose)).
 - **Confirm**: `docker compose logs --since 4h connectors | grep '"endpoint":"<name>"'`: `poll
-  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file.
+  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file. For such a folder,
+  one line when it started: `the folder of an endpoint holds more than one listing may`.
 - **Do**: a mail the api does not take (a wrong `partner` or environment of the endpoint); a file
   delivered that cannot be removed or moved at its source (the partner's server does not let us:
-  ask for the right, or set `moveTo`).
+  ask for the right, or set `moveTo`); a folder with too many files that are not for us: move them
+  elsewhere at the source.
 - **Resolved when**: a poll ends without an error.
 
 ### LibrediSftpGatewayFailing
@@ -229,14 +264,14 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediEndpointDisabled
 
 - **Means**: the connectors left an endpoint off: its configuration cannot be used (such as a
-  mailbox without `authServId` while the sender check is on), or its polling stopped on a refusal
-  that trying again could make worse (a login refused, a host key that changed, a destination that
-  is not allowed). The other endpoints run; this one moves no file until the connectors restart.
-- **Confirm**: the line `endpoint disabled` or `polling stopped` of the connectors' log, with its
-  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling stopped'`.
+  mailbox without `authServId` while the sender check is on), or its server refuses them (the login,
+  a host key that changed, a destination that is not allowed), and they try again every hour only, as
+  more logins could lock the account. The other endpoints run; this one takes no file meanwhile.
+- **Confirm**: the line `endpoint disabled` or `polling paused` of the connectors' log, with its
+  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling paused'`.
 - **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
   mailbox), or the account with the partner, then `docker compose restart connectors`.
-- **Resolved when**: the connectors start the endpoint
+- **Resolved when**: the connectors start the endpoint, or a poll goes through
   (`libredi_connector_endpoint_disabled` back at 0).
 
 ### LibrediIntakeRefused
@@ -252,8 +287,9 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
   `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
   correct `connectors.json`.
-- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
-  The files themselves are taken at the next poll.
+- **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes,
+  and a poll of it went through: up to its interval after the fix, or at once with a restart. The
+  files themselves are taken at the next poll.
 
 ### LibrediSftpGatewayUsersNotSwept
 
@@ -294,7 +330,10 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Means**: a message has been in one step for an hour, which the alert names (received, parsed,
   validated, mapped): nothing moves it on. A message that stays `mapped` waits for its delivery.
 - **Confirm**: the console, *Messages*, filtered on that state; its history shows the step.
-- **Do**: the service of that step is down or its queue does not drain:
+- **Do**, when they are `mapped`, look first at the server they go to: a partner or an ERP that is down
+  keeps them there, tried again for a day (`deliver.retryFor`), and they go out by themselves once it
+  is back ([LibrediDeliveriesFailing](#libredideliveriesfailing)). Otherwise the service of that step
+  is down or its queue does not drain:
   [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
   again, the message goes on by itself.
 - **Resolved when**: no message stays in a step for an hour.
@@ -397,10 +436,12 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: a partner's interchange was read and answered, and the connectors gave up delivering the
   answer (its CONTRL) to the partner. The message itself goes on: only the partner does not know.
-- **Do**: read the error in the console's list of alerts, and fix the endpoint the flow sends its
-  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send the delivery
-  again from the dead-letter queue `connectors_deliver_dlq`
-  ([how](operations.md#the-dead-letter-queue)): it is the same CONTRL, under the same reference.
+- **Do**: read the error in the history of the message (`GET /messages/{id}/history`,
+  `acknowledgements`, or the MCP tool `get_message`), and fix the endpoint the flow sends its
+  acknowledgements to (`acknowledgements.endpoint`), or ask the partner to. Then send it again:
+  `POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, with the SHA-256
+  of its file (an operator in test, an admin in production). It is the same CONTRL, under the same
+  reference.
   Replaying the message does not send it again: a replay answers the partner nothing.
 - **Resolved when**: the CONTRL is delivered.
 
@@ -494,7 +535,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediStorageAlmostFull
 
 - **Means**: a volume is more than 90 % full: it will be full soon, and a full database stops
-  every flow.
+  every flow. It stops the changes made in the console or with the api too, revoking a token
+  included ([when something leaks](security-operations.md#when-something-leaks)).
 - **Confirm** and **do**: as [LibrediStorageFilling](#libredistoragefilling), now.
 - **Resolved when**: under 90 %.
 
@@ -548,6 +590,46 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: `scripts/verify-backup.sh` on the latest backup, where the private key is
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
+
+## The archive
+
+Told by `scripts/check-archive.sh --metrics`, when it runs from cron
+([the check of the archive](operations.md#the-check-of-the-archive)).
+
+### LibrediArchiveNotSound
+
+- **Means**: files that the database refers to are missing from the archive, damaged, or cannot be
+  read. Their messages cannot be downloaded, replayed or delivered again. New messages are not
+  concerned.
+- **Confirm**: the output of the check, which cron mails or logs: one line for each file, with the
+  messages that need it. Later, run the check of the part that the alert names again
+  (`--read --part 3/30`).
+- **Do**: [bring the files back from a backup](operations.md#the-check-of-the-archive). Damaged or
+  unreadable: look at the disk before anything else.
+- **Resolved when**: the same check, with the same `--part`, `--read` and `--metrics`, finds them in
+  place: run it by hand rather than wait for its night. A whole `--read` with `--metrics` stands for
+  every other.
+
+### LibrediArchiveCheckStopped
+
+- **Means**: the last check of that part stopped before its end: what is in the rest of it is not
+  known. What it had found is told by the alert above.
+- **Confirm**: its output says what stopped it: the database, the disk of the archive, or a time
+  limit.
+- **Do**: run it again with the same options. A check that does not fit in its night wants more parts.
+- **Resolved when**: a check of that part goes to its end with `--metrics`.
+
+### LibrediArchiveNotChecked
+
+- **Means**: a part of the archive was not checked for a week more than it takes to come back to it,
+  one part a night, or no check ever left its result. A file damaged there is not known.
+- **Confirm**: the dates of the files `libredi_archive_check*.prom` in the folder of node_exporter.
+- **Do**: put the [cron line](operations.md#the-check-of-the-archive) in place, or run the
+  check of that part by hand. After a change in the number of parts, or from parts to the whole,
+  remove the `.prom` files of the old ones: nothing writes them any more.
+- **Resolved when**: every part that has a file there was checked within that time.
+- **Not told**: a part that never left a result, such as the one of a night on which the machine is
+  always off. Count the files once the cron line has run for a month: one for each part.
 
 ## PostgreSQL
 

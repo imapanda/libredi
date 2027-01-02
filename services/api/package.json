@@ -6,6 +6,8 @@
   "license": "AGPL-3.0-only",
   "type": "module",
   "exports": {
+    "./intake": "./src/messages/intake.ts",
+    "./storage": "./src/storage/postgres.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {
@@ -21,6 +23,7 @@
     "@libredi/contracts": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
     "@libredi/secrets": "workspace:*",

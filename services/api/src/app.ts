@@ -4,6 +4,7 @@ import { openapi } from "@libredi/contracts/openapi";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
+  type FastifyReply,
   type FastifyServerOptions,
   type RouteOptions,
 } from "fastify";
@@ -21,19 +22,20 @@ import { TokenService } from "./auth/service.ts";
 import { registerConfigurationRoutes } from "./configuration/routes.ts";
 import { registerEndpointSecretRoutes } from "./configuration/secret-routes.ts";
 import { EndpointSecretService } from "./configuration/secrets.ts";
-import { ConfigurationError, ConfigurationService } from "./configuration/service.ts";
+import { ConfigurationService } from "./configuration/service.ts";
 import { type EndpointTester, UnconfiguredEndpointTester } from "./connectors/endpoint-test.ts";
 import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
+  registerPlaces,
   registerRouteTimeouts,
   registerTokenRateLimit,
 } from "./limits.ts";
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
 import { registerMessageRoutes } from "./messages/routes.ts";
-import { registerProblemHandlers, sendProblem } from "./problem.ts";
-import { type ReadinessCheck, runChecks } from "./readiness.ts";
+import { refusePath, registerProblemHandlers, sendProblem } from "./problem.ts";
+import { type ReadinessCheck, sharedChecks } from "./readiness.ts";
 import { EMPTY_LIBRARY } from "./samples/library.ts";
 import { registerSampleRoutes } from "./samples/routes.ts";
 import { SampleValidator } from "./samples/validator.ts";
@@ -41,7 +43,7 @@ import { Health, Readiness } from "./schemas.ts";
 import { registerSpecificationRoutes } from "./specifications/routes.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { registerTracing, requestIdOf } from "./tracing.ts";
-import { MemoryUsageMeter, type UsageMeter } from "./usage/meter.ts";
+import { MemoryUsageMeter, type UsageReader } from "./usage/meter.ts";
 import { registerUsageRoutes } from "./usage/routes.ts";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "./zod.ts";
 
@@ -96,8 +98,13 @@ export interface AppOptions {
   readonly tokens?: TokenService;
   /** Message intake; in memory (archive, duplicates, records) by default. */
   readonly intake?: IntakeService;
-  /** Usage counters (#177); in memory by default, fed by the default intake. */
-  readonly usage?: UsageMeter;
+  /** Files this replica sends at once (LIBREDI_API_FILES_AT_ONCE, admission.ts). */
+  readonly downloadsAtOnce?: number;
+  /**
+   * Usage counters (#177): read from the database when there is one. In memory by default, fed by
+   * the default intake: a caller that gives its own intake gives what reads its usage too.
+   */
+  readonly usage?: UsageReader;
   /** Partners, endpoints, mappings and flows; in memory by default. */
   readonly configuration?: ConfigurationService;
   /**
@@ -124,16 +131,17 @@ function replayPolicy(configuration: ConfigurationService): ReplayPolicy {
   return {
     isProduction: (environment) => configuration.environment(environment).isProduction,
     version: async (mappingId, version) => {
-      try {
-        const found = await configuration.getVersion(mappingId, version);
-        return { mappingId, version, status: found.status };
-      } catch (error) {
-        if (error instanceof ConfigurationError && error.statusCode === 404) return undefined;
-        throw error;
-      }
+      const found = await configuration.versionInfo(mappingId, version);
+      return found === undefined ? undefined : { mappingId, version, status: found.status };
     },
     flowMappings: async (environment, flowId) =>
-      (await configuration.listFlows(environment)).find((flow) => flow.id === flowId)?.mappings,
+      (await configuration.flow(environment, flowId))?.mappings,
+    flowsFor: async (message) =>
+      (await configuration.flowsFor(message)).map(({ id, name, sourceEndpointId }) => ({
+        id,
+        name,
+        ofEndpoint: message.endpointId !== null && sourceEndpointId === message.endpointId,
+      })),
   };
 }
 
@@ -145,6 +153,12 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
     bodyLimit: limits.bodyBytes,
     genReqId: requestIdOf,
     requestIdHeader: false,
+    // A path that no route can read: the hooks do not run, so the answer gets here what they add.
+    frameworkErrors: (error, request, reply) => {
+      reply.header("x-request-id", request.id);
+      protect(reply);
+      refusePath(error, request, reply);
+    },
     // The client address is the one the reverse proxy forwards: only the forwarders of the
     // deployment are believed (by default the private networks and this host), so a client cannot
     // choose the address it is limited by.
@@ -166,15 +180,15 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // No route: said at once. Left to the not-found handler, it would be said once the whole body is
+  // received, whoever sends it.
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.is404) return sendProblem(request, reply, 404);
+  });
   // Every answer of the api is data, a partner's file included: nothing in it may run, be read
   // as another type, be framed or be read by another site, whatever proxy is in front.
   app.addHook("onSend", async (_request, reply, payload) => {
-    reply.header("x-content-type-options", "nosniff");
-    reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
-    reply.header("cross-origin-resource-policy", "same-origin");
-    // Partner data and configuration: kept by no cache, the browser's included, unless a route
-    // says otherwise.
-    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    protect(reply);
     return payload;
   });
 
@@ -192,8 +206,9 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   const incidents = options.incidents ?? new AlertIncidentService(alerts);
   const audit = options.audit ?? new MemoryAuditLog();
   // The direction of a file comes from the endpoint it came through, in the configuration.
-  const usage = options.usage ?? new MemoryUsageMeter();
-  const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage });
+  const meter = new MemoryUsageMeter();
+  const usage = options.usage ?? meter;
+  const intake = options.intake ?? new IntakeService({ endpoints: configuration, usage: meter });
   app.addHook("onClose", () => configuration.close());
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());
@@ -208,6 +223,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
         replayPolicy(configuration),
         audit,
         limits.downloadTimeoutMs,
+        options.downloadsAtOnce,
       );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
@@ -228,10 +244,25 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   return app;
 }
 
+/** The headers of every answer, whatever it holds. */
+function protect(reply: FastifyReply): void {
+  reply.header("x-content-type-options", "nosniff");
+  reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; sandbox");
+  reply.header("cross-origin-resource-policy", "same-origin");
+  // Partner data and configuration: kept by no cache, the browser's included, unless a route
+  // says otherwise.
+  if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+}
+
 /** Liveness, readiness and the contract: no authentication, and served during shutdown. */
 function publicRoutes(checks: Readonly<Record<string, ReadinessCheck>>, shutdown: ShutdownSignal) {
   return (scope: FastifyInstance, _options: unknown, done: () => void) => {
     const api = scope.withTypeProvider<ZodTypeProvider>();
+    const check = sharedChecks(checks, (name, error) => {
+      // The kind of error; its text at debug (#400, ADR 14).
+      scope.log.warn({ check: name, ...errorFields(error) }, "readiness check failed");
+      scope.log.debug({ check: name, ...errorDetails(error) }, "readiness check failed");
+    });
 
     api.get("/healthz", { schema: { response: { 200: Health } } }, () => ({
       status: "ok" as const,
@@ -241,17 +272,13 @@ function publicRoutes(checks: Readonly<Record<string, ReadinessCheck>>, shutdown
     api.get(
       "/readyz",
       { schema: { response: { 200: Readiness, 503: Readiness } } },
-      async (request, reply) => {
+      async (_request, reply) => {
         reply.header("cache-control", "no-store");
         if (shutdown.closing) {
           reply.code(503).header("connection", "close");
           return { status: "not_ready" as const, service: SERVICE, checks: {} };
         }
-        const results = await runChecks(checks, (name, error) => {
-          // The kind of error; its text at debug (#400, ADR 14).
-          request.log.warn({ check: name, ...errorFields(error) }, "readiness check failed");
-          request.log.debug({ check: name, ...errorDetails(error) }, "readiness check failed");
-        });
+        const results = await check();
         const ready = Object.values(results).every((result) => result === "ok");
         reply.code(ready ? 200 : 503);
         return {
@@ -285,6 +312,7 @@ function v1Routes(
       if (shutdown.closing) {
         reply.header("connection", "close");
         return sendProblem(request, reply, 503, {
+          code: "SHUTTING_DOWN",
           detail: "This replica is shutting down. Retry: another one will answer.",
         });
       }
@@ -294,11 +322,12 @@ function v1Routes(
       "onRequest",
       scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
-    registerRouteTimeouts(scope, limits.routeTimeoutMs);
+    registerRouteTimeouts(scope, limits.routeTimeoutMs, limits.requestTimeoutMs);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
       registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
+      registerPlaces(scope);
       registerMcpAudit(scope, audit, isProduction);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);

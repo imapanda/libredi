@@ -1,0 +1,414 @@
+import { createHash } from "node:crypto";
+import { deadLetterQueue, type Job } from "@libredi/queue";
+import { DELIVER_QUEUE, deliverJobs, EVENTS_QUEUE, eventJobs } from "@libredi/worker/pipeline";
+import { HarnessError, type SimProcess } from "../core/simulation.ts";
+import { type SimClient, SimPool } from "../postgres/client.ts";
+import type { IntakeAnswer } from "./api.ts";
+import type { FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
+import type { World } from "./world.ts";
+
+/*
+ * The connectors. The service is written in Go (services/connectors), so this is a model of it,
+ * step by step: the consumer of deliveries (internal/jobs/consumer.go), the push of a file
+ * (internal/remote/push.go), its result (internal/service/result.go), the hook and the sweeper of
+ * the SFTP gateway (internal/sftpgateway) and the watcher of a drop folder (internal/dropfolder).
+ * A fault of that Go code is not found here; a fault of the protocol between the services is.
+ */
+
+const LEASE_SECONDS = 30;
+const MAX_ATTEMPTS = 5;
+const CONCURRENCY = 4;
+const POLL_MS = 500;
+const SWEEP_EVERY_MS = 5 * 60_000;
+const SWEEP_AFTER_MS = 10 * 60_000;
+const SCAN_EVERY_MS = 5_000;
+
+/** An error that no other attempt would change (retry.Permanent). */
+class Permanent extends Error {
+  override readonly name = "Permanent";
+}
+
+/** The harness's own errors stop the run: no retry of the model may hide them. */
+const notOurs = (error: unknown): void => {
+  if (error instanceof HarnessError) throw error;
+};
+
+interface Claim {
+  readonly id: string;
+  readonly attempt: number;
+  readonly message: unknown;
+  /** Its lease was lost, or given back: nothing more is done to the job. */
+  abandoned: boolean;
+  /** Its file is delivered: it is completed, never given back. */
+  succeeded: boolean;
+}
+
+export async function runConnectors(world: World, process: SimProcess): Promise<void> {
+  const replica = new Connectors(world, process);
+  world.hooks.set(process, replica);
+  process.onExit(() => world.hooks.delete(process));
+  await replica.run();
+}
+
+export class Connectors {
+  readonly #world: World;
+  readonly #process: SimProcess;
+  readonly #pool: SimPool;
+  readonly #running = new Map<Claim, Promise<void>>();
+
+  constructor(world: World, process: SimProcess) {
+    this.#world = world;
+    this.#process = process;
+    this.#pool = new SimPool(world.database, process, CONCURRENCY + 2);
+  }
+
+  get #stopping(): boolean {
+    return this.#process.stopping.signal.aborted;
+  }
+
+  #roll(name: string): number {
+    return this.#world.simulation.dice.roll(
+      `${this.#process.name} ${name} ${this.#world.simulation.now}`,
+    );
+  }
+
+  async run(): Promise<void> {
+    await Promise.all([
+      this.#consume(),
+      ...[...this.#world.gateways.values()].map((folder) => this.#sweep(folder)),
+      ...[...this.#world.drops].map(([endpoint, folder]) => this.#watch(endpoint, folder)),
+    ]);
+  }
+
+  // Deliveries.
+
+  async #consume(): Promise<void> {
+    while (!this.#stopping) {
+      const free = CONCURRENCY - this.#running.size;
+      let claimed: Claim[] = [];
+      if (free > 0) {
+        try {
+          claimed = await this.#claim(free);
+        } catch (error) {
+          notOurs(error);
+        }
+      }
+      for (const claim of claimed) {
+        const work = this.#work(claim).catch((error: unknown) => {
+          if (error instanceof HarnessError) this.#world.simulation.break(error);
+        });
+        this.#running.set(claim, work);
+        void work.finally(() => this.#running.delete(claim));
+      }
+      if (claimed.length > 0 && this.#running.size < CONCURRENCY) continue;
+      const ended = this.#running.values();
+      await Promise.race([this.#world.dueJob(DELIVER_QUEUE, POLL_MS), ...ended]);
+    }
+    // Asked to stop: the deliveries under way have 8 s to end, the others are given back.
+    const all = Promise.all(this.#running.values());
+    await Promise.race([all, this.#world.simulation.sleep(8_000)]);
+    for (const claim of this.#running.keys()) {
+      if (claim.abandoned || claim.succeeded) continue;
+      claim.abandoned = true;
+      await this.#delay(claim, 0).catch(notOurs);
+    }
+  }
+
+  async #claim(most: number): Promise<Claim[]> {
+    const { rows } = await this.#pool.query<{ msg_id: string; read_ct: number; message: unknown }>(
+      "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)",
+      [DELIVER_QUEUE, LEASE_SECONDS, most],
+    );
+    return rows.map((row) => ({
+      id: row.msg_id,
+      attempt: row.read_ct,
+      message: row.message,
+      abandoned: false,
+      succeeded: false,
+    }));
+  }
+
+  /** Extend and Release: the lease ends in `seconds`, if the claim is still held. */
+  async #delay(claim: Claim, seconds: number): Promise<boolean> {
+    const { rows } = await this.#pool.query(
+      `UPDATE pgmq."q_${DELIVER_QUEUE}" SET vt = clock_timestamp() + make_interval(secs => $3)
+        WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+      [claim.id, claim.attempt, seconds],
+    );
+    return rows.length === 1;
+  }
+
+  async #work(claim: Claim): Promise<void> {
+    if (claim.attempt > MAX_ATTEMPTS) {
+      await this.#end(claim, "the delivery keeps stopping its worker", "WORKER_STOPPED");
+      return;
+    }
+    const simulation = this.#world.simulation;
+    let renewing: Promise<unknown> = Promise.resolve();
+    const heartbeat = setInterval(
+      () => {
+        renewing = this.#delay(claim, LEASE_SECONDS).then(
+          (kept) => {
+            if (!kept) claim.abandoned = true;
+          },
+          (error: unknown) => {
+            if (error instanceof HarnessError) simulation.break(error);
+          },
+        );
+      },
+      (LEASE_SECONDS * 1000) / 3,
+    );
+    try {
+      let failure: unknown;
+      try {
+        await this.#deliver(deliverJobs.check(claim.message), claim);
+      } catch (error) {
+        notOurs(error);
+        failure = error;
+      }
+      if (claim.abandoned) return;
+      if (failure === undefined) {
+        claim.succeeded = true;
+        // Done: completed with the same claim until it is, or until the claim is lost (#428).
+        for (let wait = 200; ; wait = Math.min(2 * wait, 5_000)) {
+          try {
+            await this.#end(claim);
+            return;
+          } catch (error) {
+            notOurs(error);
+            if (claim.abandoned) return;
+            await simulation.sleep(wait);
+          }
+        }
+      }
+      clearInterval(heartbeat);
+      await renewing;
+      const reason = String(failure);
+      if (failure instanceof Permanent || claim.attempt >= MAX_ATTEMPTS) {
+        await this.#end(claim, reason, failure instanceof Permanent ? "CONFLICT" : "UNREACHABLE");
+      } else {
+        const ceiling = Math.min(60, 2 ** (claim.attempt - 1));
+        await this.#delay(claim, this.#roll(`backoff ${claim.id}`) * ceiling);
+      }
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  /**
+   * Complete, or DeadLetter when `reason` is given: the job goes and its result is sent in one
+   * transaction, if the claim is still held.
+   */
+  async #end(claim: Claim, reason?: string, code?: string): Promise<void> {
+    const job = claim.message as Job;
+    const at = new Date().toISOString();
+    const result: Job = {
+      type: "transport.result",
+      version: 1,
+      messageId: job.messageId as string,
+      environment: job.environment,
+      enqueuedAt: at,
+      payload: {
+        deliveryId: claim.id,
+        archiveSha256: job.payload["archiveSha256"],
+        outcome: code === undefined ? "delivered" : "failed",
+        at,
+        attempt: claim.attempt,
+        ...(code === undefined ? {} : { error: { code, message: "The delivery failed." } }),
+      },
+    };
+    eventJobs.check(result);
+    const client = await this.#pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query(
+        `DELETE FROM pgmq."q_${DELIVER_QUEUE}" WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+        [claim.id, claim.attempt],
+      );
+      if (rows.length === 1) {
+        const send = (queue: string, message: unknown) =>
+          client.query("SELECT pgmq.send($1, $2::jsonb)", [queue, JSON.stringify(message)]);
+        if (reason !== undefined) {
+          await send(deadLetterQueue(DELIVER_QUEUE), {
+            id: claim.id,
+            message: claim.message,
+            reason,
+            attempts: claim.attempt,
+          });
+        }
+        await send(EVENTS_QUEUE, result);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await rollBack(client);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** The handler of a delivery: the file pushed to its endpoint, tried again a few times. */
+  async #deliver(job: Job, claim: Claim): Promise<void> {
+    const { endpoint, fileName, archiveSha256 } = job.payload as Record<string, string>;
+    const folder = this.#world.destinations.get(endpoint ?? "");
+    if (folder === undefined) throw new Permanent(`no destination endpoint is ${endpoint}`);
+    // A drop folder is written once; the job is what tries again. A server is tried five times.
+    const tries = folder === this.#world.erp ? 1 : 5;
+    for (let n = 1; ; n++) {
+      try {
+        await this.#push(folder, fileName as string, archiveSha256 as string, claim);
+        return;
+      } catch (error) {
+        notOurs(error);
+        if (error instanceof Permanent || claim.abandoned || n >= tries) throw error;
+        const ceiling = Math.min(15_000, 500 * 2 ** (n - 1));
+        await this.#world.simulation.sleep(this.#roll(`push ${n}`) * ceiling);
+      }
+    }
+  }
+
+  async #push(folder: OutgoingFolder, name: string, sha256: string, claim: Claim): Promise<void> {
+    // The session with the other side is closed once the lease is lost: what was not asked yet
+    // never is.
+    const open = () => {
+      if (claim.abandoned) throw new Error("the session is closed: the lease on the job was lost");
+    };
+    open();
+    if (await this.#delivered(folder, name, sha256)) return;
+    // A server's delivery is given up when this read fails once (#808), so no fault strikes it.
+    const bytes =
+      folder === this.#world.erp
+        ? await this.#world.archive.read(sha256)
+        : this.#world.archive.peek(sha256);
+    open();
+    await folder.upload();
+    open();
+    try {
+      await folder.rename(name, bytes, claim.id);
+    } catch (error) {
+      notOurs(error);
+      open();
+      // The rename may have happened with its answer lost: looked at once more, if it can be.
+      if (await this.#delivered(folder, name, sha256).catch(() => false)) return;
+      throw error;
+    }
+  }
+
+  async #delivered(folder: OutgoingFolder, name: string, sha256: string): Promise<boolean> {
+    const found = await folder.look(name);
+    if (found === undefined) return false;
+    if (found !== sha256) throw new Permanent("a different file already exists under that name");
+    return true;
+  }
+
+  // Files that come in.
+
+  /** POST /messages/archived, on a replica of the api that answers. */
+  #record(file: {
+    readonly endpoint: string;
+    readonly partnerId?: string;
+    readonly name: string;
+    readonly sha256: string;
+    readonly size: number;
+    readonly key: string;
+  }): Promise<IntakeAnswer> {
+    return this.#world.askApi("POST archived", (api) =>
+      api.receiveArchived({
+        environment: this.#world.environment,
+        sha256: file.sha256,
+        size: file.size,
+        receivedAt: new Date(),
+        idempotencyKey: file.key,
+        endpointId: file.endpoint,
+        partnerId: file.partnerId,
+        fileName: file.name,
+      }),
+    );
+  }
+
+  /** The hook of the SFTP gateway: 200 once the intake has the file, and only then. */
+  async uploaded(folder: IncomingFolder, name: string, bytes: Uint8Array): Promise<number> {
+    try {
+      const sha256 = await this.#world.archive.store(bytes);
+      const { status } = await this.#recordUpload(folder, name, sha256, bytes.byteLength);
+      if (status === 200 || status === 201) return 200;
+      return status >= 400 && status < 500 && status !== 408 && status !== 429 ? 422 : 503;
+    } catch (error) {
+      notOurs(error);
+      return 503;
+    }
+  }
+
+  #recordUpload(folder: IncomingFolder, name: string, sha256: string, size: number) {
+    const user = folder.name;
+    return this.#record({
+      endpoint: user,
+      name,
+      sha256,
+      size,
+      key: uploadKey(user, `/in/${name}`, sha256),
+    });
+  }
+
+  /** The sweeper: a file left in the folder for ten minutes is sent again. One replica sweeps. */
+  async #sweep(folder: IncomingFolder): Promise<void> {
+    while (!this.#stopping) {
+      await folder.notEmpty();
+      await this.#world.simulation.sleep(SWEEP_EVERY_MS * (0.9 + 0.2 * this.#roll(folder.name)));
+      await this.#world.holdLease(`sweep ${folder.name}`, this.#process, async () => {
+        for (const file of await folder.list()) {
+          if (this.#world.simulation.now - file.at < SWEEP_AFTER_MS) continue;
+          const sha256 = await this.#world.archive.store(file.bytes);
+          const size = file.bytes.byteLength;
+          const { status } = await this.#recordUpload(folder, file.name, sha256, size);
+          if (status === 200 || status === 201) await folder.move(file.name, "processed");
+          else if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+            await folder.move(file.name, "rejected");
+          }
+        }
+      });
+    }
+  }
+
+  /** The watcher of a drop folder of the ERP: a file seen twice unchanged is taken. */
+  async #watch(endpoint: string, folder: IncomingFolder): Promise<void> {
+    let seen = new Map<string, FileIn>();
+    while (!this.#stopping) {
+      await folder.notEmpty();
+      await this.#world.simulation.sleep(SCAN_EVERY_MS * (0.9 + 0.2 * this.#roll(endpoint)));
+      await this.#world.holdLease(`folder ${endpoint}`, this.#process, async (confirm) => {
+        const files = await folder.list();
+        const before = seen;
+        seen = new Map(files.map((file) => [file.name, file]));
+        for (const file of files) {
+          if (before.get(file.name) !== file) continue;
+          const sha256 = await this.#world.archive.store(file.bytes);
+          const { status } = await this.#record({
+            endpoint,
+            name: file.name,
+            sha256,
+            size: file.bytes.byteLength,
+            key: `connectors:${endpoint}:${sha256}`,
+          });
+          if (status !== 200 && status !== 201) {
+            throw new Error(`the intake answered ${status}`);
+          }
+          await confirm();
+          await folder.move(file.name, "processed");
+        }
+      });
+    }
+  }
+}
+
+/** The idempotency key of an upload to the SFTP gateway (internal/sftpgateway/hook.go). */
+export const uploadKey = (user: string, path: string, sha256: string): string =>
+  `sftp:${createHash("sha256").update(`${user}\0${path}\0${sha256}`).digest("hex")}`;
+
+async function rollBack(client: SimClient): Promise<void> {
+  try {
+    await client.query("ROLLBACK");
+  } catch (error) {
+    notOurs(error);
+  }
+}
