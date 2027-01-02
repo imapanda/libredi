@@ -215,6 +215,28 @@ describe("testing the connection to an endpoint", () => {
     expect(timedOut.json().detail).toMatch(/did not answer within/);
   });
 
+  it("says when to retry when the connectors run as many tests as they can", async () => {
+    const busy = () => {
+      const answer = json(503, { title: "Service Unavailable", code: "OVERLOADED" });
+      answer.headers.set("retry-after", "4");
+      return answer;
+    };
+    const { test, sftp } = await setup(
+      new HttpEndpointTester({
+        url: "http://connectors:8080",
+        secret: SERVICE_SECRET,
+        fetch: fakeConnectors(busy).fetch,
+      }),
+    );
+    const refused = await test(sftp.id);
+    expect(refused.statusCode).toBe(503);
+    expect(refused.headers["retry-after"]).toBe("4");
+    expect(refused.json()).toMatchObject({
+      code: "OVERLOADED",
+      detail: expect.stringMatching(/as many connection tests as they can.*Retry in 4 seconds/),
+    });
+  });
+
   it("answers 422 when the connectors refuse the endpoint's settings, without quoting them", async () => {
     const tester = new HttpEndpointTester({
       url: "http://connectors:8080",

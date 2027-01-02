@@ -95,6 +95,7 @@ export const en = {
   "messages.column.state": "State",
   "messages.column.size": "Size",
   "messages.column.id": "Message id",
+  "messages.replayed": "Replayed: {state}",
   "messages.noFileName": "(no name)",
   "messages.noPartner": "Not known yet",
   "environment.test": "Test",
@@ -226,7 +227,7 @@ export const en = {
   "flows.enable": "Enable",
   "flows.enableLabel": "Enable the flow “{name}”",
   "flows.disableConfirm":
-    "Disable the flow “{name}” in test? The files received until it is enabled again fail, and cannot be replayed afterwards.",
+    "Disable the flow “{name}” in test? The files received until it is enabled again fail: replay them once it is.",
   "flows.isEnabled": "The flow “{name}” is enabled.",
   "flows.isDisabled": "The flow “{name}” is disabled.",
   "flows.statusError": "The flow could not be changed.",
@@ -234,7 +235,7 @@ export const en = {
   "flows.promoteLabel": "Promote the flow “{name}” to production",
   "flows.promoted": "Promoted: production now uses this flow.",
   "flows.promotedDisabled":
-    "Promoted, disabled: in production, the files of this message fail until it is enabled in test and promoted again, and they cannot be replayed.",
+    "Promoted, disabled: in production, the files of this message fail until it is enabled in test and promoted again: replay them then.",
   "flows.promoteError": "The flow could not be promoted.",
   "flows.refused": "Promotion refused, nothing was changed:",
   "flows.fixtureFailed": "Mapping “{mapping}”: the fixture “{fixture}” fails.",
@@ -271,6 +272,12 @@ export const en = {
     "This message was delivered: its file will be delivered again. I confirm the replay.",
   "replay.redeliverPart":
     "Some interchanges of this file were processed before: a replay delivers them again. I confirm the replay.",
+  "replay.newOrders":
+    "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
+  "replay.flow": "Several flows could handle this message. Which one?",
+  "replay.chooseFlow": "Choose a flow",
+  "replay.redeliverFile":
+    "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
   "replay.fromFlow": "Those its flow runs now",
   "replay.choose": "A version I choose",
@@ -373,6 +380,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
+  "promotion.checkWarnings": "To check before you promote:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",
@@ -687,7 +695,7 @@ export const en = {
   "usage.direction.outbound": "Outbound",
   "usage.total": "Total",
   "usage.notYet":
-    "Delivered, failed and translation time are counted once the api records the results of processing; until then they stay at 0.",
+    "Delivered and failed say where the messages received that day have got to now, replays included. Translation time is not recorded yet: it stays at 0.",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.page": "This page stopped on an error. What was saved is saved.",

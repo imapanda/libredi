@@ -121,7 +121,8 @@ describe("the mapping editor", () => {
     const expression = screen.getByLabelText("JSONata expression");
     await user.clear(expression);
     await user.type(expression, "$now()");
-    expect(screen.getByText(/now/, { selector: ".field-error" })).toBeTruthy();
+    // What the editor says: the preview may have refused it too by then.
+    expect(screen.getByText(/now/, { selector: '.field-error[role="status"]' })).toBeTruthy();
     expect(expression.getAttribute("aria-invalid")).toBe("true");
   });
 

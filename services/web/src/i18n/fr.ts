@@ -97,6 +97,7 @@ export const fr: Messages = {
   "messages.column.state": "État",
   "messages.column.size": "Taille",
   "messages.column.id": "Identifiant",
+  "messages.replayed": "Rejoué\u00A0: {state}",
   "messages.noFileName": "(sans nom)",
   "messages.noPartner": "Pas encore connu",
   "environment.test": "Test",
@@ -233,7 +234,7 @@ export const fr: Messages = {
   "flows.enable": "Activer",
   "flows.enableLabel": "Activer le flux «\u00A0{name}\u00A0»",
   "flows.disableConfirm":
-    "Désactiver le flux «\u00A0{name}\u00A0» en test\u00A0? Les fichiers reçus jusqu’à ce qu’il soit activé à nouveau échouent, et ne peuvent pas être rejoués ensuite.",
+    "Désactiver le flux «\u00A0{name}\u00A0» en test\u00A0? Les fichiers reçus jusqu’à ce qu’il soit activé à nouveau échouent\u00A0: rejouez-les une fois qu’il l’est.",
   "flows.isEnabled": "Le flux «\u00A0{name}\u00A0» est activé.",
   "flows.isDisabled": "Le flux «\u00A0{name}\u00A0» est désactivé.",
   "flows.statusError": "Le flux n’a pas pu être modifié.",
@@ -241,7 +242,7 @@ export const fr: Messages = {
   "flows.promoteLabel": "Promouvoir le flux «\u00A0{name}\u00A0» en production",
   "flows.promoted": "Promu\u00A0: la production utilise maintenant ce flux.",
   "flows.promotedDisabled":
-    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’il n’est pas activé en test, puis promu à nouveau, et ils ne peuvent pas être rejoués.",
+    "Promu, désactivé\u00A0: en production, les fichiers de ce message échouent tant qu’il n’est pas activé en test, puis promu à nouveau\u00A0: rejouez-les alors.",
   "flows.promoteError": "Le flux n’a pas pu être promu.",
   "flows.refused": "Promotion refusée, rien n’a été modifié\u00A0:",
   "flows.fixtureFailed":
@@ -280,6 +281,12 @@ export const fr: Messages = {
     "Ce message a été livré\u00A0: son fichier sera livré à nouveau. Je confirme le rejeu.",
   "replay.redeliverPart":
     "Des interchanges de ce fichier ont déjà été traités\u00A0: un rejeu les livre une seconde fois. Je confirme le rejeu.",
+  "replay.newOrders":
+    "Ses interchanges portent des références déjà reçues. J’ai regardé ses commandes\u00A0: elles sont nouvelles, et seront livrées.",
+  "replay.flow": "Plusieurs flux pourraient traiter ce message. Lequel\u00A0?",
+  "replay.chooseFlow": "Choisir un flux",
+  "replay.redeliverFile":
+    "Son fichier a été livré, en tout ou en partie, ou va l’être\u00A0: il sera livré à nouveau. Je confirme le rejeu.",
   "replay.versions": "Versions de mapping",
   "replay.fromFlow": "Celles que son flux exécute aujourd’hui",
   "replay.choose": "Une version que je choisis",
@@ -385,6 +392,7 @@ export const fr: Messages = {
   "promotion.checkError": "Les vérifications n’ont pas pu être lancées.",
   "promotion.checkPassed":
     "Tous les jeux d’essai passent et aucun champ n’est de faible confiance\u00A0: le flux peut être promu.",
+  "promotion.checkWarnings": "À vérifier avant de promouvoir\u00A0:",
   "promotion.checkFailed": "La promotion serait refusée\u00A0:",
   "promotion.checkAgain": "Vérifier à nouveau",
   "tokens.title": "Jetons d’API",
@@ -708,7 +716,7 @@ export const fr: Messages = {
   "usage.direction.outbound": "Sortant",
   "usage.total": "Total",
   "usage.notYet":
-    "Les livraisons, les échecs et le temps de traduction sont comptés dès que l’API enregistre les résultats du traitement\u00A0; d’ici là, ils restent à 0.",
+    "Livrés et En échec disent où en sont les messages reçus ce jour-là, rejeux compris. Le temps de traduction n’est pas encore enregistré\u00A0: il reste à 0.",
   "error.title": "Une erreur est survenue",
   "error.notFound": "Cette page n’existe pas.",
   "error.page": "Cette page s’est arrêtée sur une erreur. Ce qui a été enregistré l’est.",
