@@ -274,15 +274,13 @@ func (p *Poller) login(client *imapclient.Client, token string) error {
 		return nil
 	}
 	err := client.Authenticate(xoauth2{p.Config.User, token})
-	var answer *imap.Error
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.As(err, &answer):
-		p.tokens.forget(token)
-		return loginFailed{fmt.Errorf("imap %s: login: %w", host, err)}
 	}
-	return loginError(host, err) // a certificate that fails verification still stops the poller
+	if errors.As(err, new(*imap.Error)) {
+		p.tokens.forget(token)
+	}
+	return loginFailed{fmt.Errorf("imap %s: login: %w", host, err)}
 }
 
 // PollOnce processes the unseen messages under the mailbox lease. It returns
@@ -350,7 +348,13 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, *replies.Conn, e
 	options := &imapclient.Options{TLSConfig: tlsConfig}
 	switch c.TLS {
 	case "", TLSImplicit:
-		return imapclient.New(tls.Client(conn, tlsConfig), options), conn, nil
+		// Here, and not in the client, where a refused certificate can end as a closed connection.
+		secured := tls.Client(conn, tlsConfig)
+		if err := secured.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
+		return imapclient.New(secured, options), conn, nil
 	case TLSStartTLS:
 		client, err := imapclient.NewStartTLS(conn, options)
 		if err != nil {

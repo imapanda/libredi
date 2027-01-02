@@ -464,12 +464,14 @@ A poll reports the first 20 messages that failed one by one, and counts the othe
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
 `NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
-code that does not say it is temporary. So does a certificate that fails verification. A
+code that does not say it is temporary. A
 connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
 temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
 `SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
 cutting the connection, each login failure in a row doubles the wait before the next poll, up to
-an hour; a poll that does not fail at the login goes back to the interval.
+an hour; a poll that does not fail at the login goes back to the interval. A certificate that
+fails verification is no login: the mailbox is tried at every interval
+([below](#certificates-and-host-keys)).
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
