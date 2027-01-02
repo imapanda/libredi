@@ -674,7 +674,9 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A file written again under the same name** while the intake records it, on a partner's
   server or in a drop folder, is another file: it stays where it is, and is taken once stable. In
   the marker mode, the connectors remove the marker that announced the first file, unless it was
-  written again too: the second file waits for its own marker (`scan failed` says so once).
+  written again too: the second file waits for its own marker (`scan failed` says so once). That
+  holds once the api has recorded the first file. An ERP that may export again before that, such as
+  while the api is down, removes the marker before it writes the file again (#987).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
