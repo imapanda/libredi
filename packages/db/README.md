@@ -121,7 +121,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
 | `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
-| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275) |
+| `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
 Queues are created by migrations, as the owner. pgmq functions run with the rights of their caller,
 so a service has only the queues it was given: the service that consumes a queue gets its tables
@@ -474,6 +474,15 @@ count, never who they are. More than one fails the file with `SENDER_AMBIGUOUS` 
 - `scripts/upgrade-checks/senders.sql` lists, before the upgrade, the identifiers that name two
   partners ([checks before an upgrade](../../docs/upgrades.md#checks-before-an-upgrade)).
 
+### The turns of the connectors' sources ([`0035`](migrations/0035_connectors_turns.sql))
+
+`connectors.turns` says when each source the connectors look at again and again (a partner's server
+or mailbox, a folder, the sweep of the SFTP gateway) is due next, for every replica: an endpoint
+polled every five minutes is, whatever the number of replicas
+([scaling](../../docs/scaling.md#who-polls-an-endpoint)). One row for each source, updated at each
+turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
+PostgreSQL frees with the connection of a replica that dies.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -609,9 +618,25 @@ works in a database of its own, copied from a template.
 - `api.worker_flow(flow, versions)` gives the worker, and only it, a flow as stored: its columns,
   its settings, the names of its endpoints, and its mapping versions in order, or those given
   (a replay's), in the order given (#452).
+- It also says whether another partner's files go where the flow's go
+  ([`0036`](migrations/0036_delivery_names.sql), #608): `destination_shared` for the interchanges of
+  an outbound flow, `acknowledgements_shared` for the CONTRLs of an inbound one. References are
+  numbered per partner, so the worker then adds the message id to the file names. Two counters whose
+  prefixes differ, neither starting with the other, never give the same reference, and share
+  nothing. A disabled flow counts: the files it sent may still be in the folder. A change of a
+  counter's prefix notifies the workers too; a number taken does not.
 - A statement trigger on `environments`, `endpoints`, `mappings`, `mapping_versions`, `flows` and
   `flow_mappings` notifies `libredi_configuration` when a change commits: each worker forgets the
   flows it keeps.
+
+### Acknowledgements in any order ([`0037`](migrations/0037_acknowledgement_order.sql))
+
+- `api.worker_sent_interchanges(environment, partner, references)` gives the messages whose
+  interchange a CONTRL names, whatever their state, with the error code of a failed one (#607), and
+  locks them in the order of their ids. `api.worker_awaiting_acknowledgement_of` (0017), delivered
+  messages only, stays for the workers of the version before.
+- `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
+  `received` (#606), and locks the first of them until the transaction ends.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 
