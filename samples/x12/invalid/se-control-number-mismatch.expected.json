@@ -1,0 +1,22 @@
+{
+  "sample": "se-control-number-mismatch.x12",
+  "kind": "invalid",
+  "description": "SE has another control number than ST.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "SE_CONTROL_NUMBER_MISMATCH",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 9,
+        "tag": "SE",
+        "element": 2,
+        "component": null
+      },
+      "expected": "0001",
+      "found": "0002"
+    }
+  ]
+}
