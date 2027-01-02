@@ -189,8 +189,8 @@ needs none: without the image of the stack, it builds it. On the server itself, 
 2 GB and 5 % free. It fails when the log ends more than a day ago.
 
 `--metrics` writes for the `node_exporter` of the machine where it runs, which Prometheus must scrape
-too, as for [`verify-backup.sh`](backup.md#verify). Otherwise, copy the file to the server's folder, or
-silence `LibrediPitrNotRehearsed` and keep the date yourself.
+too, as for [`verify-backup.sh`](backup.md#verify). Otherwise, copy the file to the folder of the
+server, or silence `LibrediPitrNotRehearsed` and keep the date yourself.
 
 ### When the repository is full or gone
 
