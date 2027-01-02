@@ -1,11 +1,19 @@
 /** A small writer of XML elements: text is escaped, empty optional elements are left out. */
 export type Node = string | undefined | false | null | readonly Node[];
 
-/** Escapes text and attribute values; refuses characters XML 1.0 cannot carry. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: these are what XML 1.0 forbids
+const FORBIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/;
+const EACH_FORBIDDEN = new RegExp(FORBIDDEN, "g");
+
+/** Whether a text has a character that XML 1.0 cannot carry. */
+export const hasForbidden = (text: string): boolean => FORBIDDEN.test(text);
+
+/** A text as XML 1.0 can carry it: a character it has no place for becomes a space. */
+export const printable = (text: string): string => text.replace(EACH_FORBIDDEN, " ");
+
+/** Escapes text and attribute values, {@link printable} first. */
 export function escapeXml(text: string): string {
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: these are what XML 1.0 forbids
-  const cleaned = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, " ");
-  return cleaned
+  return printable(text)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")

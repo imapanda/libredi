@@ -15,6 +15,8 @@ import {
   toCii,
   toUbl,
 } from "./index.ts";
+import { isBlank } from "./model.ts";
+import { mostBytes } from "./size.ts";
 import { BROKEN } from "./testing/broken.ts";
 
 const canonical = new URL("../../../contracts/canonical/v1/", import.meta.url);
@@ -162,6 +164,8 @@ describe("text from partners", () => {
   it("is escaped, and control characters XML cannot carry are replaced, whatever it holds", () => {
     fc.assert(
       fc.property(fc.string({ unit: "binary", minLength: 1, maxLength: 60 }), (name) => {
+        // A name that says nothing is refused, as a missing one: the test after this one.
+        fc.pre(!isBlank(name));
         const invoice = clone();
         invoice.parties.supplier.name = name;
         invoice.notes = [name, `<script>${name}</script>`];
@@ -180,6 +184,12 @@ describe("text from partners", () => {
         }
       }),
     );
+  });
+
+  it.each(["\t", " \n ", "\u0001", "\u0001 \u000b"])("is no name when it is %j", (name) => {
+    const invoice = clone();
+    invoice.parties.supplier.name = name;
+    expect(failure(invoice)).toMatchObject({ code: "MISSING_NAME" });
   });
 });
 
@@ -244,6 +254,139 @@ describe("what EN 16931 refuses, said before writing", () => {
     expect(failure(invoice).code).toBe("none");
     expect(toUbl(invoice)).toContain(
       '<cbc:TaxExclusiveAmount currencyID="EUR">154.00</cbc:TaxExclusiveAmount>',
+    );
+  });
+});
+
+describe("the size of an invoice", () => {
+  /** An invoice of `count` lines that adds up: each is 10 items at 1.20, at 20 %. */
+  const long = (count: number, change: (line: Invoice["lines"][0]) => void = () => {}) => {
+    const invoice = clone();
+    const euros = (cents: number) => (cents / 100).toFixed(2);
+    delete invoice.adjustments;
+    invoice.lines = Array.from({ length: count }, (_, i) => {
+      const line: Invoice["lines"][0] = {
+        lineNumber: i + 1,
+        product: { description: `SAMPLE ITEM ${i}`, supplierItemId: `SUP-${i}` },
+        quantity: { value: "10", unit: "PCE" },
+        unitPrice: { amount: "1.20", basisQuantity: "1" },
+        lineAmount: "12.00",
+        tax: { category: "standard", rate: "20" },
+      };
+      change(line);
+      return line;
+    }) as Invoice["lines"];
+    const [net, tax] = [count * 1200, count * 240];
+    const totals = { taxableAmount: euros(net), taxAmount: euros(tax) };
+    invoice.taxSubtotals = [{ category: "standard", rate: "20", ...totals }];
+    invoice.totals = {
+      netTotal: euros(net),
+      taxTotal: euros(tax),
+      grossTotal: euros(net + tax),
+      payableAmount: euros(net + tax),
+    };
+    return invoice;
+  };
+  const tooLarge = { code: "INVOICE_TOO_LARGE", path: "lines", rule: undefined };
+
+  it("is at most ten thousand lines", () => {
+    expect(failure(long(10_000)).code).toBe("none");
+    expect(failure(long(10_001))).toEqual(tooLarge);
+    // That alone: the lines of an invoice too long are not read.
+    expect(problemsOf(long(10_001, (line) => (line.lineAmount = "1.00")))).toHaveLength(1);
+  });
+
+  it("is at most that of a file, whatever its texts are", () => {
+    const notes = (length: number) => (line: Invoice["lines"][0]) => {
+      line.notes = ["X".repeat(length)];
+    };
+    expect(failure(long(5000, notes(500))).code).toBe("none");
+    expect(failure(long(10_000, notes(1000)))).toEqual(tooLarge);
+  });
+
+  it("is never more than what the check counts (property)", () => {
+    const text = fc.string({
+      unit: fc.constantFrom('"', "&", "é", "€", "\u{1f4e6}", "\u0001", "a"),
+      minLength: 1,
+      maxLength: 40,
+    });
+    const sources = [...all.map(([, invoice]) => invoice), long(1), long(40)];
+    fc.assert(
+      fc.property(fc.constantFrom(...sources), text, (source, said) => {
+        fc.pre(!isBlank(said));
+        const invoice = structuredClone(source);
+        invoice.parties.supplier.name = invoice.parties.buyer.name = said;
+        invoice.notes = Array(20).fill(said);
+        for (const line of invoice.lines) {
+          line.product.description = said;
+          line.notes = [said, said];
+        }
+        for (const xml of [toUbl(invoice), toCii(invoice)]) {
+          expect(Buffer.byteLength(xml)).toBeLessThan(mostBytes(invoice));
+        }
+      }),
+    );
+  });
+
+  it("counts more than the tags of every part that may repeat", () => {
+    const sizes = (change: (invoice: Invoice, times: number) => void) => {
+      const [one, many] = [1, 201].map((times) => {
+        const invoice = clone();
+        change(invoice, times);
+        return {
+          xml: [toUbl(invoice), toCii(invoice)].map((xml) => xml.length),
+          most: mostBytes(invoice),
+        };
+      }) as [{ xml: number[]; most: number }, { xml: number[]; most: number }];
+      return {
+        xml: Math.max(...many.xml.map((n, i) => n - (one.xml[i] ?? 0))),
+        most: many.most - one.most,
+      };
+    };
+    const repeated = {
+      notes: sizes((invoice, n) => (invoice.notes = Array(n).fill("n"))),
+      references: sizes((invoice, n) => {
+        // Each another one: the same reference twice is written once.
+        invoice.references = Array.from({ length: n }, (_, i) => ({
+          type: "other",
+          value: `${i}`,
+        }));
+      }),
+      adjustments: sizes((invoice, n) => {
+        const tax = { category: "standard" as const, rate: "20" };
+        const zero = { kind: "charge" as const, amount: "0", reason: "r", tax };
+        invoice.adjustments = [...(invoice.adjustments ?? []), ...Array(n).fill(zero)];
+      }),
+      "adjustments of a line": sizes((invoice, n) => {
+        const zero = { kind: "allowance" as const, amount: "0" };
+        Object.assign(invoice.lines[0], { adjustments: Array(n).fill(zero) });
+      }),
+    };
+    for (const [what, { xml, most }] of Object.entries(repeated)) {
+      expect(xml, what).toBeGreaterThan(0);
+      expect(most, what).toBeGreaterThan(xml);
+    }
+  });
+});
+
+describe("a control character", () => {
+  it("is refused in a number, which would become another one", () => {
+    const invoice = clone();
+    invoice.documentNumber = "INV\u0001";
+    invoice.references = [{ type: "order", value: "PO\u0002" }];
+    invoice.parties.buyer.identifiers = [{ scheme: "siren", value: "00000000\u0003" }];
+    Object.assign(invoice.lines[0]?.product ?? {}, {
+      supplierItemId: "S\u0004",
+      buyerItemId: "B\u0005",
+    });
+    expect(problemsOf(invoice).map(({ code, path }) => `${code} ${path}`)).toEqual(
+      [
+        "documentNumber",
+        "references[0].value",
+        "parties.buyer.identifiers[0].value",
+        "lines[0].product.supplierItemId",
+        "lines[0].product.buyerItemId",
+      ].map((path) => `FORBIDDEN_CHARACTER ${path}`),
     );
   });
 });

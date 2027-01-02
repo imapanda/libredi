@@ -16,6 +16,8 @@ import {
   type Totals,
   vatOf,
 } from "./model.ts";
+import { checkSize } from "./size.ts";
+import { hasForbidden } from "./xml.ts";
 
 /*
  * A part of what EN 16931 requires of an invoice, checked on the canonical document before any XML
@@ -100,6 +102,7 @@ export function checkEn16931(
   problems: Problems,
   units: readonly string[] = [],
 ): Totals | undefined {
+  if (!checkSize(invoice, problems)) return undefined;
   const add = problems.add.bind(problems);
   let unreadable = false;
   const read = (value: string, path: string): bigint | undefined => {
@@ -149,6 +152,25 @@ export function checkEn16931(
       "BR-CL-14",
     );
   };
+
+  // In a text, a character that XML cannot carry becomes a space. A number would become another one.
+  const identifier = (value: string | undefined, path: string) => {
+    if (value === undefined || !hasForbidden(value)) return;
+    add(
+      "FORBIDDEN_CHARACTER",
+      path,
+      "a number has a control character, which an electronic invoice cannot hold",
+    );
+  };
+  identifier(invoice.documentNumber, "documentNumber");
+  for (const [i, { value }] of (invoice.references ?? []).entries()) {
+    identifier(value, `references[${i}].value`);
+  }
+  for (const role of ["supplier", "buyer", "shipTo"] as const) {
+    for (const [i, { value }] of (invoice.parties[role]?.identifiers ?? []).entries()) {
+      identifier(value, `parties.${role}.identifiers[${i}].value`);
+    }
+  }
 
   // The parties: who they are, where they are, and how the tax administration knows them.
   for (const [role, party, name, country] of [
@@ -291,6 +313,8 @@ export function checkEn16931(
     if (itemName(line) === undefined) {
       add("MISSING_ITEM_NAME", `lines[${i}].product`, "the name of the item is required", "BR-25");
     }
+    identifier(line.product.supplierItemId, `lines[${i}].product.supplierItemId`);
+    identifier(line.product.buyerItemId, `lines[${i}].product.buyerItemId`);
     const { unit } = line.quantity;
     if (unit !== undefined && unitCode(unit) === undefined && !units.includes(unit)) {
       add(

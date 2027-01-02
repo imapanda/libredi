@@ -1,10 +1,13 @@
 import type { Invoice, Party, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
 import { unitCode } from "./codes.ts";
+import { printable } from "./xml.ts";
 
 export type { Invoice };
 
 export type EInvoiceErrorCode =
   | "NOT_AN_INVOICE"
+  | "INVOICE_TOO_LARGE"
+  | "FORBIDDEN_CHARACTER"
   | "AMOUNT_PRECISION"
   | "TOTALS_MISMATCH"
   | "LINE_AMOUNT_MISMATCH"
@@ -234,9 +237,12 @@ export function rate(tax: Tax): string | undefined {
 export const unit = (code: string | undefined): string =>
   code === undefined ? "C62" : (unitCode(code) ?? code);
 
-/** Whether a text says nothing: absent, or made of spaces, which the official rules refuse too. */
+/**
+ * Whether a text says nothing: absent, or made of spaces once written, which the official rules
+ * refuse too.
+ */
 export const isBlank = (text: string | undefined): boolean =>
-  text === undefined || text.trim() === "";
+  text === undefined || printable(text).trim() === "";
 
 /** The name of an item: its description, or else one of its numbers. */
 export const itemName = ({ product }: Invoice["lines"][0]): string | undefined =>

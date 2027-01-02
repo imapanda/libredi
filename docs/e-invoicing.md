@@ -104,10 +104,12 @@ MISSING_DELIVERY_ADDRESS at parties.shipTo.address: ...
 | `MISSING_...` | For a party, what is invoiced, the delivery address, the option for the VAT on debits, the reason of an exemption or the business process: add it to `data`. For the rest, such as a tax rate, a due date or the name of an item, the message does not say it or the mapping does not read it. Then [replay](operations.md#a-failed-message-and-replay) the message |
 | `PARTY_DATA_CONFLICT` | The message and your data give two numbers for one company. Find which is right; do not delete one to make the error go away |
 | `CUSTOMER_AMBIGUOUS` | The message names a buyer and an invoicee, and an electronic invoice has one customer. Say which in `data`, with `customer` |
-| `TOTALS_MISMATCH`, `LINE_AMOUNT_MISMATCH`, `AMOUNT_PRECISION` | The amounts of the message do not agree. Libredi computes none of them: correct them in the system that sends the message, or the mapping when it reads the wrong one (a price for a hundred, a discount the price already counts) |
+| `TOTALS_MISMATCH`, `LINE_AMOUNT_MISMATCH`, `AMOUNT_PRECISION` | The amounts of the message do not agree. Libredi computes none of them: correct them in the system that sends the message, or the mapping when it reads the wrong one (a price for a hundred, a discount the price already counts). The amount of a line is compared with its price to find such gross errors only: the room left for a rounded price is half a cent for each unit |
 | `INVALID_...` | A number or a code is not one: correct it in the message. For a unit, `units` in `data` says what to write for the codes your partners use |
 | `CORRECTED_INVOICES_NOT_WRITABLE` | CII has a place for one corrected invoice: use UBL for a credit note that corrects several |
 
+An invoice has **10,000 lines** at most, and takes no more than the 50 MiB of the largest file: a
+larger one is refused with `INVOICE_TOO_LARGE`. EN 16931 gives no number; this is a limit of Libredi.
 An invoice of several thousand lines may instead fail with `TIMEOUT`: reading it takes longer than one
 document may. The limit is a [setting of the translator](translator.md#settings).
 

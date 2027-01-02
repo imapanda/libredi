@@ -77,7 +77,7 @@ lookups:
     "SG7 CUX 2": the currency of the invoice
     SG8: payment terms
     "SG8 PAT": payment terms
-    "SG8 PAT 1": the basic terms
+    "SG8 PAT 1": the basic terms, of which the day to pay by is read, and not a number of days
     "SG8 PAT 3": a fixed date
     "SG8 DTM": their date
     "SG8 DTM 13": the day to pay by
