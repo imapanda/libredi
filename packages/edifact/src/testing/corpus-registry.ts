@@ -188,7 +188,7 @@ const composites: RegistryView["composites"] = {
   C229: { name: "Test charge category", components: [M("5237")] },
   C233: { name: "Test transport service", components: [M("7273")] },
   C208: { name: "Test identity numbers", components: [M("7402"), C("7402")] },
-  C213: { name: "Test packages", components: [C("7224"), C("7065")] },
+  C213: { name: "Test packages", components: [C("7224"), C("7065"), C("0000"), C("3055")] },
   C212: { name: "Test item number identification", components: [C("7140"), C("7143")] },
   C270: { name: "Test control", components: [M("6069"), C("6066"), C("6411")] },
   C273: {

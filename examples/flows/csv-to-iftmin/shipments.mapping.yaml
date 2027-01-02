@@ -6,7 +6,8 @@ description: >-
   builds the canonical transport instruction. Weights and volumes are copied as the ERP computed
   them. Refused: an S row whose line is not in the shipment, a line number given twice, a party
   that is given twice, in an unknown role or with neither a GLN nor a name, a shipment without its
-  consignor, its carrier or its consignee, and a number of packages that is not that of the lines.
+  consignor, its carrier or its consignee, an SSCC given twice, and a number of packages that is not
+  that of the lines.
 version: 1
 flow:
   direction: inbound
@@ -48,9 +49,11 @@ fields:
           ? $error($of & " has an S row for line " & $lost[0].line & ", which has no L row")
           : $count($keys($known)) < $count(lines)
             ? $error($of & " has two L rows with the same line number")
-            : $sum(lines.packages) != header.packages
-              ? $error($of & " is of " & header.packages & " packages, and its lines have " & $sum(lines.packages))
-              : header.transportNumber
+            : $count($distinct(packages.sscc)) < $count(packages)
+              ? $error($of & " has the same SSCC on two S rows")
+              : $sum(lines.packages) != header.packages
+                ? $error($of & " is of " & header.packages & " packages, and its lines have " & $sum(lines.packages))
+                : header.transportNumber
       )
   issueDate: { expression: header.issueDate }
   pickupDate: { expression: header.pickupDate }

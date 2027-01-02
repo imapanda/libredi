@@ -2337,7 +2337,7 @@ export const canonicalSchemas: {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/transport-instruction.schema.json",
       "title": "TransportInstruction",
-      "description": "What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.",
+      "description": "What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment, by road. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.",
       "type": "object",
       "properties": {
         "documentType": {
@@ -2366,12 +2366,14 @@ export const canonicalSchemas: {
         "serviceLevel": {
           "description": "How fast the goods travel, as agreed with the carrier.",
           "enum": [
+            "economy",
             "standard",
-            "express"
+            "express",
+            "sameDay"
           ]
         },
         "chargesPaidBy": {
-          "description": "Who pays the carrier. `thirdParty` is the `freightPayer` of the parties.",
+          "description": "Who pays the carrier. `thirdParty` is the `freightPayer` of the parties, who is named then and only then.",
           "enum": [
             "consignor",
             "consignee",
@@ -2493,6 +2495,16 @@ export const canonicalSchemas: {
             "required": [
               "freightPayer"
             ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "parties": {
+            "type": "object",
+            "properties": {
+              "freightPayer": false
+            }
           }
         }
       },

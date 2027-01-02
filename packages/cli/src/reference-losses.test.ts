@@ -66,9 +66,10 @@ const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])
 const KINDS = ["changeKind", "catalogueKind", "listKind"];
 /**
  * What a valid document cannot change alone: its kind, the one reference that a change must have to
- * its order, and a line added with the least that every line has, where an action is asked for too.
+ * its order, a line added with the least that every line has, where an action is asked for too, and
+ * the payer of a transport, who is named when a third party pays (a fixture has one).
  */
-const NEVER_ALONE = [...KINDS, "references.type", "lines"];
+const NEVER_ALONE = [...KINDS, "references.type", "lines", "parties.freightPayer"];
 
 /** The flows that came before these types, whose losses are those of #692. */
 const OLDER = [

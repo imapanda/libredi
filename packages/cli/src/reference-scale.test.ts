@@ -212,10 +212,10 @@ const LONG: readonly Long[] = [
         packageType: "PALLET",
         grossWeight: "412.5",
       })),
-      // None, one or two for a line.
+      // None, one or two for a line, each with its own number.
       packages: each(n, (line) => [
-        ...(line % 3 > 0 ? [{ line, sscc: "395200000000000012" }] : []),
-        ...(line % 3 > 1 ? [{ line, sscc: "395200000000000029" }] : []),
+        ...(line % 3 > 0 ? [{ line, sscc: `39520000${1_000_000_000 + line * 2}` }] : []),
+        ...(line % 3 > 1 ? [{ line, sscc: `39520000${1_000_000_001 + line * 2}` }] : []),
       ]).flat(),
     }),
   },

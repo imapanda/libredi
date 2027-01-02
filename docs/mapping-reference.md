@@ -352,14 +352,22 @@ What a shipper asks its carrier to move. One message is one consignment.
 | `SG23.GIN` `BJ` | `sscc` of the line, never more than its packages |
 | `CNT` 7, 11, 26 | `totals`: `grossWeight`, `packageCount`, `volume` |
 
-- **The carrier does what the message says, so what the mapping cannot say is refused**: dangerous
-  goods (`DGS`), a temperature (`TMP`, `RNG`), handling instructions (`HAN`), dimensions (`DIM`),
-  a container (`EQD`), cash on delivery (`MOA`), a second leg (`TDT` other than 20), a place by its
-  code (`LOC`), packages inside packages. A partner that sends them needs fields for them first.
+- **The carrier does what the message says, so what the mapping cannot say is refused.** This one
+  lists the segments and the groups that it reads, and refuses a message that has any other, by its
+  name: a place by its code (`LOC`), cash on delivery (`MOA`), a container (`SG37`), dimensions
+  (`SG21`), a party of some of the goods only (`SG19`). Dangerous goods (`DGS`), a temperature
+  (`TMP`, `RNG`) and handling instructions (`HAN`) are refused in words. A partner that sends them
+  needs fields for them first.
 - **The packages are counted**: a total that is not the sum of the lines is refused, as a package
-  would be left on the dock.
+  would be left on the dock. So are a label given twice and packages inside packages. The weights
+  are copied and not added up.
 - **By road only**: the flow writes mode 3 of UN/ECE Recommendation 19 in `TDT`, and reads 3 or 30,
-  which EANCOM writes. Another mode is refused.
+  which EANCOM writes. Another mode and a second leg are refused; a message that does not give its
+  mode is read as one by road.
+- **Dates only**: the time of a collection or a delivery is refused in both directions, as neither
+  the message of this partner nor the file of the ERP has a place for it.
+- **The whole of the charges has one payer** (`CPI` 17). A third party (B) is named by a `NAD` `FP`,
+  and then only.
 - **Names and addresses go through**, where the other messages keep the GLN only: a driver needs
   them, and a consignee may have no GLN at all. The consignor, the carrier and the consignee are
   required. The name of a person is personal data: give a dock or a service as the contact.

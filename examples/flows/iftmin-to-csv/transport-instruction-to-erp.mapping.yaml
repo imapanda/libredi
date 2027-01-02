@@ -7,8 +7,8 @@ description: >-
   one row per SSCC. Refused, as this file has no place for it: an instruction that replaces or
   cancels an earlier one, which the ERP would book as another transport, a weight that is not in
   kilograms, a volume that is not in cubic metres, a party known by another number than its GLN, a
-  note on a line, and an instruction that does not say how many packages there are. Left out: the
-  dates of the references.
+  note on a line, the time of a collection or a delivery, and an instruction that does not say how
+  many packages there are. Left out: the dates of the references.
 version: 1
 flow:
   direction: outbound
@@ -44,11 +44,17 @@ fields:
             ? $error("instruction " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
             : $exists([lines.notes, parties.*.identifiers][0])
               ? $error("instruction " & documentNumber & " has a note on a line or a party with other numbers than its GLN, which this file has no column for")
-              : documentNumber
+              : $length(pickupDate) > 10 or $length(deliveryDate) > 10
+                ? $error("instruction " & documentNumber & " gives the time of a collection or a delivery, and this file has dates only")
+                : documentNumber
       issueDate: { expression: "$substring(issueDate, 0, 10)" }
-      pickupDate: { expression: "$substring(pickupDate, 0, 10)" }
-      deliveryDate: { expression: "$substring(deliveryDate, 0, 10)" }
-      service: { expression: 'serviceLevel ? $lookup($lookups.services, serviceLevel)' }
+      pickupDate: { expression: pickupDate }
+      deliveryDate: { expression: deliveryDate }
+      service:
+        expression: >-
+          serviceLevel
+            ? $lookup($lookups.services, serviceLevel)
+              ?? $error("instruction " & documentNumber & ": this file has no code for the service " & serviceLevel)
       chargesPaidBy: { expression: 'chargesPaidBy ? $lookup($lookups.payers, chargesPaidBy)' }
       contact: { expression: deliveryContact.name }
       phone: { expression: deliveryContact.phone }
@@ -176,3 +182,31 @@ fixtures:
         - { line: 1, packages: 1, packageType: PALLET, goods: SAMPLE BISCUITS, grossWeight: "206.3" }
         - { line: 2, packages: 1, packageType: CARTON }
       packages: [{ line: 1, sscc: "395200000000000012" }]
+  - name: an express carton that a third party pays
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0002
+      issueDate: "2030-10-20"
+      serviceLevel: express
+      chargesPaidBy: thirdParty
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        freightPayer: { gln: "9520000000042" }
+      lines: [{ lineNumber: 1, packageCount: 1, packageType: carton }]
+      totals: { packageCount: 1 }
+    expected:
+      header:
+        transportNumber: TRA-0002
+        issueDate: "2030-10-20"
+        service: EXPRESS
+        chargesPaidBy: THIRD_PARTY
+        packages: 1
+      parties:
+        - { role: CONSIGNOR, gln: "9520000000035" }
+        - { role: CARRIER, gln: "9520000000080" }
+        - { role: CONSIGNEE, gln: "9520000000011" }
+        - { role: FREIGHT_PAYER, gln: "9520000000042" }
+      lines: [{ line: 1, packages: 1, packageType: CARTON }]

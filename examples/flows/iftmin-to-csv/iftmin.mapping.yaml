@@ -5,10 +5,12 @@ description: >-
   Reads the IFTMIN a fictitious shipper sends to its carrier and builds the canonical transport
   instruction: where and when to collect and to deliver, who pays, and the goods, one line per kind
   of package with its weight, its volume and its SSCC. The number of packages is checked against the
-  total of the message. Refused, since the carrier would do something else than it was asked to:
-  dangerous goods, goods under a controlled temperature, handling instructions in code, dimensions,
-  containers, cash on delivery, another mode than the road, places that are not given as a party,
-  a party or a date that this mapping does not read, and packages inside packages.
+  total of the message; the weights are copied, not added up. Every segment that is not read is
+  refused, since the carrier would do something else than it was asked to: dangerous goods, goods
+  under a controlled temperature, dimensions, containers, cash on delivery, places that are not
+  given as a party, and so on. Refused too: another mode than the road, a second leg, a party or a
+  date that this mapping does not read, a party known by another number than its GLN, and packages
+  inside packages. An instruction that does not say its mode is one by road.
 version: 1
 flow:
   direction: inbound
@@ -51,17 +53,24 @@ fields:
     expression: >-
       (
         $of := "the instruction " & BGM.e2;
-        $exists([SG18.SG32, SG18.TMP, SG18.RNG, SG18.HAN, SG18.SG21][0])
+        $unread := [
+          $keys($)[$not($ in ["interchange", "message", "BGM", "DTM", "TSR", "FTX", "CNT", "SG3", "SG6", "SG8", "SG11", "SG18"])],
+          $keys(SG8)[$ != "TDT"],
+          $keys(SG11)[$not($ in ["NAD", "SG12"])],
+          $keys(SG18)[$not($ in ["GID", "FTX", "SG20", "SG23"])]
+        ];
+        $exists([SG18.SG32, SG18.TMP, SG18.RNG, SG18.HAN][0])
           ? $error($of & " is about goods that are dangerous, under a controlled temperature, or to be handled in a way of their own: this mapping does not read how")
-          : $exists([SG37, MOA, SG1, SG11.LOC][0])
-            ? $error($of & " gives a container, an amount to collect or a place by its code (EQD, MOA, LOC), which this mapping does not read")
-            : $count(SG8) > 1 or $exists(SG8[$not(TDT.e1 = "20" and (TDT.e3.c1 ?? "3") in ["3", "30"])])
-              ? $error($of & " has another leg than the main transport (TDT 20), or is not by road (mode 3, or 30)")
+          : $count($unread) > 0
+            ? $error($of & " has parts that this mapping does not read, and the carrier would not know: " & $join($unread, ", "))
+            : $not(BGM.e1.c1 = "610")
+              ? $error($of & " is a document of another kind than an instruction to forward (610): " & BGM.e1.c1)
               : BGM.e2
       )
-    specRef:
-      source: UN/ECE Recommendation 19
-      location: Mode of transport, data element 8067 (3 road; EANCOM writes 30)
+    note: >-
+      Every segment and group of the message is read, or refused here by its name in the directory:
+      a place (LOC), an amount to collect (MOA), a container (SG37), dimensions (SG21), a party of
+      the goods (SG19), and so on.
   issueDate:
     expression: >-
       (
@@ -87,18 +96,28 @@ fields:
         : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
   serviceLevel:
     expression: >-
-      $exists(TSR)
-        ? $count(TSR) = 1 and $not($exists([TSR.e1, TSR.e2][0])) and $exists(TSR.e3)
-          ? $lookup($lookups.serviceLevels, TSR.e3.c1) ?? $error("unknown priority of the transport " & TSR.e3.c1)
-          : $error("the instruction asks for a service that this mapping does not read (TSR)")
+      $count(SG8) > 1 or $exists(SG8[$not(TDT.e1 = "20" and (TDT.e3.c1 ?? "3") in ["3", "30"])])
+        ? $error("the instruction has another leg than the main transport (TDT 20), or is not by road (mode 3, or 30)")
+        : $exists(TSR)
+          ? $count(TSR) = 1 and $not($exists([TSR.e1, TSR.e2][0])) and $exists(TSR.e3)
+            ? $lookup($lookups.serviceLevels, TSR.e3.c1) ?? $error("unknown priority of the transport " & TSR.e3.c1)
+            : $error("the instruction asks for a service that this mapping does not read (TSR)")
+    note: >-
+      The leg and the mode of the transport are checked here: UN/ECE Recommendation 19 gives 3 to the
+      road, and EANCOM writes 30.
     specRef:
       source: UN/EDIFACT D.96A
-      location: Data element 4219, transport priority (1 express, 3 normal speed)
+      location: Data elements 4219, transport priority (1 express, 3 normal speed), and 8067, mode
   chargesPaidBy:
     expression: >-
-      $count(SG6) > 1
-        ? $error("the instruction shares the charges between several payers (CPI): not supported")
-        : SG6 ? $lookup($lookups.chargesPayers, SG6.CPI.e3) ?? $error("unknown payer of the charges " & SG6.CPI.e3)
+      (
+        $named := "FP" in SG11.NAD.e1;
+        $count(SG6) > 1 or $exists(SG6[$not(CPI.e1.c1 = "17") or $exists(CPI.e2)])
+          ? $error("the instruction shares the charges between several payers, or says more of them than who pays them all (CPI 17)")
+          : $named and $not(SG6.CPI.e3 = "B") or SG6.CPI.e3 = "B" and $not($named)
+            ? $error("a third party pays the charges (CPI B) when the instruction names it (NAD FP), and only then")
+            : SG6 ? $lookup($lookups.chargesPayers, SG6.CPI.e3) ?? $error("unknown payer of the charges " & SG6.CPI.e3)
+      )
     specRef:
       source: UN/EDIFACT D.96A
       location: Data element 4237, prepaid or collect (P, C, and B for a third party)
@@ -115,8 +134,8 @@ fields:
                   ? $error("the instruction gives a party that this mapping does not read: NAD " & $unread[0])
                   : $count($distinct(SG11.NAD.e1)) < $count(SG11)
                     ? $error("the instruction gives two parties in the same role")
-                    : $count(SG11[NAD.e1 in ["CZ", "CA", "CN"]]) < 3
-                      ? $error("the instruction needs a consignor, a carrier and a consignee (NAD CZ, CA, CN)")
+                    : $count(SG11[NAD.e1 in ["CZ", "CA", "CN"]]) < 3 or $exists(SG11[$not($exists([NAD.e2, NAD.e3, NAD.e4][0]))])
+                      ? $error("the instruction needs a consignor, a carrier and a consignee (NAD CZ, CA, CN), and the name or the GLN of each party")
                       : $exists($other)
                         ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (agency 9)")
                         : $exists(SG11.NAD.e3)
@@ -187,9 +206,11 @@ fields:
         expression: >-
           (
             $contacts := SG11.SG12;
-            $count($contacts) > 1 or $exists($contacts.CTA[$not(e1 = "DL")])
-              ? $error("the instruction gives several contacts, or one that is not for the delivery (CTA DL)")
-              : $contacts.CTA.e2.c2
+            $count($contacts) > 1 or $exists($contacts.CTA[$not(e1 = "DL")]) or $exists(SG11[$not(NAD.e1 in ["CN", "DP"])].SG12)
+              ? $error("the instruction gives several contacts, or one that is not for the delivery (CTA DL, of a NAD CN or DP)")
+              : $count($distinct($contacts.COM.e1.c2)) < $count($contacts.COM)
+                ? $error("the contact for the delivery has several numbers of one kind")
+                : $contacts.CTA.e2.c2
           )
       phone: { expression: 'SG11.SG12.COM.e1[c2 = "TE"].c1' }
       email: { expression: 'SG11.SG12.COM.e1[c2 = "EM"].c1' }
@@ -201,14 +222,19 @@ fields:
       value:
         expression: e1.c2
   notes:
-    expression: 'FTX.$join(e4.*, " ")[]'
+    expression: >-
+      $exists(FTX[$exists(e3) or $not($exists(e4))])
+        ? $error("the instruction gives a text by its code (FTX, third element), which this mapping does not read")
+        : FTX.$join(e4.*, " ")[]
   lines:
     forEach: >-
       $count($keys(SG18.GID{e1: true})) < $count(SG18)
         ? $error("a line of goods of " & BGM.e2 & " has no number, or is given more than once")
-        : $exists(CNT[e1.c1 = "11"]) and $not($number(CNT.e1[c1 = "11"].c2) = $sum(SG18.GID.e2.c1.$number()))
+        : $count(CNT[e1.c1 = "11"]) = 1 and $not($number(CNT.e1[c1 = "11"].c2) = $sum(SG18.GID.e2.c1.$number()))
           ? $error("the instruction " & BGM.e2 & " is about " & CNT.e1[c1 = "11"].c2 & " packages, and its lines have " & $sum(SG18.GID.e2.c1.$number()))
-          : SG18
+          : $count($distinct(SG18.SG23.GIN.*.c1)) < $count(SG18.SG23.GIN.*.c1)
+            ? $error("the instruction " & BGM.e2 & " gives the same label to two packages")
+            : SG18
     fields:
       lineNumber:
         expression: $number(GID.e1)
@@ -219,8 +245,10 @@ fields:
             : $number(GID.e2.c1) ?? $error("line " & GID.e1 & " does not say how many packages it is about")
       packageType:
         expression: >-
-          $lookup($lookups.packageTypes, GID.e2.c2)
-          ?? $error("line " & GID.e1 & ": unknown type of package " & GID.e2.c2)
+          (GID.e2.c4 ?? "6") in ["6", "9"]
+            ? $lookup($lookups.packageTypes, GID.e2.c2)
+              ?? $error("line " & GID.e1 & ": unknown type of package " & GID.e2.c2)
+            : $error("line " & GID.e1 & ": the type of package " & GID.e2.c2 & " is from a list of the agency " & GID.e2.c4)
         specRef:
           source: UN/ECE Recommendation 21
           location: Type of package (PX pallet, CT carton, CN container)
@@ -258,7 +286,16 @@ fields:
           )
   totals:
     fields:
-      packageCount: { expression: 'CNT.e1[c1 = "11"].c2.$number()' }
+      packageCount:
+        expression: >-
+          (
+            $unread := CNT.e1[$not(c1 in ["7", "11", "26"])];
+            $exists($unread)
+              ? $error("the instruction gives a total that this mapping does not read: CNT " & $unread[0].c1)
+              : $count($distinct(CNT.e1.c1)) < $count(CNT)
+                ? $error("the instruction gives the same total more than once")
+                : CNT.e1[c1 = "11"].c2.$number()
+          )
       grossWeight:
         fields:
           value: { expression: 'CNT.e1[c1 = "7"].c2' }
@@ -328,3 +365,29 @@ fixtures:
           sscc: ["395200000000000012"]
         - { lineNumber: 2, packageCount: 1, packageType: carton }
       totals: { packageCount: 2 }
+  - name: a carton that a third party pays, without the mode of transport
+    input:
+      BGM: { e1: { c1: "610" }, e2: TRA-0002, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301020", c3: "102" } }]
+      SG6: [{ CPI: { e1: { c1: "17" }, e3: B } }]
+      SG11:
+        - NAD: { e1: CZ, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: CA, e2: { c1: "9520000000080", c3: "9" } }
+        - NAD: { e1: CN, e4: { c1: SAMPLE STORE CENTRE }, e5: { c1: 3 RUE FICTIVE }, e6: EXEMPLEVILLE }
+        - NAD: { e1: FP, e2: { c1: "9520000000042", c3: "9" } }
+      SG18: [{ GID: { e1: "1", e2: { c1: "1", c2: CT } } }]
+    expected:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: TRA-0002
+      issueDate: "2030-10-20"
+      chargesPaidBy: thirdParty
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee:
+          name: SAMPLE STORE CENTRE
+          address: { street: 3 RUE FICTIVE, city: EXEMPLEVILLE }
+        freightPayer: { gln: "9520000000042" }
+      lines: [{ lineNumber: 1, packageCount: 1, packageType: carton }]

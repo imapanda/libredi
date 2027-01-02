@@ -422,6 +422,8 @@ describe("canonical documents, version 1", () => {
       expect(validate("transportInstruction", third)).toBe(false);
       const parties = { ...third.parties, freightPayer: { gln: "9520000000042" } };
       expect(validate("transportInstruction", { ...third, parties })).toBe(true);
+      const consignor = { ...third, parties, chargesPaidBy: "consignor" };
+      expect(validate("transportInstruction", consignor)).toBe(false);
     });
     it.each([
       ["no package", "lines.0.packageCount", 0],

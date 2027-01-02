@@ -888,7 +888,7 @@ export interface Contact {
   email?: Identifier;
 }
 /**
- * What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.
+ * What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment, by road. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.
  */
 export interface TransportInstruction {
   /**
@@ -907,9 +907,9 @@ export interface TransportInstruction {
   /**
    * How fast the goods travel, as agreed with the carrier.
    */
-  serviceLevel?: "standard" | "express";
+  serviceLevel?: "economy" | "standard" | "express" | "sameDay";
   /**
-   * Who pays the carrier. `thirdParty` is the `freightPayer` of the parties.
+   * Who pays the carrier. `thirdParty` is the `freightPayer` of the parties, who is named then and only then.
    */
   chargesPaidBy?: "consignor" | "consignee" | "thirdParty";
   /**

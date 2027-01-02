@@ -6,9 +6,10 @@ description: >-
   service, the totals, the references, who pays, the main leg by road, the parties with their
   addresses and the contact for the delivery, then the goods, one line per kind of package with its
   weight, its volume and its SSCC. A party without a GLN goes with its name and address. Refused: a
-  party with neither, or with other numbers than its GLN, a text longer than the 70 characters of
-  one line of FTX, a note on a line, and a reference or a type of package without an agreed code.
-  The dates of the references are not written. The envelope (UNB, UNH, UNT, UNZ) comes from the
+  party with neither, or with other numbers than its GLN, a third party that pays and is not named,
+  the time of a collection or a delivery, a total that is not the sum of the packages, a text longer
+  than the 70 characters of one line of FTX, a note on a line, and a service, a reference or a type
+  of package without an agreed code. The dates of the references are not written. The envelope (UNB, UNH, UNT, UNZ) comes from the
   flow.
 version: 1
 flow:
@@ -50,20 +51,23 @@ fields:
         expression: >-
           $exists([lines.notes, parties.*.identifiers][0])
             ? $error("instruction " & documentNumber & " has a note on a line or a party with other numbers than its GLN, and no place is agreed for them")
-            : chargesPaidBy = "thirdParty" and $not($exists(parties.freightPayer))
-              ? $error("instruction " & documentNumber & " is paid by a third party, and does not say which (freightPayer)")
+            : $length(pickupDate) > 10 or $length(deliveryDate) > 10
+              ? $error("instruction " & documentNumber & " gives the time of a collection or a delivery, and this carrier reads dates only")
               : documentNumber
       e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
   DTM:
     expression: >-
       [
         {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
-        pickupDate ? {"e1": {"c1": "200", "c2": $replace($substring(pickupDate, 0, 10), "-", ""), "c3": "102"}},
-        deliveryDate ? {"e1": {"c1": "2", "c2": $replace($substring(deliveryDate, 0, 10), "-", ""), "c3": "102"}}
+        pickupDate ? {"e1": {"c1": "200", "c2": $replace(pickupDate, "-", ""), "c3": "102"}},
+        deliveryDate ? {"e1": {"c1": "2", "c2": $replace(deliveryDate, "-", ""), "c3": "102"}}
       ]
-    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+    note: Dates in format 102 (CCYYMMDD); the time at which the instruction was issued is not sent.
   TSR:
-    expression: 'serviceLevel ? [{"e3": {"c1": $lookup($lookups.priorities, serviceLevel)}}]'
+    expression: >-
+      serviceLevel
+        ? [{"e3": {"c1": $lookup($lookups.priorities, serviceLevel)
+            ?? $error("no priority agreed for the service " & serviceLevel)}}]
   FTX:
     forEach: notes
     fields:
@@ -74,12 +78,14 @@ fields:
             expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
   CNT:
     expression: >-
-      $exists(totals)
-        ? [
-            totals.grossWeight ? {"e1": {"c1": "7", "c2": totals.grossWeight.value, "c3": totals.grossWeight.unit}},
-            totals.packageCount ? {"e1": {"c1": "11", "c2": $string(totals.packageCount)}},
-            totals.volume ? {"e1": {"c1": "26", "c2": totals.volume.value, "c3": totals.volume.unit}}
-          ]
+      $exists(totals.packageCount) and $not(totals.packageCount = $sum(lines.packageCount))
+        ? $error("instruction " & documentNumber & " is of " & totals.packageCount & " packages, and its lines have " & $sum(lines.packageCount))
+        : $exists(totals)
+          ? [
+              totals.grossWeight ? {"e1": {"c1": "7", "c2": totals.grossWeight.value, "c3": totals.grossWeight.unit}},
+              totals.packageCount ? {"e1": {"c1": "11", "c2": $string(totals.packageCount)}},
+              totals.volume ? {"e1": {"c1": "26", "c2": totals.volume.value, "c3": totals.volume.unit}}
+            ]
     note: Control totals 7 (gross weight), 11 (packages) and 26 (volume).
   SG3:
     forEach: references
@@ -95,8 +101,10 @@ fields:
               c2: { expression: value }
   SG6:
     expression: >-
-      chargesPaidBy
-        ? [{"CPI": {"e1": {"c1": "17"}, "e3": $lookup($lookups.chargesPayers, chargesPaidBy)}}]
+      $exists(parties.freightPayer) != (chargesPaidBy = "thirdParty")
+        ? $error("instruction " & documentNumber & ": a freight payer is named when a third party pays, and only then")
+        : chargesPaidBy
+          ? [{"CPI": {"e1": {"c1": "17"}, "e3": $lookup($lookups.chargesPayers, chargesPaidBy)}}]
     note: 17, all the costs of the transport.
   SG8:
     expression: '[{"TDT": {"e1": "20", "e3": {"c1": "3"}}}]'
@@ -246,3 +254,29 @@ fixtures:
           FTX: [{ e1: AAA, e4: { c1: SAMPLE BISCUITS } }]
           SG20: [{ MEA: { e1: WT, e2: { c1: G }, e3: { c1: KGM, c2: "206.3" } } }]
           SG23: [{ PCI: { e1: "30" }, GIN: [{ e1: BJ, e2: { c1: "395200000000000012" } }] }]
+  - name: an express carton that a third party pays
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0102
+      issueDate: "2030-10-20"
+      serviceLevel: express
+      chargesPaidBy: thirdParty
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        freightPayer: { gln: "9520000000042" }
+      lines: [{ lineNumber: 1, packageCount: 1, packageType: carton }]
+    expected:
+      BGM: { e1: { c1: "610" }, e2: TRA-0102, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301020", c3: "102" } }]
+      TSR: [{ e3: { c1: "1" } }]
+      SG6: [{ CPI: { e1: { c1: "17" }, e3: B } }]
+      SG8: [{ TDT: { e1: "20", e3: { c1: "3" } } }]
+      SG11:
+        - NAD: { e1: CZ, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: CA, e2: { c1: "9520000000080", c3: "9" } }
+        - NAD: { e1: CN, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: FP, e2: { c1: "9520000000042", c3: "9" } }
+      SG18: [{ GID: { e1: "1", e2: { c1: "1", c2: CT } } }]
