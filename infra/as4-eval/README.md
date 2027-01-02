@@ -89,7 +89,8 @@ Five things it does not do. A gateway has to add them:
   partner had used was acknowledged and not delivered: its sender believes it has arrived.
 - **It does not send again what a stop cut off.** In a run of the previous version of the script, a
   transfer of 50 MiB was cut by stopping its sender, once with SIGTERM and once with SIGKILL. The
-  message was not sent again in the two minutes that followed the restart, and no error was reported.
+  message was not sent again in the two minutes that followed the restart, and no error was
+  reported.
 - **It sends one message at a time** as it ships: one for another partner waited 107 seconds while
   the station waited for the receipt of a large one. An attribute of its worker, `concurrent`,
   changes that; the bench sets it to 4.
