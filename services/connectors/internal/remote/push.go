@@ -188,7 +188,7 @@ func (p *Pusher) upload(ctx context.Context, s Session, target string, ref archi
 	// From here the partner may have the file, whatever we learn of it.
 	end, err := commit.Begin(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	defer end()
 	if err := s.Rename(temp, target); err != nil {
