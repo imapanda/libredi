@@ -211,9 +211,16 @@ export function partOf(
   return { text: text.slice(start, end), start, end, rest };
 }
 
+const OPEN = '<untrusted-content id="';
+/** Characters of the id of the markers: six bytes in hexadecimal. */
+const ID = 12;
+
 /** The text between the markers of an answer, for the tests of the servers. */
 export function dataIn(answer: string): string | undefined {
-  return /<untrusted-content id="(\w+)">\n([\s\S]*)\n<\/untrusted-content id="\1">/.exec(
-    answer,
-  )?.[2];
+  const at = answer.indexOf(OPEN);
+  const id = answer.slice(at + OPEN.length, at + OPEN.length + ID);
+  const end = answer.lastIndexOf(`\n</untrusted-content id="${id}">`);
+  return at === -1 || end === -1
+    ? undefined
+    : answer.slice(at + `${OPEN}${id}">\n`.length, end);
 }
