@@ -260,11 +260,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
+		if s.metrics != nil { // at zero: Prometheus sees the first of each (startRefusals)
+			for _, o := range sftpgateway.Outcomes {
+				s.metrics.uploads.Add(0, string(o))
+			}
+		}
 		s.hook = &sftpgateway.Hook{
+			Log:      log.With("component", "sftp-gateway-hook"),
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Answered: func(o sftpgateway.Outcome) {
+				s.metrics.hooked(string(o))
+			},
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
 					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
@@ -1072,14 +1081,9 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
-	client := &http.Client{
-		Timeout: 2 * time.Minute,
-		// The key is a header of every request: a redirect must not carry it elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1095,17 +1099,39 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
 	s.metrics.gateway(interval, s.clock())
 	leaseKey := sweepLease(environment, sw)
+	told := func(report sftpgateway.SweepReport, err error) {
+		s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
+		s.metrics.wait(sweeper.Backlog())
+	}
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
-			report, err := sweeper.Sweep(ctx)
-			h.Rest(interval)
-			s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
-			return err
+			defer h.Rest(interval)
+			for {
+				began := time.Now()
+				report, err := sweeper.Sweep(ctx)
+				told(report, err)
+				// After an outage, the files that wait are more than one sweep takes: the next one starts at
+				// once, as long as each takes some. It is about the users that have them, until the interval
+				// is over and every user is looked at again.
+				for report.More && ctx.Err() == nil && time.Since(began) < interval {
+					var more error
+					report, more = sweeper.Continue(ctx)
+					err = errors.Join(err, more)
+					told(report, err)
+				}
+				if !report.More || ctx.Err() != nil {
+					return err
+				}
+				if err != nil {
+					s.metrics.sweepFailed()
+					obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+				}
+			}
 		})
 		if errors.Is(err, lease.ErrHeld) {
 			s.metrics.sweptElsewhere()
