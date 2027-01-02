@@ -115,7 +115,7 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
 | `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
-| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, or the new connectors say that they would not start as they should, once you have read it |
 | `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |

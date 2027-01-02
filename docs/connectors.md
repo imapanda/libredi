@@ -35,12 +35,14 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 docker compose run --rm --no-deps -T connectors check-config
 ```
 
-It reads `connectors.json` and every secret it names as the start does, the stored ones included, and
-writes all that would keep the connectors from starting, a problem on each line. It calls no partner,
-no api and no SFTP gateway, takes no file and changes nothing: run it beside the connectors that run,
-before you restart them with a new configuration. It exits 0 when they would start, 1 when they would
-not, 2 without a configuration. An [upgrade](upgrades.md#running-an-upgrade) runs it with the new
-version before it stops anything. To see that the endpoints answer as well, there is
+It reads `connectors.json` and every secret it names as the start does, the stored ones included,
+and writes all that would keep the connectors from starting, a problem on each line. It calls no
+partner, no api and no SFTP gateway, takes no file and changes nothing: run it beside the
+connectors that run, before you restart them with a new configuration. It exits 0 when they would
+start, 1 when they would not or would leave an endpoint off, 2 without a configuration. It does
+not look at the queues, which the migrations make, and connects to the database only to open
+stored secrets. An [upgrade](upgrades.md#running-an-upgrade) runs it with the new version before
+it stops anything. To see that the endpoints answer as well, there is
 [`check-endpoints`](#testing-an-endpoint).
 
 ## In Compose

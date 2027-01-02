@@ -59,9 +59,12 @@ case "$*" in
   "compose config --images migrate") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-api:$LIBREDI_VERSION" ;;
   "compose ps --quiet postgres") echo c0ffee ;;
   *"--entrypoint grep "*) exit "\${STUB_KNOWS_PLAN:-1}" ;;
+  "run --rm --network none "*" check-config") [ -z "\${STUB_KNOWS_CONFIG:-}" ] || { echo "CONNECTORS_CONFIG names no configuration to check"; exit 2; } ;;
   "compose config --images connectors") echo "postgres:18"; echo "ghcr.io/imapanda/libredi-connectors:$LIBREDI_VERSION" ;;
   *" connectors check-config") echo "$COMPOSE_FILE" >"$CALLS.files"; cat "\${COMPOSE_FILE##*:}" >>"$CALLS.files"
-    echo "\${STUB_CONFIG_SAYS:-OK: the connectors would start}"; exit "\${STUB_CONFIG:-0}" ;;
+    [ -z "\${STUB_COMPOSE_FAILS:-}" ] || { echo "network_mode: no such container" >&2; exit 1; }
+    [ -z "\${STUB_CONFIG_SAYS:-}" ] || { printf '%s\\n' "$STUB_CONFIG_SAYS" "The connectors would not start as they should: 1 to fix"; exit 1; }
+    echo "OK: the connectors would start, with 2 endpoints." ;;
   *"migrate.js --plan") echo "the database is at migration 21, 13 to apply"; exit "\${STUB_PLAN:-0}" ;;
   "compose config --quiet") [ -z "\${STUB_CONFIG_FAILS:-}" ] || { echo "undefined network edge" >&2; exit 1; } ;;
 esac
@@ -352,10 +355,9 @@ describe("an upgrade", () => {
   // #876: what the new connectors refuse showed once the database was migrated.
   it("asks the new connectors whether they would start, before it stops anything", () => {
     installed();
-    const newer = files(join(folder, `asking-${n}`), 2, "# knows check-config\n");
-    const args = ["--source", newer, "--images", "sha-4444444", "--upgrade", "--backup-plaintext"];
+    const args = [...fromCheckout("sha-4444444"), "--upgrade", "--backup-plaintext"];
     const refused = {
-      STUB_CONFIG: "1",
+      STUB_KNOWS_CONFIG: "1",
       STUB_CONFIG_SAYS: "deliver.concurrency must be from 1 to 16",
     };
     const stopped = install(args, refused);
@@ -372,6 +374,10 @@ describe("an upgrade", () => {
       /^compose\.yaml:compose\.images\.yaml:compose\.override\.yaml:\//,
     );
     expect(install([...args, "--accept-checks"], refused).status).toBe(0);
+    const good = [...fromCheckout("sha-4545454"), "--upgrade", "--backup-plaintext"];
+    const fine = install(good, { STUB_KNOWS_CONFIG: "1" });
+    expect(fine.status).toBe(0);
+    expect(fine.out).toContain("    OK: the connectors would start, with 2 endpoints.");
   });
 
   it("goes on when the new connectors cannot say, and never asks a version that would start instead", () => {
@@ -379,12 +385,12 @@ describe("an upgrade", () => {
     const old = install(upgrade);
     expect(old.status).toBe(0);
     expect(old.out).toContain("they cannot say: a version from before check-config");
-    expect(old.calls.join("\n")).not.toContain("check-config");
-    const newer = files(join(folder, `silent-${n}`), 2, "# knows check-config\n");
-    const args = ["--source", newer, "--images", "sha-5555555", "--upgrade", "--backup-plaintext"];
-    const silent = install(args, { STUB_CONFIG: "125", STUB_CONFIG_SAYS: " " });
+    expect(old.calls.join("\n")).not.toContain("connectors check-config");
+    // Compose could not ask, which it says with 1 as well.
+    const args = [...fromCheckout("sha-5555555"), "--upgrade", "--backup-plaintext"];
+    const silent = install(args, { STUB_KNOWS_CONFIG: "1", STUB_COMPOSE_FAILS: "1" });
     expect(silent.status).toBe(0);
-    expect(silent.out).toContain("they did not answer (exit 125)");
+    expect(silent.out).toContain("they did not answer: network_mode: no such container");
   });
 
   // #820, #821: migrate refused once the services were stopped and the backup taken.

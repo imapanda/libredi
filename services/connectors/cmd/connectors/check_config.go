@@ -29,8 +29,10 @@ type noQueue struct{ jobs.Queue }
 // checkConfig is the check-config subcommand: it puts the service together as its start does, from
 // CONNECTORS_CONFIG and the secrets it names, without running it. It calls no partner, no api and no SFTP
 // gateway; it reads the stored secrets in the database, and changes nothing there. It writes every problem
-// it finds, one on a line, and returns 0 when the connectors would start, 1 when they would not, and 2
-// without a configuration to check. An upgrade runs it with the new image before it stops anything.
+// it finds, one on a line, and returns 0 when the connectors would start, 1 when they would not or would
+// leave an endpoint off, and 2 without a configuration to check. It does not try the connection to the
+// database when no secret is stored there, nor the queues, which the migrations make. An upgrade runs it
+// with the new image before it stops anything.
 func checkConfig(getenv func(string) string, stdout io.Writer) int {
 	path := getenv("CONNECTORS_CONFIG")
 	if path == "" {
@@ -58,6 +60,15 @@ func checkConfig(getenv func(string) string, stdout io.Writer) int {
 		note(err)
 	} else {
 		endpoints = len(cfg.Endpoints)
+		// The start goes on without such a mailbox, and says so in the log: no mail is taken.
+		for _, e := range cfg.Endpoints {
+			if e.IMAP == nil {
+				continue
+			}
+			if err := e.IMAP.SenderCheck(); err != nil {
+				note(fmt.Errorf("endpoint %q would stay off: %w", e.Name, err))
+			}
+		}
 		opts := service.Options{Queue: noQueue{}}
 		store, closeStore, err := service.NewSecretStore(ctx, cfg, getenv)
 		if err != nil {
@@ -80,7 +91,7 @@ func checkConfig(getenv func(string) string, stdout io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, p)
 	}
 	if len(problems) > 0 {
-		_, _ = fmt.Fprintf(stdout, "The connectors would not start: %d to fix in %s, or in the secrets it names.\n", len(problems), path)
+		_, _ = fmt.Fprintf(stdout, "The connectors would not start as they should: %d to fix in %s, or in the secrets it names.\n", len(problems), path)
 		return 1
 	}
 	_, _ = fmt.Fprintf(stdout, "OK: the connectors would start, with %d endpoints.\n", endpoints)

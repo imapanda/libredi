@@ -103,7 +103,8 @@ In this order, and the old version runs until the fifth:
 4. It asks the new connectors whether they would start with your configuration
    ([`check-config`](connectors.md#checking-a-configuration)): a value that the old version took
    and the new one refuses, a secret that is not there. They call no partner. When they say
-   something, it stops: fix it in the configuration, then run the same command again.
+   something, it stops: fix it in the configuration, then run the same command again
+   (`--accept-checks` goes on here too: partners' files then wait until it is fixed).
 5. It stops the services that take files, backs up and checks the backup, and starts the new version,
    whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
 

@@ -287,7 +287,7 @@ func TestCheckConfig(t *testing.T) {
 		t.Errorf("a good configuration: exit code %d, %q", code, lines)
 	}
 	code, lines = check(config, nil)
-	if code != 1 || len(lines) != 6 || !strings.HasPrefix(lines[5], "The connectors would not start: 5 to fix in ") {
+	if code != 1 || len(lines) != 6 || !strings.HasPrefix(lines[5], "The connectors would not start as they should: 5 to fix in ") {
 		t.Errorf("no secret at all: exit code %d, %q", code, lines)
 	}
 	for i, want := range []string{"database: ", "intake: ", "sftpGateway: ", "sftpGateway.sweep: ", `endpoint "acme": `} {
@@ -299,6 +299,13 @@ func TestCheckConfig(t *testing.T) {
 	code, lines = check(strings.Replace(config, `"deliver": {}`, `"deliver": {"concurrency": 200}`, 1), whole)
 	if code != 1 || !strings.Contains(lines[0], "deliver.concurrency") {
 		t.Errorf("a value out of bounds: exit code %d, %q", code, lines)
+	}
+	// A mailbox that the start would leave off, and say so in its log only.
+	mailbox := strings.Replace(config, `"endpoints": [`, `"endpoints": [{"name": "orders", "kind": "imap", "environment": "test",
+		"poll": {"interval": "1m"}, "imap": {"host": "mail.invalid", "user": "edi", "password": {"env": "ACME"}, "allowedSenders": ["@partner.invalid"]}},`, 1)
+	code, lines = check(mailbox, whole)
+	if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], `endpoint "orders" would stay off: `) {
+		t.Errorf("a mailbox without authServId: exit code %d, %q", code, lines)
 	}
 	// A stored secret that nothing opens does not hide the other mistakes.
 	stored := strings.Replace(config, `{"env": "ACME"}`, `{"stored": "secret"}`, 1)

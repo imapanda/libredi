@@ -801,15 +801,19 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   step "Asking the $origin whether its connectors would start with your configuration"
   if [ -n "$dry" ]; then
     echo "    would run their check-config, which calls no partner and changes nothing"
-  elif ! grep -q 'check-config' "$dir/scripts/install.sh" 2>/dev/null; then
-    # Older connectors take it for nothing, and would start: never asked.
-    echo "    they cannot say: a version from before check-config"
   else
     asked=$(cd "$dir" && LIBREDI_VERSION=$image_tag docker compose config --images connectors |
       grep -E '(/libredi-connectors[:@][^/]*|-connectors)$' | head -n 1)
-    # With all that Compose gives them, your override included, but the network: PostgreSQL's own, since
-    # those of the new version are not there yet. In a project of its own, next to the one that runs.
-    cat >"$work/check-config.yaml" <<EOF
+    [ -n "$asked" ] || fail "cannot tell the image of the connectors: $still"
+    # Older connectors take it for nothing, and start: asked first without a configuration nor a network,
+    # where they have nothing to do until the time runs out.
+    if ! timeout -k 5 15 docker run --rm --network none "$asked" check-config 2>/dev/null </dev/null |
+      grep -q '^CONNECTORS_CONFIG names no configuration'; then
+      echo "    they cannot say: a version from before check-config"
+    else
+      # With all that Compose gives them, your override included, but the network: PostgreSQL's own, since
+      # those of the new version are not there yet. In a project of its own, next to the one that runs.
+      cat >"$work/check-config.yaml" <<EOF
 services:
   connectors:
     image: "$asked"
@@ -818,20 +822,21 @@ services:
     networks: !reset null
     depends_on: !reset null
 EOF
-    started=0
-    (cd "$dir" && LIBREDI_VERSION=$image_tag COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
-      docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
-      >"$work/check-config" 2>"$work/check-config.err" </dev/null || started=$?
-    sed 's/^/    /' "$work/check-config"
-    case "$started" in
-      0) ;;
-      1)
-        [ -n "$accept_checks" ] ||
-          fail "the connectors of the $origin would not start, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
-        echo "    going on with what is listed above, as --accept-checks says"
-        ;;
-      *) echo "    they did not answer (exit $started): $(tail -n 1 "$work/check-config.err" | cut -c1-200)" ;;
-    esac
+      (cd "$dir" && LIBREDI_VERSION=$image_tag COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
+        timeout -k 10 120 docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
+        >"$work/check-config" 2>"$work/check-config.err" </dev/null || true
+      sed 's/^/    /' "$work/check-config"
+      # By its last line: Compose ends with 1 too, when it could not ask.
+      case "$(tail -n 1 "$work/check-config")" in
+        "OK: "*) ;;
+        "The connectors would not start"*)
+          [ -n "$accept_checks" ] ||
+            fail "the connectors of the $origin would not start as they should, for what is listed above. Nothing was stopped; $still: fix it in the configuration (docs/connectors.md#checking-a-configuration), then run this again. --accept-checks goes on all the same: partners' files then wait until it is fixed"
+          echo "    going on with what is listed above, as --accept-checks says"
+          ;;
+        *) echo "    they did not answer: $(tail -n 1 "$work/check-config.err" | cut -c1-200)" ;;
+      esac
+    fi
   fi
   takers="api worker connectors"
   case ",$(env_get COMPOSE_PROFILES)," in *,sftp,*) takers="$takers sftp-gateway" ;; esac
