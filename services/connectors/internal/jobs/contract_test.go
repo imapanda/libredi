@@ -214,10 +214,22 @@ func contractCommit(t *testing.T, h harness) {
 	if ok, err := h.q.Release(ctx, second.Claim, 0); !ok || err != nil {
 		t.Fatalf("release: %v, %v", ok, err)
 	}
-	if third := claimOne(t, h); third.Committed {
+	third := claimOne(t, h)
+	if third.Committed {
 		t.Fatal("the mark is still there once the job was given back")
-	} else if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
+	}
+	if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
 		t.Fatalf("release: %v, %v", ok, err)
+	}
+	fourth := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, fourth.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Defer(ctx, fourth.Claim, 0); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	if fifth := claimOne(t, h); fifth.Committed || fifth.Attempt != fourth.Attempt {
+		t.Fatalf("the claim after a deferral: %+v, want no mark, and the same attempt", fifth)
 	}
 }
 

@@ -60,7 +60,7 @@ type Queue interface {
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	// Commit is Extend, and marks the job: its holder is about to do what must not be done twice. The
-	// mark goes with Release, whose caller knows that it was not done.
+	// mark goes with Release and Defer, whose caller knows that it was not done.
 	Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)
 	Release(ctx context.Context, c Claim, delay time.Duration) (bool, error)
