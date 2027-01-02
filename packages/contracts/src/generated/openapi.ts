@@ -1503,7 +1503,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Change a flow",
-        "description": "In production, `enabled` only: it stops a flow at once, or starts it again. Anything else is\nrefused there (409): change the test flow, then promote it.\n\nAn outbound flow takes the files of its source endpoint alone (409, `SOURCE_TAKEN`): a file of\nthe ERP does not say which flow it is for.\n",
+        "description": "In production, `enabled` only: it stops a flow at once, or starts it again. Anything else is\nrefused there (409): change the test flow, then promote it.\n\nAn outbound flow takes the files of its source endpoint alone (409, `SOURCE_TAKEN`): a file of\nthe ERP does not say which flow it is for. Of those that an earlier version let share one, the\nflow that runs is not disabled alone (409, `SOURCE_TAKEN`): the next would take its files.\n",
         "x-libredi-role": "admin",
         "x-libredi-audit": "flow.update",
         "parameters": [

@@ -14,6 +14,7 @@ import {
   FixturesBusy,
   PooledFixtureRunner,
 } from "./mappings.ts";
+import type { Flow } from "./model.ts";
 import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService, PromotionRefused } from "./service.ts";
 import { TranslatorFixtureRunner } from "./translator.ts";
@@ -1806,5 +1807,139 @@ describe("fixtures run in the translator", () => {
       );
     }
     expect(await configuration.listFlows("production")).toEqual([]);
+  });
+});
+
+describe("the flows saved before the partner of an endpoint was compared (#679, #781)", () => {
+  /** A flow of production and its test flow, and what an earlier version let in beside them. */
+  async function before() {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { mapping, partner, productionPartner, flow: orders } = await testFlow(service);
+    const made = async (environment: string, name: string, partnerId: string | null = null) =>
+      service.createEndpoint(environment, { name, kind: "local-folder", partnerId });
+    const outbound = async (environment: string, name: string, partnerId: string, source: string) =>
+      ({
+        ...orders,
+        id: await repository.nextId(),
+        environment,
+        name,
+        partnerId,
+        direction: "outbound",
+        messageType: "DESADV",
+        sourceEndpointId: source,
+        mappings: [{ mappingId: mapping.id, version: 1 }],
+      }) as Flow;
+    return { repository, service, partner, productionPartner, orders, made, outbound };
+  }
+
+  it("does not stop the flow that takes the files of an endpoint while another waits for them", async () => {
+    const { repository, service, partner, productionPartner, made, outbound } = await before();
+    const other = await service.createPartner("production", { name: "Other" });
+    const erp = await made("production", "erp");
+    const first = await outbound("production", "First", productionPartner.id, erp.id);
+    const second = await outbound("production", "Second", other.id, erp.id);
+    for (const flow of [first, second]) await repository.saveFlow(flow);
+    const set = (flow: Flow, enabled: boolean) =>
+      service.updateFlow("production", flow.id, { enabled });
+    const taken = {
+      statusCode: 409,
+      problemCode: "SOURCE_TAKEN",
+      message: expect.stringContaining(`Flow ${second.id} (Second) is for the files`),
+    };
+    await expect(set(first, false)).rejects.toMatchObject(taken);
+
+    // Nor by the promotion of a flow that is disabled in test; one that moves says what it leaves.
+    const inTest = await made("test", "erp");
+    const mine = await outbound("test", "First", partner.id, inTest.id);
+    await repository.saveFlow({ ...mine, enabled: false });
+    const check = () => service.checkPromotion("test", mine.id);
+    expect((await check()).problems).toEqual([
+      expect.stringMatching(/^The flow "Second" is for the files of the same endpoint/),
+    ]);
+    await made("production", "erp-first");
+    const own = await made("test", "erp-first");
+    await repository.saveFlow({ ...mine, sourceEndpointId: own.id });
+    expect(await check()).toMatchObject({
+      problems: [],
+      warnings: [expect.stringMatching(/^The flow "Second" takes the files of the endpoint "erp"/)],
+    });
+
+    // The one that never ran stops: nothing changes for the files. Then the first is alone.
+    expect((await set(second, false)).enabled).toBe(false);
+    expect((await set(first, false)).enabled).toBe(false);
+
+    // With the endpoint turned off, nothing comes in for anyone.
+    for (const flow of [first, second]) await repository.saveFlow(flow);
+    await service.updateEndpoint("production", erp.id, { enabled: false });
+    expect((await set(first, false)).enabled).toBe(false);
+  });
+
+  it("neither starts nor promotes a flow that sends to an endpoint of another partner", async () => {
+    const { repository, service, partner, made, outbound } = await before();
+    const other = { name: "Other" };
+    const theirs = [];
+    for (const environment of ["test", "production"]) {
+      const { id } = await service.createPartner(environment, other);
+      theirs.push(await made(environment, "b-out", id));
+      await made(environment, "erp");
+    }
+    const source = (await service.listEndpoints("test")).find(({ name }) => name === "erp");
+    const flow = {
+      ...(await outbound("test", "Invoices", partner.id, source?.id ?? "")),
+      destinationEndpointId: theirs[0]?.id ?? null,
+    };
+    await repository.saveFlow(flow);
+    const report = await service.checkPromotion("test", flow.id);
+    expect(report.problems).toEqual([
+      'The endpoint "b-out" of test is of the partner "Other", and the flow is for another partner: give the flow an endpoint of its partner, or of the ERP.',
+    ]);
+    // It can still be changed, and stopped, but not started again.
+    await service.updateFlow("test", flow.id, { name: "Renamed" });
+    await service.updateFlow("test", flow.id, { enabled: false });
+    await expect(service.updateFlow("test", flow.id, { enabled: true })).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringContaining("(b-out) is of another partner"),
+    });
+  });
+
+  it("sends no CONTRL to an endpoint of another partner", async () => {
+    const { repository, service, partner, productionPartner, orders, made } = await before();
+    const ids: string[] = [];
+    for (const environment of ["test", "production"]) {
+      const { id } = await service.createPartner(environment, { name: "Other" });
+      await made(environment, "b-out", id);
+      ids.push(id);
+    }
+    const contrl = (endpoint: string) => ({
+      acknowledgement: "contrl" as const,
+      settings: { acknowledgements: { endpoint } },
+    });
+    const refused = {
+      statusCode: 400,
+      message: expect.stringContaining("(b-out) is of another partner"),
+    };
+    await expect(service.updateFlow("test", orders.id, contrl("b-out"))).rejects.toMatchObject(
+      refused,
+    );
+    // The api lets through the name of an endpoint that is not there yet: the promotion looks.
+    await service.updateFlow("test", orders.id, contrl("a-out"));
+    const check = async () => (await service.checkPromotion("test", orders.id)).problems;
+    const there = await made("production", "a-out", ids[1]);
+    expect(await check()).toEqual([
+      expect.stringMatching(/^The endpoint "a-out" is of the partner "Other" in production/),
+    ]);
+    await service.updateEndpoint("production", there.id, { partnerId: productionPartner.id });
+    expect(await check()).toEqual([]);
+    // An endpoint a flow sends its CONTRLs to does not change hands either.
+    const here = await made("test", "a-out", partner.id);
+    await expect(
+      service.updateEndpoint("test", here.id, { partnerId: ids[0] ?? null }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+    // Saved before: the promotion says so.
+    await repository.saveFlow({ ...orders, ...contrl("b-out") });
+    expect(await check()).toEqual([
+      expect.stringMatching(/^The endpoint "b-out" of test is of the partner "Other"/),
+    ]);
   });
 });

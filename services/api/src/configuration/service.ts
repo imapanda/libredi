@@ -124,6 +124,32 @@ const sameSource = (flow: Flow, flows: readonly Flow[]): Flow | undefined =>
       other.sourceEndpointId === flow.sourceEndpointId,
   );
 
+/**
+ * The flow that would take the files of `flow` once it is stopped: another that shares its endpoint,
+ * when `flow` is the one that runs them all, the first (the intake gives them to one, #679). None
+ * when nothing comes through the endpoint.
+ */
+const successor = (flow: Flow, source: Endpoint | null | undefined, flows: readonly Flow[]) => {
+  if (!source?.enabled || !flow.enabled || flow.direction !== "outbound") return undefined;
+  const sharing = flows.filter((other) => sameSource(flow, [other]) !== undefined);
+  return sharing.some((other) => Number(other.id) < Number(flow.id)) ? undefined : sharing[0];
+};
+
+/** The name of the endpoint an inbound flow sends its CONTRLs to (#452), when its settings say it. */
+const contrlEndpointOf = ({ direction, acknowledgement, settings }: Flow): string | undefined => {
+  if (direction !== "inbound" || acknowledgement !== "contrl") return undefined;
+  const acknowledgements = settings["acknowledgements"];
+  const named =
+    typeof acknowledgements === "object" && acknowledgements !== null
+      ? (acknowledgements as Record<string, unknown>)["endpoint"]
+      : undefined;
+  return typeof named === "string" && named !== "" ? named : undefined;
+};
+
+/** Whether a flow exchanges the files of its partner through an endpoint of another one. */
+const ofAnother = (flow: Flow, endpoint: Endpoint): boolean =>
+  endpoint.partnerId !== null && endpoint.partnerId !== flow.partnerId;
+
 const notFound = (what: string) => new ConfigurationError(404, `There is no ${what} with this id.`);
 
 /**
@@ -685,7 +711,8 @@ export class ConfigurationService {
     }
     const flow = (await this.#repository.listFlows(environment)).find(
       (candidate) =>
-        [candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) &&
+        ([candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) ||
+          contrlEndpointOf(candidate) === name) &&
         partnerId !== null &&
         candidate.partnerId !== partnerId,
     );
@@ -902,7 +929,7 @@ export class ConfigurationService {
   /**
    * What a flow refers to exists, in its environment, and no other flow handles its message, nor
    * takes its files. `before` is the flow that it changes: what was there already is left alone, so
-   * that one saved before a rule can still be changed, and disabled.
+   * that one saved before a rule can still be changed, and disabled, but not enabled again.
    */
   async #checkFlow(flow: Flow, before: Flow | undefined) {
     this.#checkParties(flow.settings["parties"]);
@@ -912,25 +939,32 @@ export class ConfigurationService {
         `There is no partner ${flow.partnerId} in ${flow.environment}.`,
       );
     }
-    const ends = ["sourceEndpointId", "destinationEndpointId"] as const;
+    // What it chooses, and all of it when it starts: a flow saved before the rule does not run on.
+    const starts = before === undefined || (flow.enabled && !before.enabled);
+    const contrl = contrlEndpointOf(flow);
+    const named =
+      contrl === undefined || (!starts && contrl === contrlEndpointOf(before))
+        ? undefined
+        : (await this.#repository.listEndpoints(flow.environment)).find(
+            ({ name }) => name === contrl,
+          )?.id;
+    const ends = (["sourceEndpointId", "destinationEndpointId"] as const).flatMap((end) => {
+      const id = flow[end];
+      return id === null ? [] : [{ id, chosen: starts || before[end] !== id }];
+    });
+    if (named !== undefined) ends.push({ id: named, chosen: true });
     // Those it chooses are held: their partner does not change before the flow is there.
-    const chosen = ends.flatMap((end) => (before?.[end] === flow[end] ? [] : (flow[end] ?? [])));
-    for (const id of [...new Set(chosen)].sort()) await this.#repository.lockEndpoint(id);
-    for (const end of ends) {
-      const endpointId = flow[end];
-      if (endpointId === null) continue;
-      const endpoint = await this.#repository.getEndpoint(flow.environment, endpointId);
+    const held = new Set(ends.flatMap(({ id, chosen }) => (chosen ? [id] : [])));
+    for (const id of [...held].sort()) await this.#repository.lockEndpoint(id);
+    for (const { id, chosen } of ends) {
+      const endpoint = await this.#repository.getEndpoint(flow.environment, id);
       if (endpoint === undefined) {
-        throw new ConfigurationError(
-          400,
-          `There is no endpoint ${endpointId} in ${flow.environment}.`,
-        );
+        throw new ConfigurationError(400, `There is no endpoint ${id} in ${flow.environment}.`);
       }
-      const { partnerId } = endpoint;
-      if (before?.[end] !== endpointId && partnerId !== null && partnerId !== flow.partnerId) {
+      if (chosen && ofAnother(flow, endpoint)) {
         throw new ConfigurationError(
           400,
-          `Endpoint ${endpointId} (${endpoint.name}) is of another partner: a flow uses the endpoints of its partner, and those of the ERP, which have none.`,
+          `Endpoint ${id} (${endpoint.name}) is of another partner: a flow uses the endpoints of its partner, and those of the ERP, which have none.`,
         );
       }
     }
@@ -960,6 +994,7 @@ export class ConfigurationService {
    */
   async #checkSource(flow: Flow, before: Flow | undefined) {
     const { sourceEndpointId } = flow;
+    if (before?.enabled && !flow.enabled) await this.#checkStop(before);
     if (flow.direction !== "outbound" || !flow.enabled || sourceEndpointId === null) return;
     if (before?.enabled && before.sourceEndpointId === sourceEndpointId) return;
     // Of two that take it at the same moment, the second waits, and finds the first.
@@ -969,6 +1004,27 @@ export class ConfigurationService {
     throw new ConfigurationError(
       409,
       `Flow ${other.id} (${other.name}) already takes the files of this endpoint, and a file of the ERP does not say which flow it is for: give each outbound flow a source endpoint of its own.`,
+      "SOURCE_TAKEN",
+    );
+  }
+
+  /**
+   * Of the flows that shared an endpoint before the rule, the first takes every file: stopping it
+   * alone would send the files of its partner to the partner of the next one, without an error.
+   */
+  async #checkStop(flow: Flow) {
+    const { sourceEndpointId } = flow;
+    if (sourceEndpointId === null) return;
+    await this.#repository.lockEndpoint(sourceEndpointId);
+    const next = successor(
+      flow,
+      await this.#repository.getEndpoint(flow.environment, sourceEndpointId),
+      await this.#repository.listFlows(flow.environment),
+    );
+    if (next === undefined) return;
+    throw new ConfigurationError(
+      409,
+      `Flow ${next.id} (${next.name}) is for the files of the same endpoint too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it first, or turn the endpoint off: nothing comes in through it then.`,
       "SOURCE_TAKEN",
     );
   }
@@ -1101,13 +1157,25 @@ export class ConfigurationService {
     const endpointIn = async (endpointId: string | null): Promise<Endpoint | null> => {
       if (endpointId === null) return null;
       const endpoint = await this.#repository.getEndpoint(source, endpointId);
-      const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
       const match = production.find((candidate) => candidate.name === endpoint?.name);
       if (match === undefined) {
+        const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
         problems.push(
           `Production has no endpoint named "${endpoint?.name ?? endpointId}": create it there first, for ${owner}${endpoint?.partnerId == null ? "" : " (create that partner there too, if it is not)"}.`,
         );
         return null;
+      }
+      await compare(endpoint, match);
+      return match;
+    };
+    /** Whose files go through an endpoint: the same in both environments, and the flow's or the ERP's. */
+    const compare = async (endpoint: Endpoint | undefined, match: Endpoint) => {
+      const owner = endpoint === undefined ? "its partner" : await ownerIn(source, endpoint);
+      if (endpoint !== undefined && ofAnother(flow, endpoint)) {
+        problems.push(
+          `The endpoint "${endpoint.name}" of ${source} is of ${owner}, and the flow is for another partner: give the flow an endpoint of its partner, or of the ERP.`,
+        );
+        return;
       }
       const there = await ownerIn(target, match);
       if (
@@ -1119,10 +1187,9 @@ export class ConfigurationService {
         if (!given.some(({ id }) => id === match.id)) given.push(match);
       } else if (there !== owner) {
         problems.push(
-          `The endpoint "${match.name}" is of ${there} in production, and of ${owner} in ${source}: the files that come through it would be taken for those of ${there}. Set its partner in production.`,
+          `The endpoint "${match.name}" is of ${there} in production, and of ${owner} in ${source}: the files that go through it would be those of ${there}. Set its partner in production.`,
         );
       }
-      return match;
     };
     const sourceEndpoint = await endpointIn(flow.sourceEndpointId);
     if (sourceEndpoint?.enabled === false) {
@@ -1135,12 +1202,8 @@ export class ConfigurationService {
     // there, #452): production must have one of that name, or every CONTRL it sends would fail.
     let acknowledgementEndpoint: Endpoint | undefined;
     if (flow.direction === "inbound" && flow.acknowledgement === "contrl") {
-      const acknowledgements = flow.settings["acknowledgements"];
-      const named =
-        typeof acknowledgements === "object" && acknowledgements !== null
-          ? (acknowledgements as Record<string, unknown>)["endpoint"]
-          : undefined;
-      if (typeof named !== "string" || named === "") {
+      const named = contrlEndpointOf(flow);
+      if (named === undefined) {
         problems.push(
           "The flow sends CONTRLs and names no endpoint to send them to (settings.acknowledgements.endpoint).",
         );
@@ -1150,6 +1213,13 @@ export class ConfigurationService {
           problems.push(
             `Production has no endpoint named "${named}", where the flow sends its CONTRLs: create it there first.`,
           );
+        } else {
+          const here = (await this.#repository.listEndpoints(source)).find(
+            (candidate) => candidate.name === named,
+          );
+          // Not made in test, where the CONTRLs then fail: in production, it is the partner's or the ERP's.
+          const partnerId = acknowledgementEndpoint.partnerId === null ? null : flow.partnerId;
+          await compare(here ?? { ...acknowledgementEndpoint, partnerId }, acknowledgementEndpoint);
         }
       }
     }
@@ -1206,6 +1276,21 @@ export class ConfigurationService {
         );
       }
     }
+    // The flow it replaces was the one that took the files of an endpoint others are for too.
+    const left = production.find(({ id }) => id === replaced?.sourceEndpointId);
+    const next =
+      replaced === undefined || (flow.enabled && left?.id === sourceEndpoint?.id)
+        ? undefined
+        : successor(replaced, left, flowsThere);
+    if (next !== undefined && !flow.enabled) {
+      problems.push(
+        `The flow "${next.name}" is for the files of the same endpoint in production too: with this flow stopped, it would take them all, those of this flow's partner included. Disable it there first, or turn the endpoint off.`,
+      );
+    } else if (next !== undefined) {
+      warnings.push(
+        `The flow "${next.name}" takes the files of the endpoint "${left?.name}" of production from now on: the ERP must put those of this flow in its new endpoint.`,
+      );
+    }
     const older = flowsThere.find(
       (other) =>
         other.enabled &&
@@ -1222,7 +1307,8 @@ export class ConfigurationService {
     for (const { id, name } of given) {
       const other = flowsThere.find(
         (candidate) =>
-          [candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) &&
+          ([candidate.sourceEndpointId, candidate.destinationEndpointId].includes(id) ||
+            contrlEndpointOf(candidate) === name) &&
           candidate.partnerId !== partnerId,
       );
       if (other === undefined) {

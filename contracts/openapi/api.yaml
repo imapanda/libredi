@@ -1092,7 +1092,8 @@ paths:
         refused there (409): change the test flow, then promote it.
 
         An outbound flow takes the files of its source endpoint alone (409, `SOURCE_TAKEN`): a file of
-        the ERP does not say which flow it is for.
+        the ERP does not say which flow it is for. Of those that an earlier version let share one, the
+        flow that runs is not disabled alone (409, `SOURCE_TAKEN`): the next would take its files.
       x-libredi-role: admin
       x-libredi-audit: flow.update
       parameters:

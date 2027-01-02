@@ -250,7 +250,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
 });
 
 describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources", () => {
-  it("lists the endpoints that several enabled outbound flows take the files of (#679)", async () => {
+  it("lists the flows that share an endpoint, and those that use another partner's (#679, #781)", async () => {
     const database = await freshDatabase();
     const pool = new pg.Pool({ connectionString: database.url, max: 1 });
     try {
@@ -271,14 +271,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources"
               ('B', 'inbound', 'ORDERS', 'alone', true)) AS f (partner, direction, type, source, enabled)
             JOIN api.partners p ON p.name = f.partner JOIN api.endpoints n ON n.name = f.source
             ORDER BY p.name`);
-      const query = await readFile(
-        fileURLToPath(
-          new URL("../../../scripts/upgrade-checks/shared-sources.sql", import.meta.url),
-        ),
-        "utf8",
-      );
-      const { rows } = await pool.query({ text: query, rowMode: "array" });
-      expect(rows).toEqual([["test", "shared", "To A (A)", "To B (B)"]]);
+      const check = async (name: string) => {
+        const file = new URL(`../../../scripts/upgrade-checks/${name}.sql`, import.meta.url);
+        const query = await readFile(fileURLToPath(file), "utf8");
+        return (await pool.query({ text: query, rowMode: "array" })).rows;
+      };
+      expect(await check("shared-sources")).toEqual([["test", "shared", "To A (A)", "To B (B)"]]);
+
+      // Of the flows that use the endpoint of another partner (#781), those that run.
+      expect(await check("partner-endpoints")).toEqual([]);
+      await pool.query(`
+        INSERT INTO api.endpoints (environment_id, name, kind, partner_id)
+          SELECT environment_id, 'out-' || name, 'local-folder', id FROM api.partners;
+        UPDATE api.flows SET destination_endpoint_id = (SELECT id FROM api.endpoints WHERE name = 'out-B')
+          WHERE name IN ('To A', 'To B') AND direction = 'outbound';
+        UPDATE api.flows SET destination_endpoint_id = (SELECT id FROM api.endpoints WHERE name = 'out-A')
+          WHERE name = 'To C' AND NOT enabled;
+        UPDATE api.flows SET acknowledgement = 'contrl',
+            settings = '{"acknowledgements":{"endpoint":"out-C"}}'
+          WHERE name = 'To B' AND direction = 'inbound'`);
+      expect(await check("partner-endpoints")).toEqual([
+        ["test", "To A", "A", "out-B", "B"],
+        ["test", "To B", "B", "out-C", "C"],
+      ]);
     } finally {
       await pool.end();
       await database.drop();

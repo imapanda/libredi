@@ -292,6 +292,11 @@ production too: each message then fails with the reason until it is replayed) or
 endpoints from the connectors
 ([a compromised partner account](security-operations.md#a-compromised-partner-account)).
 
+A flow that shares the ERP's endpoint with another enabled one, as an earlier version let it, is not
+stopped alone (409, `SOURCE_TAKEN`): the other would take its files, and send them to the other
+partner. Disable the other first when it never ran, or turn the endpoint off: nothing comes in
+through it until each flow has an endpoint of its own.
+
 ## Health of the services and their logs
 
 On `main`.
