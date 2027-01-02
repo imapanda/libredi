@@ -19,7 +19,7 @@ function groupOf(nodes: readonly NodeView[], trigger: string): string | undefine
   for (const node of nodes) {
     if (node.kind !== "group") continue;
     if (node.trigger.tag === trigger) return node.id;
-    const inner = groupOf(node.nodes, trigger);
+    const inner = groupOf(node.nodes ?? [], trigger);
     if (inner !== undefined) return `${node.id}.${inner}`;
   }
   return undefined;
