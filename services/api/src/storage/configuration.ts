@@ -273,7 +273,10 @@ export class PgConfigurationRepository implements ConfigurationRepository {
     );
   }
 
-  /** No index finds it: read once in a while, to correct the partner of an endpoint. */
+  /**
+   * No index finds it, and every file would pay for one: an endpoint without messages reads the
+   * whole table, when a person corrects its partner or asks for a promotion, before its locks.
+   */
   async endpointUsed(id: string): Promise<boolean> {
     if (!isRowId(id)) return false;
     const { rows } = await this.#pool.query<{ used: boolean }>(

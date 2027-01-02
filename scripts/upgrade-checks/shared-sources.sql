@@ -13,7 +13,7 @@ FROM api.flows f
 JOIN api.environments e ON e.id = f.environment_id
 JOIN api.partners p ON p.id = f.partner_id
 JOIN api.endpoints n ON n.id = f.source_endpoint_id
-WHERE f.direction = 'outbound' AND f.enabled
+WHERE f.direction = 'outbound' AND f.enabled AND n.partner_id IS NULL
 GROUP BY e.key, n.id, n.name
 HAVING count(*) > 1
 ORDER BY 1, 2;

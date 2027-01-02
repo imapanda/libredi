@@ -329,7 +329,7 @@ export function describeConfigurationService(
         statusCode: 409,
       });
       const { flow: promoted } = await promote(service, flow.id);
-      for (const change of [{ name: "Edited" }, { enabled: false, settings: {} }]) {
+      for (const change of [{}, { name: "Edited" }, { enabled: false, settings: {} }]) {
         await expect(service.updateFlow("production", promoted.id, change)).rejects.toMatchObject({
           statusCode: 409,
         });
@@ -632,12 +632,36 @@ export function describeConfigurationService(
           ),
         ],
       });
+      // Whose it becomes is part of what was reviewed: in test, it is the ERP's since.
+      const mine = { partnerId: flow.partnerId };
+      await service.updateFlow("test", flow.id, { sourceEndpointId: null });
+      await service.updateEndpoint("test", flow.sourceEndpointId ?? "", { partnerId: null });
+      await service.updateFlow("test", flow.id, { sourceEndpointId: flow.sourceEndpointId });
+      const other = await service.checkPromotion("test", flow.id);
+      expect(other).toMatchObject({ passed: true, warnings: [] });
+      expect(other.digest).not.toBe(report.digest);
+      await service.updateEndpoint("test", flow.sourceEndpointId ?? "", mine);
       const promotion = await promote(service, flow.id);
       const partnerId = promotion.partner?.id;
       expect(promotion.endpoints).toMatchObject([{ id: there, partnerId }]);
       expect(await service.getEndpoint("production", there)).toMatchObject({ partnerId });
       // Again, it is the partner's: nothing is given.
       expect((await promote(service, flow.id)).endpoints).toEqual([]);
+      // One that a flow of another partner uses there is not given away from under it.
+      const second = await service.createPartner("test", { name: "Second" });
+      await service.updateFlow("test", flow.id, { sourceEndpointId: null });
+      await service.updateEndpoint("production", there, { partnerId: null });
+      await service.updateEndpoint("test", flow.sourceEndpointId ?? "", { partnerId: second.id });
+      const theirs = await service.createFlow("test", {
+        ...flow,
+        name: "Theirs",
+        partnerId: second.id,
+      });
+      expect((await service.checkPromotion("test", theirs.id)).problems).toEqual([
+        expect.stringMatching(
+          /"retailer sftp" of production is of no partner, and the flow "Orders/,
+        ),
+      ]);
     });
 
     it("refuses an outbound flow whose endpoint another one takes in production (#679)", async () => {

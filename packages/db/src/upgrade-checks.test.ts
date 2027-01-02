@@ -258,9 +258,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources"
       await pool.query(`
         INSERT INTO api.environments (key, name) VALUES ('test', 'Test');
         INSERT INTO api.partners (environment_id, name)
-          SELECT id, name FROM api.environments, unnest(ARRAY['A', 'B', 'C']) AS name;
+          SELECT e.id, x.name FROM api.environments e, unnest(ARRAY['A', 'B', 'C']) AS x (name);
         INSERT INTO api.endpoints (environment_id, name, kind)
-          SELECT id, name, 'local-folder' FROM api.environments, unnest(ARRAY['shared', 'alone']) AS name;
+          SELECT e.id, x.name, 'local-folder'
+            FROM api.environments e, unnest(ARRAY['shared', 'alone']) AS x (name);
         INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type,
             message_version, source_endpoint_id, enabled)
           SELECT p.environment_id, p.id, 'To ' || p.name, f.direction, f.type, 'D96A', n.id, f.enabled
