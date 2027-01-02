@@ -185,15 +185,23 @@ describe("a step that selects items by a value", () => {
   });
 
   it("stops at the time limit between two comparisons of a large value", async () => {
-    const large = () => Array.from({ length: 2_000 }, (_, i) => ({ i }));
-    const shared = large();
-    const list = Array.from({ length: 20_000 }, () => ({ a: shared }));
-    const expression = "$count(list[a = $root.key])";
-    const mapping = compileMapping(
-      { fields: { v: { expression } } },
-      { ...DEFAULT_LIMITS, timeoutMs: 50 },
-    );
-    await expect(mapping.run({ list, key: large() })).rejects.toMatchObject({ code: "TIMEOUT" });
+    let reads = 0;
+    const part = {
+      get i() {
+        reads += 1;
+        return 1;
+      },
+    };
+    const large = () => Array.from({ length: 200 }, () => part);
+    const shared = large().map((one) => ({ ...one }));
+    const list = Array.from({ length: 50_000 }, () => ({ a: shared }));
+    const limits = { ...DEFAULT_LIMITS, timeoutMs: 50 };
+    const fields = { v: { expression: "$count(list[a = $root.key])" } };
+    await expect(
+      compileMapping({ fields }, limits).run({ list, key: large() }),
+    ).rejects.toMatchObject({ code: "TIMEOUT" });
+    // Ten million, had it compared them all.
+    expect(reads).toBeLessThan(5_000_000);
   });
 
   it("finds what a list holds in this document, whatever it held in the one before", async () => {
