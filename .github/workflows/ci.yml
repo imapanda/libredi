@@ -232,6 +232,7 @@ jobs:
               - 'services/translator/**'
               - 'contracts/**'
               # The pages that must say what the code does.
+              - 'docs/observability.md'
               - 'docs/operations.md'
               - 'docs/permissions.md'
               - 'docs/threat-model.md'
@@ -254,6 +255,8 @@ jobs:
               - 'packages/queue/**'
               - 'packages/registry/**'
               - 'packages/service-kit/**'
+              # Its tests run the translator.
+              - 'services/translator/**'
               - 'contracts/**'
               # The reference flows and the samples its tests run.
               - 'examples/flows/**'
@@ -353,11 +356,13 @@ jobs:
               - 'scripts/check-postgres.sh'
               - 'scripts/test-database.sh'
               - 'scripts/upgrade-checks/**'
-            # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
+            # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
             fuzz:
               - *pnpm
               - 'packages/edifact/**'
               - 'samples/edifact/**'
+              - 'packages/x12/**'
+              - 'samples/x12/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
             # The invoices of packages/einvoice against the official EN 16931 rules.
@@ -456,7 +461,7 @@ jobs:
   # can be repeated with the seed in the log; the number of runs is fixed, so the time is bounded.
   # See docs/performance.md.
   fuzz:
-    name: Fuzzing (EDIFACT engine)
+    name: Fuzzing (EDIFACT and X12 engines)
     needs: changes
     if: needs.changes.outputs.fuzz == 'true'
     runs-on: ubuntu-latest
@@ -476,9 +481,12 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
-      - name: Fuzz the engine (the seed and the runs are in the report of a failure)
+      - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..." --filter "@libredi/x12..."
+      # The seed and the runs are in the report of a failure.
+      - name: Fuzz the EDIFACT engine
         run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+      - name: Fuzz the X12 engine
+        run: pnpm --filter @libredi/x12 exec vitest run src/fuzz.test.ts
 
   # The UBL and CII invoices of packages/einvoice, checked against the Schematron of the official
   # EN 16931 validation artefacts (#171). The table goes to the summary of the run.
