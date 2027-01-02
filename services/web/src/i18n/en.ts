@@ -79,6 +79,7 @@ export const en = {
   "messages.column.state": "State",
   "messages.column.size": "Size",
   "messages.column.id": "Message id",
+  "messages.replayed": "Replayed: {state}",
   "messages.noFileName": "(no name)",
   "messages.noPartner": "Not known yet",
   "environment.test": "Test",
@@ -127,6 +128,34 @@ export const en = {
   "partners.scheme.edifact": "EDIFACT identifier",
   "partners.scheme.x12": "X12 identifier",
   "partners.scheme.other": "Other",
+
+  "numbering.title": "Numbers of the interchanges to “{name}”",
+  "numbering.hint":
+    "Each interchange to this partner, acknowledgements included, has the number after the last one. If another EDI provider sent it some before, go on from the provider’s numbers, written the same way: a partner refuses a number it has received already, or takes the interchange for a duplicate and drops it. These numbers are saved on their own, apart from the rest of the partner.",
+  "numbering.loading": "Loading the numbers…",
+  "numbering.error": "The numbers could not be loaded.",
+  "numbering.state.unset":
+    "Nobody has set these numbers, and no interchange was sent: the first one will be number 1.",
+  "numbering.state.set":
+    "An administrator set these numbers, and no interchange was sent since: they can still be changed.",
+  "numbering.state.used": "Interchanges were sent: the next number can only go forward.",
+  "numbering.next": "Next number",
+  "numbering.nextHint":
+    "The last number that the partner received, plus 1. 1 when it never received any.",
+  "numbering.prefix": "Prefix",
+  "numbering.prefixHint": "Capital letters and digits before the number, such as IC.",
+  "numbering.width": "Digits",
+  "numbering.widthHint": "Zeros are added before the number to make that many; 0 adds none.",
+  "numbering.preview": "The next interchange will have the reference",
+  "numbering.problem.prefix": "The prefix has capital letters and digits only, 8 at most.",
+  "numbering.problem.number": "Give the next number, 1 or more.",
+  "numbering.problem.digits":
+    "The next number has more digits than that, so no interchange could be sent: give it more digits.",
+  "numbering.problem.length":
+    "A reference has 14 characters at most, its prefix included: shorten the prefix or give fewer digits.",
+  "numbering.save": "Save the numbers",
+  "numbering.saved": "The numbers are saved.",
+  "numbering.saveError": "The numbers could not be saved.",
   "endpoints.title": "Endpoints",
   "endpoints.new": "New endpoint",
   "endpoints.loading": "Loading endpoints…",
@@ -171,8 +200,6 @@ export const en = {
   "flows.direction.inbound": "Inbound",
   "flows.direction.outbound": "Outbound",
   "flows.mappingStep": "{name}, version {version}",
-  "flows.validation.strict": "Strict validation",
-  "flows.validation.lenient": "Lenient validation",
   "flows.acknowledgement.none": "no acknowledgement",
   "flows.acknowledgement.contrl": "CONTRL acknowledgement",
   "flows.promote": "Promote to production",
@@ -192,7 +219,6 @@ export const en = {
     "In capitals, such as ORDERS or RECADV: the list suggests the types of the reference flows.",
   "flows.field.messageVersion": "Message version",
   "flows.field.associationCode": "Association code (optional)",
-  "flows.field.validation": "Validation",
   "flows.field.acknowledgement": "Acknowledgement",
   "flows.field.source": "Source endpoint",
   "flows.field.destination": "Destination endpoint",
@@ -212,6 +238,12 @@ export const en = {
     "In production, an admin of production replays a message, with a promoted mapping version only.",
   "replay.redeliver":
     "This message was delivered: its file will be delivered again. I confirm the replay.",
+  "replay.newOrders":
+    "Its interchanges carry references received before. I looked at its orders: they are new, and will be delivered.",
+  "replay.flow": "Several flows could handle this message. Which one?",
+  "replay.chooseFlow": "Choose a flow",
+  "replay.redeliverFile":
+    "Its file was delivered, whole or in part, or is on its way: it will be delivered again. I confirm the replay.",
   "replay.versions": "Mapping versions",
   "replay.fromFlow": "Those its flow runs now",
   "replay.choose": "A version I choose",
@@ -246,6 +278,10 @@ export const en = {
   "promotion.newInProduction": "This flow is not in production yet: the promotion creates it.",
   "promotion.partnerCopied":
     "Production has no partner named “{name}” yet: the promotion copies it there, with its identifiers.",
+  "promotion.numbersUnset":
+    "In production, the interchanges to “{name}” start at number 1, acknowledgements included. If another EDI provider sent it some before, set the next number first, on the Partners page of production (if the partner is missing there, create it with the same name and the same identifiers): a promoted flow runs at once.",
+  "promotion.numbersError":
+    "The numbers of the partner’s interchanges in production could not be read: see the Partners page of production before you promote.",
   "promotion.noChange": "Production already has this flow as it is in test.",
   "promotion.changes": "{count} differences with production.",
   "promotion.diffCaption": "Differences between test and production",
@@ -262,7 +298,6 @@ export const en = {
   "promotion.field.name": "Name",
   "promotion.field.source": "Source endpoint",
   "promotion.field.destination": "Destination endpoint",
-  "promotion.field.validation": "Validation",
   "promotion.field.acknowledgement": "Acknowledgement",
   "promotion.field.enabled": "Enabled",
   "promotion.field.mappings": "Mappings",
@@ -288,6 +323,7 @@ export const en = {
   "promotion.checkError": "The checks could not be run.",
   "promotion.checkPassed":
     "Every fixture passes and no field has low confidence: the flow can be promoted.",
+  "promotion.checkWarnings": "To check before you promote:",
   "promotion.checkFailed": "The promotion would be refused:",
   "promotion.checkAgain": "Check again",
   "tokens.title": "API tokens",
@@ -454,6 +490,7 @@ export const en = {
   "audit.action.token.rotate": "API token rotated",
   "audit.action.partner.create": "Partner created",
   "audit.action.partner.update": "Partner changed",
+  "audit.action.partner.numbering": "Interchange numbers of a partner set",
   "audit.action.endpoint.create": "Endpoint created",
   "audit.action.endpoint.update": "Endpoint changed",
   "audit.action.endpoint.test": "Endpoint connection tested",
@@ -592,7 +629,7 @@ export const en = {
   "usage.direction.outbound": "Outbound",
   "usage.total": "Total",
   "usage.notYet":
-    "Delivered, failed and translation time are counted once the api records the results of processing; until then they stay at 0.",
+    "Delivered and failed say where the messages received that day have got to now, replays included. Translation time is not recorded yet: it stays at 0.",
   "error.title": "Something went wrong",
   "error.notFound": "This page does not exist.",
   "error.back": "Back to the dashboard",

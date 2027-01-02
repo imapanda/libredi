@@ -1,10 +1,12 @@
 import { parseArgs } from "node:util";
-import { ApiError, createApiClient } from "@libredi/api-client";
+import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
 import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@libredi/mapping";
 import { type CliContext, EXIT } from "./context.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
+import { mappingVersions } from "./mapping-versions.ts";
+import { patient } from "./patience.ts";
 import { plain, reason } from "./plain.ts";
-import { type RunningFlow, recheckMessages } from "./recheck-messages.ts";
+import { type MessagesApi, type RunningFlow, recheckMessages } from "./recheck-messages.ts";
 import { runFixtures } from "./test-mapping.ts";
 
 /** Messages checked in each environment and state, unless the command says. */
@@ -106,12 +108,23 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     stderr("libredi: set LIBREDI_API_TOKEN to an API token of the instance\n");
     return EXIT.unreadable;
   }
-  const api = createApiClient({
+  const client = createApiClient({
     baseUrl: options.api,
     token,
     ...(context.fetch === undefined ? {} : { fetch: context.fetch }),
     timeoutMs: 30_000,
   });
+  // One call for each version and message: more than the api takes in a minute, on a large instance.
+  const api: Api = {
+    listEnvironments: patient(client.listEnvironments, context.wait),
+    listFlows: patient(client.listFlows, context.wait),
+    listMappings: patient(client.listMappings, context.wait),
+    listMappingVersions: patient(client.listMappingVersions, context.wait),
+    getMappingVersion: patient(client.getMappingVersion, context.wait),
+    listMessages: patient(client.listMessages, context.wait),
+    getMessageHistory: patient(client.getMessageHistory, context.wait),
+    getMessageFile: patient(client.getMessageFile, context.wait),
+  };
 
   const print = (line: string) => stdout(`${plain(line)}\n`);
   const { timeoutMs, messages: most } = options;
@@ -177,7 +190,8 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
   return failing === 0 && refused === 0 ? EXIT.ok : EXIT.invalid;
 }
 
-type Api = ReturnType<typeof createApiClient>;
+type Api = MessagesApi &
+  Pick<LibrediApi, "listFlows" | "listMappings" | "listMappingVersions" | "getMappingVersion">;
 
 /** How many versions were checked, and how many of them fail. */
 interface Tally {
@@ -228,12 +242,17 @@ async function checkAll(
 ): Promise<Tally> {
   const tally: Tally = { promoted: 0, running: 0, failing: 0, others: 0, failingOthers: 0 };
   for (const { id } of (await api.listMappings()).items) {
-    for (const stored of (await api.listMappingVersions({ params: { id } })).items) {
+    for await (const stored of mappingVersions(api, id)) {
       // A draft runs in test only: it is promoted, or not, on the new release.
       if (stored.status === "draft") continue;
+      // The instance to upgrade may be one that lists the versions with their documents.
+      const { document } =
+        "document" in stored
+          ? (stored as { document: Record<string, unknown> })
+          : await api.getMappingVersion({ params: { id, version: String(stored.version) } });
       const step = `${id} ${stored.version}`;
       const decides = flows.enabled.has(step);
-      const checked = await checkVersion(stored.document, timeoutMs);
+      const checked = await checkVersion(document, timeoutMs);
       const { passes, warns, name, says, details } = checked;
       if (decides && checked.mapping !== undefined) running.set(step, checked.mapping);
       if (stored.status === "promoted") tally.promoted++;
