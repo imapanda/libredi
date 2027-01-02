@@ -57,6 +57,7 @@ const SCRIPTS = [
   "diagnose.sh",
   "new-admin-token.sh",
   "probe.sh",
+  "prune-backups.sh",
   "rotate.sh",
   "support-bundle.sh",
   "verify-backup.sh",

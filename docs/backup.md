@@ -287,8 +287,8 @@ is wrong or done:
 
 ```cron
 MAILTO=ops@example.org
-# Every night: back up, then copy off the machine with your usual tool.
-15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive ./data/archive --metrics /var/lib/node_exporter/textfile >/dev/null
+# Every night: back up, remove the old ones, then copy off the machine with your usual tool.
+15 2 * * * cd /srv/libredi && scripts/backup.sh --recipients /etc/libredi/backup-recipients.txt --sign-key /etc/libredi/backup-signing.key --out /backups/libredi-$(date +\%F) --archive ./data/archive --metrics /var/lib/node_exporter/textfile >/dev/null; scripts/prune-backups.sh --backups /backups --yes >/dev/null
 # Every 10 minutes: how full the volumes are.
 */10 * * * * cd /srv/libredi && scripts/check-storage.sh --archive ./data/archive --backups /backups --metrics /var/lib/node_exporter/textfile
 ```
@@ -304,8 +304,24 @@ Its `--metrics` folder must be one that Prometheus scrapes: run node_exporter th
 that machine to the targets of the job `libredi-host`, or `LibrediBackupNotVerified` never
 clears.
 
-Remove old generations with your copy tool, or `find /backups -maxdepth 1 -name 'libredi-*'
--mtime +30 -exec rm -r {} +` once you are sure the copies off the machine are there.
+**Old backups.** Each one holds the whole archive, so a folder that nothing empties fills its disk,
+and there is no backup the night after. `scripts/prune-backups.sh` removes those of more than 30 days
+(`--keep-days`), and never the ones you would need:
+
+- nothing goes unless the newest is at most 2 days old (`--max-age`) and whole, its checksums read
+  again: when backups stop, the old ones are all there is;
+- the 7 newest stay whatever their age (`--keep-last`), the last of each month for as many months as
+  `--keep-months` says, and the newest that has something the later ones lack, such as the archive when
+  `--archive` went missing from the line of cron;
+- it goes by the date that a backup gives, and leaves every folder that `backup.sh` did not make or
+  did not end.
+
+Without `--yes`, it says what would go and why each of the others stays. The disk must hold a
+month of backups and one more, which is made before the oldest goes: keep fewer days when it does
+not. Nothing older than that is kept without `--keep-months`. The script knows nothing of the
+copies off the machine: give them a retention of their own, with your copy tool or with this
+script where they are kept (`--max-age 8` where one arrives each week), longer than the time it
+takes you to see that a backup is wrong.
 
 ## Alerts
 
