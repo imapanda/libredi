@@ -50,13 +50,18 @@ done
 if [ -z "${PROXY_IMAGE:-}" ]; then
   docker build --quiet --tag "$image" infra/caddy >/dev/null
 fi
-docker network create "$name" >/dev/null
+# A network whose containers get no answer from outside: Caddy's automatic HTTPS must never ask a
+# public authority for the certificate of a test, whatever the configuration says.
+docker network create --opt com.docker.network.bridge.enable_ip_masquerade=false "$name" >/dev/null
 
-# The services: api answers with the X-Forwarded-For it receives and mcp with JSON, neither with a
-# policy of its own; web sends its own, as the console does (services/web/server/static.ts).
+# The services: api answers with the X-Forwarded-For it receives, and in Seen with what it is told of
+# the name and the scheme, and mcp with JSON, neither with a policy of its own; web sends its own, as
+# the console does (services/web/server/static.ts).
 docker run --detach --name "$name-services" --network "$name" --network-alias api \
   --entrypoint caddy "$image" \
-  respond --listen :8080 '{http.request.header.X-Forwarded-For}' >/dev/null
+  respond --listen :8080 \
+  --header 'Seen: [{http.request.header.X-Forwarded-Host}|{http.request.header.X-Forwarded-Proto}]' \
+  '{http.request.header.X-Forwarded-For}' >/dev/null
 docker run --detach --name "$name-mcp" --network "$name" --network-alias mcp \
   --entrypoint caddy "$image" \
   respond --listen :8080 --header 'Content-Type: application/json' '{"service":"stub"}' >/dev/null
@@ -146,6 +151,11 @@ forwarded=$(curl --silent --max-time 5 --header "X-Forwarded-For: 198.51.100.9, 
   "$base/api/healthz")
 [ "$forwarded" = 203.0.113.9 ] ||
   fail "the api received X-Forwarded-For \"$forwarded\", not the client address 203.0.113.9"
+# Nor the name and the scheme that a client writes in its request.
+curl --silent --output /dev/null --dump-header "$work/seen" --max-time 5 \
+  --header "X-Forwarded-Host: other.example" --header "X-Forwarded-Proto: https" "$base/api/healthz"
+grep -qi '^seen: \[|\]' "$work/seen" ||
+  fail "the api is told a name or a scheme by the client: $(grep -i '^seen:' "$work/seen")"
 
 client=203.0.113.7
 for n in $(seq 1 20); do

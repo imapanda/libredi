@@ -19,6 +19,10 @@
 		# The service counts requests by the client address this proxy found, not by the chain the
 		# client or a front may have sent (the api believes this proxy, on the private network).
 		header_up X-Forwarded-For {client_ip}
+		# What a front or a client says of the name and the scheme it used goes no further: the name
+		# is the one of Host, which the routes below check, and no service asks for the scheme.
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
 		transport http {
 			dial_timeout 3s
 			# Idle connections to a service are dropped after 3 s, before the 5 s after which the
