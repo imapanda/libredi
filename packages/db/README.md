@@ -483,7 +483,7 @@ polled every five minutes is, whatever the number of replicas
 turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
 PostgreSQL frees with the connection of a replica that dies.
 
-### Files that nothing ever referred to ([`0999`](migrations/0999_archive_orphans.sql))
+### Files that nothing ever referred to ([`0055`](migrations/0055_archive_orphans.sql))
 
 Retention removes a file of the archive once its row leaves `api.archive_objects` (0021); a file
 that never had a row (refused by the intake after the connectors stored it, left by a job that rolled

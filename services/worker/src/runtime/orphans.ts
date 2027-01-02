@@ -6,7 +6,7 @@ import type { SqlClient } from "@libredi/queue";
  * then refused, what a job stored before its transaction rolled back, the texts of alerts. Retention
  * knows the files that leave the database; these never were in it. Each sweep of retention looks at the
  * next part of the archive, so that a month of them goes through all of it, and the database plans the
- * removal of those it has never heard of (migration 0999): stored over 30 days ago, named by no
+ * removal of those it has never heard of (migration 0055): stored over 30 days ago, named by no
  * delivery, and stored at a time the database answers for, since one that was restored has forgotten
  * files that are not for anyone to remove.
  */
