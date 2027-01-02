@@ -118,9 +118,16 @@ describe("contracts/metrics/metrics.json", () => {
     expect([...new Set(jobs.map((match) => match[1])), "unknown"].sort()).toEqual(
       [...valuesOf("type")].sort(),
     );
+    // The requests that share places: those of the api, then of mcp and of the connectors.
+    const classes = /RequestClass = (.+);/.exec(read("services/api/src/admission.ts"))?.[1] ?? "";
+    expect(valuesOf("class")).toEqual([
+      ...[...classes.matchAll(/"(\w+)"/g)].map((match) => match[1]),
+      "tools",
+      "tests",
+    ]);
     const states = /enum: \[(received, .+)\]/.exec(read("contracts/openapi/api.yaml"))?.[1];
     expect(valuesOf("state")).toEqual(expect.arrayContaining(states?.split(", ") ?? ["none"]));
-    const connectors = ["service/metrics.go", "email/auth.go"]
+    const connectors = ["service/metrics.go", "email/auth.go", "email/imap.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
     const own = (metric: string, label: string) =>

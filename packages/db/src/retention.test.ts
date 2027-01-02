@@ -111,6 +111,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
     };
   };
 
+  /**
+   * The same search three times, and the one that read least: a session whose cache of the catalogue was
+   * emptied meanwhile reads it again, which is four times the pages of this search and not its own.
+   */
+  const dueWarm = async (...search: Parameters<typeof due>) => {
+    const runs = [await due(...search), await due(...search), await due(...search)];
+    return runs.reduce((least, run) => (run.pages < least.pages ? run : least));
+  };
+
   it("reads what it takes, not all that is due", async () => {
     // As on tables of millions of rows, which these settings make of small ones: no table read whole,
     // not even to join it.
@@ -118,14 +127,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
       await pool.query(`SET ${setting} = off`);
     }
     try {
-      // The first call also reads the catalogue.
-      await due(1);
-      const all = await due(10_000);
+      const all = await dueWarm(10_000);
       expect(all.found).toBeGreaterThan(4_000);
-      const batch = await due(100);
+      const batch = await dueWarm(100);
       expect(batch.found).toBe(100);
       expect(batch.pages).toBeLessThan(all.pages / 20);
-      const typed = await due(100, ["INVOIC"], ["P60D"]);
+      const typed = await dueWarm(100, ["INVOIC"], ["P60D"]);
       expect(typed.found).toBe(100);
       expect(typed.pages).toBeLessThan(all.pages / 20);
     } finally {

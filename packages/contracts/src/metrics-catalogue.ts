@@ -48,7 +48,14 @@ const SECTIONS: readonly (readonly [string, (metric: CataloguedMetric) => boolea
   ["The synthetic probe", ({ name }) => name.startsWith("libredi_probe_")],
   ["The translator", ({ name }) => name.startsWith("libredi_translator_")],
   ["PostgreSQL", ({ name }) => name.startsWith("libredi_postgres_")],
-  ["Storage and backups", ({ name }) => /^libredi_(storage|backup)_/.test(name)],
+  ["Storage and backups", ({ name }) => /^libredi_(storage|backup|pitr|archive)_/.test(name)],
+  [
+    "More than a service can do, and what it depends on",
+    ({ name }) =>
+      /^libredi_(http_(place|clients|connections|requests_(waiting|refused))|circuit|dependency)/.test(
+        name,
+      ),
+  ],
   ["Every service", () => true],
 ];
 

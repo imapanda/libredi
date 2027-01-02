@@ -1,11 +1,19 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
+import { databaseFault, databaseMayPass } from "@libredi/db";
+import {
+  createLogger,
+  FORWARDERS_VARIABLE,
+  readMetricsPort,
+  trustedForwarders,
+  waitFor,
+} from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
+import { limitApi, placesFromEnv } from "./admission.ts";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
-import { buildApp, ShutdownSignal } from "./app.ts";
+import { buildApp, SERVICE, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { MappingChecker } from "./configuration/document-checker.ts";
@@ -18,7 +26,6 @@ import { databaseConnectionsFromEnv, idleInTransactionTimeoutMs, limitsFromEnv }
 import { IntakeService } from "./messages/intake.ts";
 import { partnerLimitsFromEnv } from "./messages/partner-limits.ts";
 import { type MessageMetrics, startMessageMetrics } from "./metrics.ts";
-import { databaseCheck } from "./readiness.ts";
 import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
@@ -92,11 +99,14 @@ export const logOptions = (env: NodeJS.ProcessEnv) => ({
 export async function createApiServer(
   env: NodeJS.ProcessEnv = process.env,
   logger: FastifyServerOptions["logger"] = logOptions(env),
+  /** Ends the wait for the database: the service is told to stop. */
+  signal?: AbortSignal,
 ): Promise<ApiServer> {
   // First: a wrong limit stops the api before it connects to anything.
   const limits = limitsFromEnv(env);
   const partnerLimits = partnerLimitsFromEnv(env);
   const databaseConnections = databaseConnectionsFromEnv(env);
+  const places = placesFromEnv(env, databaseConnections);
   // On PostgreSQL and the shared archive folder when LIBREDI_DATABASE_URL is set; in memory
   // otherwise: tokens and messages then last until the process stops.
   const databaseUrl = env["LIBREDI_DATABASE_URL"];
@@ -113,6 +123,21 @@ export async function createApiServer(
             maxConnections: databaseConnections,
           },
         );
+  if (storage !== undefined) {
+    // Not there yet, or not any more: waited for, rather than stopping and being started again until
+    // it is. Nothing listens meanwhile, and the health check says so.
+    try {
+      await waitFor(() => storage.ping(), {
+        what: "database",
+        logger: createLogger({ service: SERVICE }),
+        mayPass: databaseMayPass,
+        signal,
+      });
+    } catch (error) {
+      await storage.close().catch(() => undefined);
+      throw error;
+    }
+  }
   // The bundle of the image places the worker of the mapping pool next to main.js; from source,
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
@@ -163,6 +188,8 @@ export async function createApiServer(
     try {
       await tokens.registerBootstrap(adminToken);
     } catch (error) {
+      // The first statement of a start: a database that is down is not a wrong token.
+      if (databaseFault(error) !== undefined) throw error;
       throw new Error(`LIBREDI_ADMIN_TOKEN is invalid: ${(error as Error).message}`);
     }
   }
@@ -191,11 +218,15 @@ export async function createApiServer(
     samples: new SampleValidator(await loadSampleLibrary(env), {
       ...(existsSync(fileURLToPath(bundledSampleWorker)) ? { workerUrl: bundledSampleWorker } : {}),
     }),
-    readiness: { database: databaseCheck(env) },
+    // A statement on the api's own connections (#705): a port that answers says nothing of a wrong
+    // password, a database still restoring, or a server that hangs.
+    readiness: storage === undefined ? {} : { database: () => storage.ping() },
     limits,
+    downloadsAtOnce: places.files,
     ...(intake === undefined ? {} : { intake }),
-    // In the database when there is one (#468): kept across restarts, one log for every replica.
-    ...(storage === undefined ? {} : { audit: storage.audit }),
+    // In the database when there is one (#468): kept across restarts, one log for every replica,
+    // and the usage counted from the messages it keeps (#582).
+    ...(storage === undefined ? {} : { audit: storage.audit, usage: storage.usage }),
     configuration,
     endpointSecrets,
     specifications,
@@ -214,6 +245,9 @@ export async function createApiServer(
           onError: (error) =>
             app.log.warn({ err: error }, "cannot count the messages for the metrics"),
         });
+  // Ahead of Fastify: past what this replica can handle, a request is refused before anything of it
+  // is read or looked up.
+  limitApi(app.server, places, limits);
   return {
     server: app.server,
     beginShutdown: () => shutdown.begin(),

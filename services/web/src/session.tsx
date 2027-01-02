@@ -9,6 +9,8 @@ import {
   useMemo,
   useState,
 } from "react";
+import { READ_AGAIN_MS } from "./recovery.ts";
+import { forgetOrders } from "./replay-keys.ts";
 import { readSetting, writeSetting } from "./storage.ts";
 
 export type ApiToken = Components["schemas"]["ApiToken"];
@@ -119,10 +121,28 @@ export function SessionProvider({
   );
 
   const signOut = useCallback(() => {
-    writeSetting(TOKEN_KEY, undefined, "session");
-    writeSetting(TOKEN_KEY, undefined, "local");
+    // A tab with a token of its own leaves the one of the device to the tabs that have it.
+    const own = readSetting(TOKEN_KEY, "session") !== undefined;
+    writeSetting(TOKEN_KEY, undefined, own ? "session" : "local");
+    forgetOrders();
     setToken(undefined);
     setMe(undefined);
+    setUnreachable(false);
+  }, []);
+
+  // Signing out forgets the token of the device: the other tabs that had it from there are signed
+  // out too. Not by a sign-in, which writes another token at once, nor a tab that has its own.
+  useEffect(() => {
+    const forgotten = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY || event.newValue !== null) return;
+      if (readSetting(TOKEN_KEY, "local") !== undefined) return;
+      if (readSetting(TOKEN_KEY, "session") !== undefined) return;
+      setToken(undefined);
+      setMe(undefined);
+      setUnreachable(false);
+    };
+    globalThis.addEventListener("storage", forgotten);
+    return () => globalThis.removeEventListener("storage", forgotten);
   }, []);
 
   const expire = useCallback(() => {
@@ -135,7 +155,6 @@ export function SessionProvider({
   useEffect(() => {
     if (token === undefined || me !== undefined) return;
     let cancelled = false;
-    setUnreachable(false);
     api.getCurrentToken().then(
       (record) => {
         if (!cancelled) setMe(record);
@@ -151,7 +170,18 @@ export function SessionProvider({
     };
   }, [api, token, me, expire, attempt]);
 
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
+  // Asked again until the api answers: a console left open signs itself in once it is back. The page
+  // stays as it is meanwhile, and the focus where it was.
+  useEffect(() => {
+    if (!unreachable) return;
+    const timer = setInterval(() => setAttempt((count) => count + 1), READ_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [unreachable]);
+
+  const retry = useCallback(() => {
+    setUnreachable(false); // the page says that it is trying
+    setAttempt((count) => count + 1);
+  }, []);
 
   const signIn = useCallback(
     async (candidate: string, remember: boolean) => {
@@ -161,9 +191,9 @@ export function SessionProvider({
         ...(fetch === undefined ? {} : { fetch }),
       });
       const record = await probe.getCurrentToken();
-      signOut();
       if (remember) {
         const saved: RememberedToken = { token: candidate, expiresAt: rememberUntil(record) };
+        writeSetting(TOKEN_KEY, undefined, "session");
         writeSetting(TOKEN_KEY, JSON.stringify(saved), "local");
       } else {
         writeSetting(TOKEN_KEY, candidate, "session");
@@ -172,7 +202,7 @@ export function SessionProvider({
       setMe(record);
       setEnded(undefined);
     },
-    [baseUrl, fetch, signOut],
+    [baseUrl, fetch],
   );
 
   const status: SessionStatus =

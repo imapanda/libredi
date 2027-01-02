@@ -5,21 +5,57 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/circuit"
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // newIntake is the client of the api's intake by reference, POST /messages/archived, shared
 // by the pollers and the SFTP gateway hook (internal/intake).
 // answered, when not nil, is told of each of its answers.
-func newIntake(c *IntakeConfig, getenv func(string) string, answered func(intake.File, error)) (*intake.Client, error) {
+func newIntake(c *IntakeConfig, getenv func(string) string, api *circuit.Circuit, answered func(intake.File, error)) (*intake.Client, error) {
 	token, err := c.Token.Resolve(getenv)
 	if err != nil {
 		return nil, err
 	}
-	return intake.New(intake.Options{URL: c.URL, Token: string(token), Environment: c.Environment, Answered: answered})
+	return intake.New(intake.Options{URL: c.URL, Token: string(token), Environment: c.Environment, Circuit: api, Answered: answered})
+}
+
+// intakeFailures is how many failures of the api in a row stop the calls for a while: a few files,
+// each tried up to three times, so that a replica that restarts does not.
+const intakeFailures = 10
+
+// apiCircuit leaves the api alone while it keeps failing: without it, each source would wait for the
+// time limit of the api at each of its files. It says so in the log and in the metrics.
+func apiCircuit(log *slog.Logger, metrics *obs.Registry) *circuit.Circuit {
+	o := circuit.Options{Dependency: "api", Failures: intakeFailures, Changed: func(openFor time.Duration) {
+		if openFor == 0 {
+			log.Info("the api answers again")
+			return
+		}
+		log.Warn("the api keeps failing: it is not called for a while", "openMs", openFor.Milliseconds())
+	}}
+	if metrics != nil {
+		// Also those that the next time of the call makes good, which nothing else shows.
+		failures := metrics.Counter("libredi_dependency_failures_total", "Calls to a dependency that it failed (no answer, or an answer that says it is in trouble), by dependency.", "dependency")
+		failures.Add(0, "api")
+		o.Failed = func() { failures.Inc("api") }
+	}
+	c := circuit.New(o)
+	if metrics != nil {
+		metrics.GaugeFunc("libredi_circuit_open", "1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency.",
+			"dependency", "api", func() float64 {
+				if c.Refusing() {
+					return 1
+				}
+				return 0
+			})
+	}
+	return c
 }
 
 // receivedFile is a file a source endpoint took, already in the shared archive.

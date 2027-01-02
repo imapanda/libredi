@@ -142,9 +142,10 @@ segment or message.
 
 An interchange has `index` (from 0), `reference`, `sender` and `recipient` (`id`, `qualifier`,
 `address`, or null), `syntaxIdentifier`, `syntaxVersion`, `characterSet`, `una`,
-`acknowledgementRequest` (UNB 0031 is 1), `closed` (read to its UNZ), `errorCount`, `firstError`
-(`code`, `segment`, `tag`, `element`, `component`, `offset`, or null) and `messages`. An interchange
-with no readable UNB, or none at all, has null for what it could not give.
+`acknowledgementRequest` (UNB 0031 is 1), `test` (UNB 0035 says that it is a test), `closed` (read
+to its UNZ), `errorCount`, `firstError` (`code`, `segment`, `tag`, `element`, `component`,
+`offset`, or null) and `messages`. An interchange with no readable UNB, or none at all, has null
+for what it could not give.
 
 A message has `number` (from 1 in its interchange), `reference`, `type`, `version`, `release`,
 `agency`, `associationCode` (the parts of the UNH identifier), `firstSegment`, `start`, `end`,
@@ -224,13 +225,10 @@ promotion to production; they do not change the exit status.
 | 3 | The file cannot be read, is not YAML, does not follow the schema, has an expression that does not parse or calls an unavailable function such as `$eval`: nothing is run |
 | 4 | Something else went wrong: the output cannot be written, or a bug |
 
-The canonical side of the fixtures is not checked against the canonical schemas here; the tests of
-`@libredi/contracts` do it for the examples.
-
 ## `libredi recheck`
 
 ```text
-libredi recheck --api <url> [--timeout <ms>]
+libredi recheck --api <url> [--messages <n>] [--timeout <ms>]
 ```
 
 Runs again the fixtures of the **promoted** and **retired** mapping versions an instance stores, on
@@ -254,6 +252,19 @@ token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and chang
 
 An instance whose enabled flows run no promoted version is not a pass: nothing was checked (3).
 
+Then it runs real documents, which take paths that fixtures do not
+([#638](https://github.com/imapanda/libredi/issues/638)): in each environment, the newest
+`--messages` messages (50 by default, 0 for none, 100 at most) of each state of a mapped message
+(`mapped`, `delivered`, `acknowledged`). Each of their documents goes again through the versions its
+flow runs now, up to its
+[canonical document](../../contracts/canonical/README.md#where-a-document-is-checked), which must be
+valid. A message that fails here would fail in production after the upgrade: correct the mapping, have
+the flow run it, and the same messages say whether it holds. Left out, and said so: messages whose
+flow is disabled, gone or runs a draft, documents that retention removed, those past the first 100
+of a message, and the flows that none of these messages went through. When no message could be
+checked, a warning says that the result is of the fixtures only. The lines quote at most 32
+characters of a value of a document: keep them as you keep the messages.
+
 Each line is printed as it is known, one mapping after the other:
 
 ```text
@@ -263,14 +274,17 @@ warn mapping 1 version 1 (Order to CSV), which no flow runs: the output is not t
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
 pass mapping 1 version 2 (Order to CSV): 3 fixtures
+Messages: 61 documents of 58 messages mapped lately went through their flows again.
+FAIL message 5b0c7a52-3f0e-4c43-9d53-1d8f5a0c7e11 (production, flow Invoices out), document 1: CANONICAL_INVALID in issueDate: it is "25/10/2030", and must be a date written YYYY-MM-DD, or a date and a time with its UTC offset (RFC 3339) (contracts/canonical/v1/invoice.schema.json, rule anyOf)
 Versions that no enabled flow runs, only the replay of an old message: 1, of which 1 fails. They do not change the result.
 Result: the version that enabled flows run passes on jsonata 2.3.3.
+Result: 1 message mapped lately would fail on this release: do not upgrade before the flows run mappings that take them.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every version that an enabled flow runs pass |
-| 1 | A fixture of such a version fails, or the version is no longer a valid mapping |
+| 0 | The fixtures of every version that an enabled flow runs pass, and the messages checked |
+| 1 | A fixture of such a version fails, or a message, or the version is no longer a valid mapping |
 | 2 | The command line is wrong |
 | 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
@@ -284,6 +298,9 @@ libredi convert <input>... --flow <flow> --registry <path> [--output <path>]
 
 Converts a file through a [flow](../../examples/README.md#flow-files): the mappings, the ERP format
 and, outbound, the envelope it names. The direction is that of the flow.
+
+The canonical document between the mappings is checked against its schema as in production: an invalid
+one stops the conversion (`CANONICAL_INVALID`, status 1).
 
 - **Inbound**, an EDIFACT file (or `-` for standard input) becomes the files of the ERP format.
   The file is validated against the registry first, as `inspect` does: a file with errors is not
@@ -430,7 +447,9 @@ This command writes a flow file there, through the api, with the admin token in
   ([contracts/flow](../../contracts/flow/README.md#in-the-database)), the versions in its chain, and
   its endpoints, which must exist: `--destination` is where the worker delivers, `--source` where
   the files come from, `--acknowledgements` where the CONTRLs go. The file and the options are
-  what the flow becomes: an update replaces its settings, endpoints and acknowledgement.
+  what the flow becomes: an update replaces its settings, endpoints and acknowledgement. The
+  settings that a flow file cannot hold (`acceptTests`, `fileNames`), set through the api, stay, and
+  the command names them.
 
 Production is reached by promotion only: the api refuses an import there. The exit status is 0
 when the flow is imported, 1 when the api refuses it or the partner or an endpoint is missing, 2 on

@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -79,10 +79,35 @@ describe("the static server of the console", () => {
       "object-src 'none'",
       "base-uri 'none'",
       "frame-ancestors 'none'",
+      "require-trusted-types-for 'script'",
+      "trusted-types default",
     ]) {
       expect(directives).toContain(directive);
     }
     expect(policy).not.toMatch(/unsafe-|\*|https?:/);
+  });
+
+  it("closes the connection of a client that stopped reading its answer", async () => {
+    const large = createStaticServer({
+      service: "web",
+      files: new Map([
+        ["/index.html", { body: Buffer.from("console"), type: "text/html; charset=utf-8" }],
+        // More than the sockets of the two ends hold.
+        ["/assets/large.js", { body: Buffer.alloc(32 * 1024 * 1024), type: "text/javascript" }],
+      ]),
+    });
+    expect(large.timeout).toBe(30_000);
+    large.timeout = 200;
+    await new Promise<void>((resolve) => large.listen(0, "127.0.0.1", resolve));
+    const closed = new Promise<void>((resolve) => {
+      large.once("connection", (socket) => socket.once("close", () => resolve()));
+    });
+    const client = connect((large.address() as AddressInfo).port, "127.0.0.1").pause();
+    client.on("error", () => {});
+    client.write("GET /assets/large.js HTTP/1.1\r\nhost: x\r\n\r\n");
+    await closed;
+    client.destroy();
+    await new Promise<void>((resolve) => large.close(() => resolve()));
   });
 
   it("refuses to start without an index.html", () => {

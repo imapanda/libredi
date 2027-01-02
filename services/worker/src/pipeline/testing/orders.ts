@@ -172,6 +172,8 @@ export interface Run {
   readonly jobs: { readonly type: string; readonly bytes: number; readonly failed?: string }[];
   /** The files sent to the connectors. */
   readonly delivered: string[];
+  /** Whose turn in the queue each job sent after the first takes (partnerGroup), each once. */
+  readonly groups: readonly unknown[];
 }
 
 export type WorkerOptions = Partial<PipelineDependencies> & {
@@ -229,13 +231,16 @@ export function startWorker(
       },
     ];
     const delivered: string[] = [];
+    const groups = new Set<unknown>();
     let sent: Job[] = [];
     const client = {
       query: async (text: string, values: unknown[] = []) => {
         if (text.includes("pgmq.send")) {
           const job = JSON.parse(values[1] as string) as Job;
-          if (values[0] === MESSAGES_QUEUE) sent.push(job);
-          else delivered.push(job.payload["archiveSha256"] as string);
+          if (values[0] === MESSAGES_QUEUE) {
+            sent.push(job);
+            groups.add(JSON.parse((values[2] as string | null) ?? "{}")["x-pgmq-group"]);
+          } else delivered.push(job.payload["archiveSha256"] as string);
         }
         return { rows: [{ id: "1" }] };
       },
@@ -266,6 +271,7 @@ export function startWorker(
       versions: transitions.find((t) => t.to === "mapped")?.configuration?.mappingVersionIds,
       jobs,
       delivered,
+      groups: [...groups],
     };
   };
 }

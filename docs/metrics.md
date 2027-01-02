@@ -25,6 +25,7 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_message_oldest_in_progress_seconds` | gauge | `environment`, `state` | Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is. | api |
 | `libredi_messages_failed_unhandled` | gauge | `environment` | Failed messages of the last 9 days that wait for a person, by environment: not those that were replayed, nor those whose alert was acknowledged. | api |
 | `libredi_messages_in_state` | gauge | `environment`, `state` | Messages in each state now, by environment and state, counted from the database by the api. | api |
+| `libredi_partner_files_refused_total` | counter | `environment`, `code` | Files the intake refused because of what their partner may send (size, rate, daily quotas), by environment and reason; a file tried again counts again. | api |
 
 ## Jobs and queues
 
@@ -32,7 +33,7 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | --- | --- | --- | --- | --- |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job, by queue and job type. | worker, connectors |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken, by queue and job type. | worker, connectors |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed, by queue, type and outcome: succeeded, retried, deferred (its endpoint was busy) or dead_lettered. | worker, connectors |
+| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed, by queue, type and outcome: succeeded, retried, deferred (it waits for something that is down, or busy) or dead_lettered. | worker, connectors |
 | `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now. | worker, connectors |
 | `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready. | worker, connectors |
 
@@ -43,19 +44,22 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` | Days that were left, at the last check, before the TLS certificate of an endpoint expires. | connectors |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment` | When the TLS certificate of an endpoint expires, as the last check that reached it read. | connectors |
 | `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment` | Attempts to deliver a file to an endpoint that failed. | connectors |
-| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment` | 1 for an endpoint left off: its configuration cannot be used, or its polling stopped on an error that only a person can fix. | connectors |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment` | 1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour. | connectors |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` | 1 while the host key or the certificate of an endpoint is refused. | connectors |
+| `libredi_connector_files_changing` | gauge | `endpoint`, `environment` | Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken. | connectors |
 | `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` | Files delivered to an endpoint. | connectors |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` | Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL). | connectors |
 | `libredi_connector_files_received_total` | counter | `endpoint`, `environment` | Files received from an endpoint and recorded by the intake. | connectors |
 | `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` | Files over the maxFileBytes of their endpoint, left at their source. | connectors |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment` | Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says. | connectors |
+| `libredi_connector_intake_turned_off_total` | counter | `endpoint`, `environment` | Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api. | connectors |
 | `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one. | connectors |
+| `libredi_connector_last_intake_refusal_timestamp_seconds` | gauge | `endpoint`, `environment` | When the api last refused the connectors for a file of an endpoint. | connectors |
 | `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment` | When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one. | connectors |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` | Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it. | connectors |
 | `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` | Polls or scans of an endpoint that failed. | connectors |
 | `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` | How often an endpoint is polled, as configured. | connectors |
-| `libredi_connector_shadow_mode` | gauge | none | 1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint | connectors |
+| `libredi_connector_shadow_mode` | gauge | none | 1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint. | connectors |
 
 ## The SFTP gateway
 
@@ -64,13 +68,13 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_sftp_gateway_files_left` | gauge | none | Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there. | connectors |
 | `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds` | gauge | none | When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one. | connectors |
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds` | gauge | none | When a sweep last read the in folder of at least one user; when the connectors started, until the first one. | connectors |
-| `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none | Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does | connectors |
+| `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none | Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does. | connectors |
 | `libredi_sftp_gateway_sweep_errors_total` | counter | none | Sweeps of the SFTP gateway in which a file or the folder of a user failed. | connectors |
 | `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none | How often the SFTP gateway is swept, as configured. | connectors |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` | Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again). | connectors |
 | `libredi_sftp_gateway_unswept_users` | gauge | none | Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there. | connectors |
-| `libredi_sftp_gateway_uploads_total` | counter | `outcome` | Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record) | connectors |
-| `libredi_sftp_gateway_waiting_files` | gauge | none | Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep | connectors |
+| `libredi_sftp_gateway_uploads_total` | counter | `outcome` | Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record). | connectors |
+| `libredi_sftp_gateway_waiting_files` | gauge | none | Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep. | connectors |
 
 ## In-app alerts
 
@@ -135,6 +139,21 @@ Unix seconds; a counter ends in `_total`; `1` is yes and `0` is no. Prometheus a
 | `libredi_storage_used_bytes` | gauge | `volume` | Space used on the file system of a volume of Libredi. | `check-storage.sh` |
 | `libredi_storage_used_files` | gauge | `volume` | Files (inodes) used on the file system of a volume of Libredi. | `check-storage.sh` |
 
+## More than a service can do, and what it depends on
+
+| Metric | Type | Labels | Meaning | From |
+| --- | --- | --- | --- | --- |
+| `libredi_circuit_open` | gauge | `dependency` | 1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency. | worker, mcp, connectors |
+| `libredi_dependency_failures_total` | counter | `dependency` | Calls to a dependency that it failed (no answer, or an answer that says it is in trouble), by dependency. | worker, mcp, connectors |
+| `libredi_http_clients_at_their_pace` | gauge | none | Requests without a place while their client sends the body or reads the answer. | api, mcp |
+| `libredi_http_clients_cut_total` | counter | `reason` | Connections cut, by reason: late (the answer was not over in time), slow (too many clients sent or read slowly), reading (others waited for the place of the answer) or pipelined (a second request before the first was answered). | api, mcp |
+| `libredi_http_connections_dropped_total` | counter | none | Connections closed as they came, because the server had as many as it may have. | api, translator, mcp, worker |
+| `libredi_http_place_wait_seconds` | histogram | `class` | Time requests that had to wait for a place waited, by class, when they got one. | api, mcp |
+| `libredi_http_places` | gauge | `class` | Requests of a class that this replica handles at once, at most. | api, mcp, connectors |
+| `libredi_http_places_taken` | gauge | `class` | Requests of a class that have a place. | api, mcp, connectors |
+| `libredi_http_requests_refused_total` | counter | `class`, `reason` | Requests refused for lack of a place, by class and reason (full, waited or closing). | api, mcp, connectors |
+| `libredi_http_requests_waiting` | gauge | `class` | Requests of a class that wait for a place. | api, mcp |
+
 ## Every service
 
 | Metric | Type | Labels | Meaning | From |
@@ -169,12 +188,14 @@ is in one (they are in the logs, with the message's id). Each has few values:
 | `route` | 100 at most | The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends. |
 | `status` | 20 at most | The HTTP status answered, or `aborted` when the client left. |
 | `endpoint` | As many as configured | The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both. |
-| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL` | Why the connectors set a file aside. |
+| `code` | `FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` | Why the connectors set a file aside, or the api refused it for what its partner may send. |
 | `volume` | `database`, `archive`, `backups` | A volume that scripts/check-storage.sh measures. |
 | `database` | 3 at most | A database of the PostgreSQL of the stack. |
 | `metric` | 60 at most | A metric of this list that had too many label sets. |
 | `limit` | `timeoutMs`, `maxDepth`, `maxAtOnce`, `maxSequence`, `maxPadLength`, `maxPictureLength`, `maxStringLength`, `maxValueSize`, `maxNesting`, `maxOutputSize`, `maxFields`, `maxExpressionLength`, `maxMappingLength`, `memoryMb`, `residentMb`, `other` | A limit of a mapping, by its name in the configuration. |
-| `reason` | `sender_not_allowed`, `no_verdict`, `other_server`, `unreadable`, `not_checked`, `ambiguous`, `other_domain`, `no_signature`, `odd_signature`, `several_senders`, `result_none`, `result_fail`, `result_policy`, `result_neutral`, `result_temperror`, `result_permerror`, `result_other`, `idle`, `time`, `memory`, `failed`, `closed` | Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended. |
+| `reason` | `sender_not_allowed`, `no_verdict`, `other_server`, `unreadable`, `not_checked`, `ambiguous`, `other_domain`, `no_signature`, `odd_signature`, `several_senders`, `result_none`, `result_fail`, `result_policy`, `result_neutral`, `result_temperror`, `result_permerror`, `result_other`, `idle`, `time`, `memory`, `failed`, `closed`, `no_sender`, `late`, `slow`, `reading`, `pipelined`, `full`, `waited`, `closing` | Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended; why a request had no place, or a connection was cut. |
+| `class` | `intake`, `files`, `console`, `tools`, `tests` | The requests that share the places of a service: of the api, the files that come in (`intake`), those that are read (`files`) and everything else (`console`); the tools of mcp; the tests of an endpoint by the connectors. |
+| `dependency` | `translator`, `api` | What a service calls, and leaves alone while it keeps failing. |
 
 ## From elsewhere
 

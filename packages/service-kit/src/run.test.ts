@@ -1,6 +1,12 @@
-import { Agent, createServer, get } from "node:http";
+import { Agent, createServer, get, request, type ServerResponse } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkHealth, REQUESTS_PER_CONNECTION, runService, startService } from "./run.ts";
+import {
+  checkHealth,
+  REQUESTS_PER_CONNECTION,
+  runService,
+  SHUTDOWN_MS,
+  startService,
+} from "./run.ts";
 
 describe("startService", () => {
   it("listens, passes its own health check, then refuses connections once closed", async () => {
@@ -114,7 +120,148 @@ describe("startService", () => {
   it("can be closed twice", async () => {
     const running = await startService({ service: "demo", port: 0, host: "127.0.0.1" });
     await running.close();
-    await expect(running.close()).resolves.toBeUndefined();
+    await expect(running.close()).resolves.toEqual({ cut: 0, unreleased: false });
+  });
+});
+
+describe("a service, from its start to its end", () => {
+  const times = { drain: 200, close: 200, telemetry: 0 };
+  const ready = async (port: number) => {
+    const response = await fetch(`http://127.0.0.1:${port}/readyz`);
+    return { status: response.status, body: await response.json() };
+  };
+  const deferred = () => {
+    let resolve = () => {};
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  };
+
+  it("is ready once its work has started, as long as what it needs answers, and not as it stops", async () => {
+    const work = deferred();
+    let database = true;
+    const held: ServerResponse[] = [];
+    const running = await startService({
+      service: "demo",
+      port: 0,
+      host: "127.0.0.1",
+      createServer: () => createServer((_request, response) => void held.push(response)),
+      start: () => work.promise,
+      readiness: {
+        database: async () => {
+          if (!database) throw new Error("down");
+        },
+      },
+    });
+    const notReady = { status: "not_ready", service: "demo", checks: {} };
+    expect(await ready(running.port)).toEqual({ status: 503, body: notReady });
+    work.resolve();
+    await running.started;
+    expect(await ready(running.port)).toEqual({
+      status: 200,
+      body: { status: "ready", service: "demo", checks: { database: "ok" } },
+    });
+    database = false;
+    // The results of the checks serve a second.
+    await expect.poll(async () => (await ready(running.port)).status, { timeout: 3_000 }).toBe(503);
+
+    // Asked on a connection that is open as the service stops: it accepts no other.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const ask = (path: string) =>
+      new Promise<number | undefined>((resolve, reject) => {
+        request({ port: running.port, host: "127.0.0.1", path, agent })
+          .once("response", (response) => {
+            response.resume();
+            response.once("end", () => resolve(response.statusCode));
+          })
+          .once("error", reject)
+          .end();
+      });
+    const working = ask("/work");
+    await expect.poll(() => held.length).toBe(1);
+    const closing = running.close();
+    held[0]?.end("done");
+    expect(await working).toBe(200);
+    expect(await closing).toEqual({ cut: 0, unreleased: false });
+    agent.destroy();
+  });
+
+  it("answers the requests it cannot finish, cuts the answers it had begun, and releases what it holds", async () => {
+    const events: string[] = [];
+    const running = await startService({
+      service: "demo",
+      port: 0,
+      host: "127.0.0.1",
+      shutdownMs: times,
+      createServer: () =>
+        createServer((incoming, response) => {
+          // Neither ever ends.
+          if (incoming.url === "/begun") response.write("the beginning");
+          events.push(incoming.url ?? "");
+        }),
+      onShutdown: (drainMs) => events.push(`drain ${drainMs}`),
+      onClose: async () => void events.push("onClose"),
+    });
+    const silent = fetch(`http://127.0.0.1:${running.port}/silent`);
+    const begun = fetch(`http://127.0.0.1:${running.port}/begun`).then((response) =>
+      response.text(),
+    );
+    begun.catch(() => {});
+    await expect.poll(() => events.length).toBe(2);
+    expect(await running.close()).toEqual({ cut: 2, unreleased: false });
+    const answer = await silent;
+    expect(answer.status).toBe(503);
+    expect(answer.headers.get("connection")).toBe("close");
+    expect(await answer.json()).toMatchObject({ status: 503, code: "INTERRUPTED" });
+    await expect(begun).rejects.toThrow();
+    expect(events.slice(2)).toEqual(["drain 200", "onClose"]);
+  });
+
+  it("gives the work that is not requests the whole drain, and says when it holds on to something", async () => {
+    const options = { service: "demo", port: 0, host: "127.0.0.1", shutdownMs: times };
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // No request holds it: the job in hand has the 200 ms of the drain, and those of the close.
+    const busy = await startService({ ...options, onClose: () => sleep(300) });
+    expect(await busy.close()).toEqual({ cut: 0, unreleased: false });
+    const stuck = await startService({ ...options, onClose: () => new Promise(() => {}) });
+    expect(await stuck.close()).toEqual({ cut: 0, unreleased: true });
+    const broken = await startService({
+      ...options,
+      onClose: async () => {
+        throw new Error("the pool does not close");
+      },
+    });
+    await expect(broken.close()).rejects.toThrow("the pool does not close");
+  });
+
+  it("tells a start under way to stop, and closes what it began only once it is over", async () => {
+    const events: string[] = [];
+    const running = await startService({
+      service: "demo",
+      port: 0,
+      host: "127.0.0.1",
+      start: (signal) =>
+        new Promise<void>((_, reject) => {
+          signal.addEventListener("abort", () => {
+            events.push("told to stop");
+            setTimeout(() => {
+              events.push("start over");
+              reject(signal.reason);
+            }, 20);
+          });
+        }),
+      onClose: async () => void events.push("onClose"),
+    });
+    running.started.catch(() => {});
+    await running.close();
+    expect(events).toEqual(["told to stop", "start over", "onClose"]);
+  });
+
+  it("stays within the time Docker gives it", () => {
+    // stop_grace_period of compose.yaml: packages/contracts checks that it is this one.
+    const { drain, close, telemetry } = SHUTDOWN_MS;
+    expect(drain + close + telemetry).toBeLessThanOrEqual(18_000);
   });
 });
 

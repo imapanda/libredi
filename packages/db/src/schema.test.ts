@@ -536,8 +536,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
           ORDER BY p.proname COLLATE "C"`,
       );
       expect(functions.rows.map((row) => row.name)).toEqual([
+        "alert_messages",
         "put_endpoint_secret",
+        "queue_state",
         "replay_message",
+        "resend_acknowledgement",
+        "set_interchange_numbering",
         "set_legal_hold",
       ]);
     });
