@@ -11,6 +11,7 @@
   },
   "scripts": {
     "migrate": "node src/main.ts",
+    "lint:migrations": "node src/lint/main.ts",
     "seed": "node src/seed-main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -22,6 +23,7 @@
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "fast-check": "catalog:",
+    "libpg-query": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }
