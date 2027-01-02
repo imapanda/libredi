@@ -1202,6 +1202,7 @@ data is removed.
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
+| Files for a partner in the SFTP gateway (its `out/`) | Until the partner deletes them, or the days given to `scripts/sftp-gateway.sh rules --keep-out` | The partner, or a rule of the gateway, every night ([files for a partner](sftp-gateway.md#files-for-a-partner-the-out-folder)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |

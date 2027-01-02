@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -76,6 +75,7 @@ type Service struct {
 	metrics      *serviceMetrics
 	hook         http.Handler  // SFTPGo's upload action, when configured
 	as2          *as2Endpoints // the AS2 gateway's side, when the deployment has one
+	outboxes     outboxes
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -277,6 +277,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.startRefusals(cfg)
 	}
 
+	var gateway *sftpgateway.API // the SFTP gateway's, for the sweeper and the out folders
 	if g := cfg.SFTPGateway; g != nil && in != nil {
 		password, err := g.Password.Resolve(getenv)
 		if err != nil {
@@ -308,9 +309,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			},
 		}
 		if sw := g.Sweep; sw != nil {
-			if err := s.addSweeper(cfg.Intake.Environment, g, sw, gatewayIntake, getenv, leaser, owner); err != nil {
+			if gateway, err = gatewayAPI(sw, getenv); err != nil {
 				return nil, err
 			}
+			s.addSweeper(cfg.Intake.Environment, g, sw, gateway, gatewayIntake, leaser, owner)
 		}
 	}
 
@@ -344,6 +346,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	for key := range s.senders {
 		env, _, _ := strings.Cut(key, "/")
 		s.serves[env] = true
+	}
+	// After serves: one production user on the gateway of a test deployment does not make it the one
+	// that fails production's other deliveries.
+	if gateway != nil {
+		s.addOutboxes(cfg, gateway, opt.Metrics, leaser, owner)
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.Close()
@@ -1227,21 +1234,16 @@ func sweepLease(environment string, sw *SweepConfig) string {
 }
 
 // addSweeper adds the sweeper of the SFTP gateway to the pollers (#421).
-func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, in sftpgateway.SweepIntake, getenv func(string) string, leaser lease.Leaser, owner string) error {
-	key, err := sw.APIKey.Resolve(getenv)
-	if err != nil {
-		return fmt.Errorf("sftpGateway.sweep: %w", err)
-	}
-	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
+func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *SweepConfig, api *sftpgateway.API, in sftpgateway.SweepIntake, leaser lease.Leaser, owner string) {
 	sweeper := &sftpgateway.Sweeper{
-		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
+		API:     api,
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
 		Archive: s.archive,
 		Log:     s.log.With("component", "sftp-gateway-sweep"),
 	}
+	sweeper.PerMinute = sw.RequestsPerMinute
 	if sw.Account == "" {
 		s.log.Warn("the sweeper of the SFTP gateway has no account of its own (sftpGateway.sweep.account), so it acts as each user: the addresses, the sessions and the logins a partner is allowed apply to it too, and can keep it from a file whose hook call failed; see docs/sftp-gateway.md, \"The sweeper's account\"")
 		// How SFTPGo takes each user, kept across restarts: with an account, it refuses none of them.
@@ -1300,7 +1302,6 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 			log(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
 		}, sweep)
 	})
-	return nil
 }
 
 // HookPath is where SFTPGo's upload action posts (infra/sftpgo/upload-rule.json).

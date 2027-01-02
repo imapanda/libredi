@@ -226,6 +226,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		if svc, err = service.New(ctx, cfg, getenv, logger, opts); err != nil {
 			return notStarted(ctx, logger, "cannot start the connectors", err)
 		}
+		if api, users := svc.Gateway(); api != nil {
+			tester.Gateway = &conntest.Gateway{API: api, Users: users}
+		}
 	}
 	// SFTPGo's upload hook, when the configuration names it.
 	mux.Handle("/", svc.Handler(server.New(name)))

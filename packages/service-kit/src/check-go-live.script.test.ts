@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,6 +53,7 @@ case "$*" in
     [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
     case "$query" in
       *libredi-clean-processed*) rows "\${STUB_SFTP_CLEANING:-1}" ;;
+      *libredi-clean-out*) rows "\${STUB_SFTP_CLEANING_OUT:-1}" ;;
       *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
       *"FROM admins"*) rows "\${STUB_SFTP_ADMINS-admin\n}" ;;
       *) rows "\${STUB_SFTP_USERS:-}" ;;
@@ -109,21 +118,23 @@ const READY: Record<string, string> = {
   // user | password | keys | max_sessions | allowed addresses | an API key may act as it |
   // password denied (an API key too) | what the sweeper lacks on /in | overwrites in /in |
   // makes folders in /in | home folder | what else it may do that a partner does not need |
-  // a quota | a limit to the size of a file
+  // a quota (2: of size and of files) | a limit to the size of a file
   STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "wholesale|0|2|4|0|0|1||0|0|"),
   STUB_UNSWEPT: "0",
 };
 /** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
 function gatewayUsers(...partners: string[]) {
-  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0", ...partners.map(homed)]
+  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo||0|0||0", ...partners.map(homed)]
     .map((row) => `${row}\n`)
     .join("");
 }
 /** A user with its home folder in its place, a quota and a limit to its files unless it says. */
 function homed(row: string) {
   const cells = row.split("|");
-  const [risky = "", quota = "1", size = "1"] = cells.slice(10);
-  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size].join("|");
+  const [risky = "", quota = "2", size = "1", takes = "1"] = cells.slice(10);
+  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, risky, quota, size, "", takes].join(
+    "|",
+  );
 }
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
@@ -699,6 +710,10 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
   });
 
   it("names what is wrong with the sweeper's account, its users' folders and its last sweep", () => {
+    const earlier = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||0|0||", "/srv/sftpgo||0|0|upload,delete_files|")}`;
+    expect(problems(check({ STUB_SFTP_USERS: earlier }).out)).toEqual([
+      "the account libredi-sweeper lacks upload,delete_files in the out/ folders: no file for a partner can be put there (scripts/sftp-gateway.sh sweeper)",
+    ]);
     const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo||", "/srv/sftpgo|*|")}`;
     expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
       "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
@@ -737,20 +752,49 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([
       "1 users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)",
     ]);
-    expect(run.out).toContain("note     retail has no quota: what it sends can fill the disk");
+    expect(run.out).toContain("note     retail has no quota, or one that does not bound both");
     expect(run.out).toContain("note     retail may send files of any size");
     expect(run.out).not.toContain("wholesale has no quota");
+    expect(run.out).not.toContain("may not delete the files it takes");
+    const earlier = check({
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0||2|1|0",
+        "wholesale|0|2|4|1|0|1||0|0|",
+      ),
+    });
+    expect(problems(earlier.out)).toEqual([]);
+    expect(earlier.out).toContain("note     retail may not delete the files it takes from out/");
+    const sizeOnly = check({
+      STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0||1|1", "wholesale|0|2|4|1|0|1||0|0|"),
+    });
+    expect(sizeOnly.out).toContain("note     retail has no quota, or one that does not bound both");
     const unlimited = check({
       STUB_SFTP_USERS: gatewayUsers(
         "retail|0|1|2|1|0|1||0|0||0|1",
         "wholesale|0|2|4|1|0|1||0|0||0|1",
       ),
       STUB_SFTP_CLEANING: "0",
+      STUB_SFTP_CLEANING_OUT: "0",
     });
     expect(problems(unlimited.out)).toEqual([]);
     expect(unlimited.out).toContain(
+      "note     the files for a user that it does not delete from out/ stay on the gateway for ever",
+    );
+    expect(run.out).not.toContain("does not delete from out/");
+    expect(unlimited.out).toContain(
       "note     the files of in/.processed stay on the gateway for ever",
     );
+  });
+
+  it("notes a gateway that its users can fill, and the connectors not get in", () => {
+    const users = gatewayUsers("retail|0|1|100|1|0|1||0|0|", "wholesale|0|2|89|1|0|1||0|0|");
+    const full = check({ STUB_SFTP_USERS: users });
+    expect(problems(full.out)).toEqual([]);
+    expect(full.out).toContain(
+      "note     the gateway's users may hold 189 sessions at once, and it takes 200 connections, 12 of them for the connectors",
+    );
+    appendFileSync(join(install, ".env"), "LIBREDI_SFTP_CONNECTIONS=201 # with 768m\n");
+    expect(check({ STUB_SFTP_USERS: users }).out).not.toContain("sessions at once");
   });
 
   it("names a user of the gateway the sweeper is not told of", () => {

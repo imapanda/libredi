@@ -1088,7 +1088,7 @@ describe("message detail", () => {
 });
 
 describe("endpoint connection test", () => {
-  const endpoint = (id: string, name: string, kind: "sftp-remote" | "sftp-folder") => ({
+  const endpoint = (id: string, name: string, kind: "sftp-remote" | "sftp-folder" | "as2") => ({
     id,
     environment: "test",
     partnerId: null,
@@ -1105,6 +1105,7 @@ describe("endpoint connection test", () => {
     api.config.endpoints.push(
       endpoint("1", "retailer sftp", "sftp-remote"),
       endpoint("2", "partner drop", "sftp-folder"),
+      endpoint("3", "partner station", "as2"),
     );
     api.config.endpointTest = {
       ok: false,
@@ -1130,8 +1131,11 @@ describe("endpoint connection test", () => {
     renderApp(api, "/endpoints");
     const user = await signIn(api.add("ops", "operator"));
     // A secret reference shows as what it is, not as [object Object].
-    expect(await screen.findAllByText('{"env":"RETAILER_PASSWORD"}')).toHaveLength(2);
-    expect(screen.getByText("Not tested from here")).toBeTruthy();
+    expect(await screen.findAllByText('{"env":"RETAILER_PASSWORD"}')).toHaveLength(3);
+    expect(screen.getAllByText("Not tested from here")).toHaveLength(1); // the AS2 station
+    expect(
+      screen.getByRole("button", { name: "Test the connection to “partner drop”" }),
+    ).toBeTruthy();
     await user.click(
       screen.getByRole("button", { name: "Test the connection to “retailer sftp”" }),
     );
@@ -1161,6 +1165,9 @@ describe("endpoint connection test", () => {
     expect(
       screen.queryByRole("heading", { name: "Connection test of “retailer sftp”" }),
     ).toBeNull();
+    expect(screen.queryByText(/not whether the partner can log in/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Test the connection to “partner drop”" }));
+    expect(await screen.findByText(/not whether the partner can log in/)).toBeTruthy();
   });
 
   it("is not offered to a viewer", async () => {

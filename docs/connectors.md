@@ -23,7 +23,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, at `requestsPerMinute` requests to the api at most (600, [why](sftp-gateway.md#files-left-in-in)), with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)), with which the files for a user go into its `out/` ([files for a partner](sftp-gateway.md#files-for-a-partner-the-out-folder)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `retryFor` (24 hours by default, 7 days at most) is how long a delivery to a server that is down is tried again; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back once the deployment that serves it is gone ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -83,6 +83,10 @@ digits, no leading zero), which an endpoint with a stored secret needs.
 | `imap` | `poll`: `interval` (allowed senders, mailboxes) | no |
 | `smtp` | no | to `to`, with `subject`, as an attachment or as the body (`body`, below) |
 | `webhook` | no (inbound webhooks go through the api) | signed POST |
+
+The users of the [SFTP gateway](sftp-gateway.md#files-for-a-partner-the-out-folder) need no endpoint
+here: the api endpoint that `sftpGateway.endpoints` gives a user is a destination too, its `out/`
+folder.
 
 Durations are strings such as `"30s"` or `"2m"`, the `timeout` of a transport section too (an
 integer is still read as nanoseconds, as earlier versions wrote it).
@@ -519,7 +523,7 @@ its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, w
 name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
-Retries do not duplicate: the SFTP and FTP pushes and the drop
+Retries do not duplicate: the SFTP and FTP pushes, the `out/` folders of the SFTP gateway and the drop
 folder find the same bytes already there (and a drop folder in the marker mode gets the
 marker a stopped try did not write); webhooks carry a key of the delivery as
 `Idempotency-Key`, and mails a Message-ID made of it. The key is the SHA-256 of the message
@@ -901,6 +905,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_sweep_errors_total` | counter | none |
+| `libredi_sftp_gateway_untaken_files`, `libredi_sftp_gateway_oldest_untaken_seconds` | gauge | `endpoint`, `environment`: the files in the `out/` folder of a gateway user, and the age of the oldest ([a partner that stopped coming](sftp-gateway.md#files-for-a-partner-the-out-folder)) |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `libredi_as2_endpoint_ready` | gauge | `endpoint`, `environment`: 0 for an AS2 endpoint the gateway was not given (alert `LibrediAs2EndpointNotReady`) |
 | `libredi_as2_certificate_days_left` | gauge | `as2_id`, `environment`: the current certificate of an identifier in use, from 90 days before its end, negative after (alerts `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding`) |
@@ -932,7 +937,21 @@ fingerprint presented, against the pinned one),
 `.libredi-test-*` file created then removed). Each step has its duration and, when it
 fails, a code and a generic message; the whole test takes at most 10 seconds. Webhook
 endpoints are only checked up to TLS: a test request would reach the ERP as a delivery.
-The SFTP gateway's folders and AS2 cannot be tested from the connectors.
+AS2 cannot be tested from the connectors.
+
+An account on the [SFTP gateway](sftp-gateway.md) (kind `sftp-folder`) is tested through the
+gateway's API, as the deliveries reach it, by the name and the environment of its endpoint:
+`authentication` (the gateway takes the connectors' key and account, and `sftpGateway.endpoints`
+gives the endpoint one user), `list` (its `in/` and `out/` are there, with the number of files that
+wait for it) and `write` (a `.libredi-test-*` file in `out/`). It does not say whether the partner
+can log in, which its own first connection tells, nor whether an endpoint of `connectors.json` has
+the same name, where the files then go instead. When the gateway fills in the middle of the write,
+the answer is `TIMEOUT`, and the test file can stay in `out/`, until the user or `rules --keep-out`
+deletes it. Codes of its own: `GATEWAY_NOT_SET`, `GATEWAY_USER_UNKNOWN`, `GATEWAY_USER_SHARED`,
+`GATEWAY_FOLDER_MISSING`, `GATEWAY_RIGHTS`, `GATEWAY_FULL`, `GATEWAY_REFUSED`, `GATEWAY_BANNED`.
+After one of the last two, a test answers the same without a call until the connectors restart, or
+for as long as the [deliveries rest](sftp-gateway.md#files-for-a-partner-the-out-folder): each
+refused call counts against them.
 
 The request comes from the api, but the connectors do not trust the paths in it: every
 file it names (a secret by `file`, a `caFile`, a `knownHostsFile`) and the folder of a

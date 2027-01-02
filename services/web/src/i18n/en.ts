@@ -617,6 +617,8 @@ export const en = {
   "endpointTest.title": "Connection test of “{name}”",
   "endpointTest.hint":
     "The connectors reach the endpoint as a transfer would, step by step, and stop at the first step that fails. Nothing is sent to the partner.",
+  "endpointTest.gatewayHint":
+    "This is an account on our own SFTP server: the test says whether its folders are ready, not whether the partner can log in.",
   "endpointTest.write": "Also check the right to write (a temporary file is created, then removed)",
   "endpointTest.run": "Run the test",
   "endpointTest.running": "Testing the connection…",

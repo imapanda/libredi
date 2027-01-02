@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -720,6 +721,177 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	}
 }
 
+// A file for a partner whose endpoint is its account on the SFTP gateway goes to its out folder there,
+// in the environment of the account, and nowhere else; an endpoint of the configuration with the same
+// name keeps what is its own.
+func TestDeliveriesToTheGatewaysOutFolders(t *testing.T) {
+	var mu sync.Mutex
+	files := map[string]string{}
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := r.URL.Query().Get("path")
+		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v2/user/") {
+		case "GET files":
+			body, ok := files[p]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-0/%d", len(body)))
+			_, _ = io.WriteString(w, body)
+		case "POST files/upload":
+			body, _ := io.ReadAll(r.Body)
+			files[p] = string(body)
+		case "POST file-actions/move":
+			files[r.URL.Query().Get("target")] = files[p]
+			delete(files, p)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	}))
+	defer gateway.Close()
+	erp := t.TempDir()
+	cfg := &Config{
+		ArchiveDir:       t.TempDir(),
+		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "INTAKE_TOKEN"}, Environment: "test"},
+		CertificateCheck: &CertCheckConfig{Off: true},
+		Endpoints:        []Endpoint{{Name: "erp-sftp", Kind: KindFolder, Folder: &dropfolder.Config{Dir: erp}}},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "HOOK_PASSWORD"},
+			Endpoints: map[string]string{"retail": "retail-sftp", "globex": "globex-sftp", "erp": "erp-sftp",
+				"twin-a": "twins", "twin-b": "twins"},
+			Environments: map[string]string{"globex": "production"},
+			Sweep:        &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "API_KEY"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
+	var logs strings.Builder
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.NewJSONHandler(&logs, nil)), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNB+DESPATCH'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver := func(environment, endpoint string) error {
+		send := svc.senders[senderKey(environment, endpoint)]
+		if send == nil {
+			return errUnknownEndpoint
+		}
+		return send(t.Context(), Delivery{Endpoint: endpoint, FileName: "despatch.edi", Ref: string(ref)})
+	}
+	if err := errors.Join(deliver("test", "retail-sftp"), deliver("production", "globex-sftp"), deliver("test", "erp-sftp")); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"/retail/out/despatch.edi": "UNB+DESPATCH'", "/globex/out/despatch.edi": "UNB+DESPATCH'"}
+	mu.Lock()
+	if !maps.Equal(files, want) {
+		t.Errorf("on the gateway: %v", files)
+	}
+	mu.Unlock()
+	if _, err := os.Stat(filepath.Join(erp, "despatch.edi")); err != nil {
+		t.Errorf("the endpoint of the configuration: %v", err)
+	}
+	for _, c := range [][2]string{{"production", "retail-sftp"}, {"test", "globex-sftp"}, {"test", "twins"}} {
+		if err := deliver(c[0], c[1]); !errors.Is(err, errUnknownEndpoint) {
+			t.Errorf("%s in %s: %v, want no destination", c[1], c[0], err)
+		}
+	}
+	// Production's other deliveries stay with the deployment that has its endpoints (#437).
+	if !maps.Equal(svc.serves, map[string]bool{"test": true}) {
+		t.Errorf("serves %v, want the environment of its own endpoints only", svc.serves)
+	}
+	if !strings.Contains(logs.String(), `"users":"twin-a, twin-b"`) {
+		t.Errorf("nothing says that two users share an endpoint: %s", logs.String())
+	}
+}
+
+// The gateway is ours: while it has no folder for a user yet, as when it is stopped or full, no delivery
+// fails for good: they wait as for any server that is down, and all go out once it takes them.
+func TestDeliveriesWaitForTheGateway(t *testing.T) {
+	var mu sync.Mutex
+	files, refused, ready := map[string]bool{}, 0, false
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := r.URL.Query().Get("path")
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/upload") && !ready:
+			refused++
+			w.WriteHeader(http.StatusNotFound) // no folder
+		case strings.HasSuffix(r.URL.Path, "/upload"):
+			files[p] = true
+		case strings.HasSuffix(r.URL.Path, "/move"):
+			delete(files, p)
+			files[r.URL.Query().Get("target")] = true
+		case files[p]:
+			w.Header().Set("Content-Range", "bytes 0-0/4")
+			_, _ = io.WriteString(w, "UNB'")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer gateway.Close()
+	cfg := &Config{
+		ArchiveDir:       t.TempDir(),
+		Intake:           &IntakeConfig{URL: "http://127.0.0.1:1", Token: secret.Ref{Env: "T"}, Environment: "test"},
+		CertificateCheck: &CertCheckConfig{Off: true},
+		Deliver:          &DeliverConfig{},
+		SFTPGateway: &SFTPGatewayConfig{Username: "sftpgo", Password: secret.Ref{Env: "T"}, Endpoints: map[string]string{"retail": "retail-sftp"},
+			Sweep: &SweepConfig{URL: gateway.URL, APIKey: secret.Ref{Env: "T"}, Account: "libredi-sweeper", Interval: Duration(time.Hour)}},
+	}
+	svc, err := New(t.Context(), cfg, func(string) string { return "id.key" }, slog.New(slog.DiscardHandler), Options{Queue: &jobs.Memory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	sent := time.Now()
+	clock := sent
+	svc.now = func() time.Time { return clock }
+	ref, _, err := svc.archive.Put(t.Context(), strings.NewReader("UNB'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 4
+	deliver := func(i int) error {
+		id := fmt.Sprintf("%d1111111-1111-4111-8111-111111111111", i)
+		return svc.handle(t.Context(), jobs.ClaimedJob{ID: id, EnqueuedAt: sent, Message: envelopeIn(t, "test", id,
+			map[string]any{"endpoint": "retail-sftp", "fileName": fmt.Sprintf("%d.edi", i), "archiveSha256": string(ref)})}, jobs.JobContext{})
+	}
+	// A night without the folder.
+	for ; clock.Sub(sent) < 12*time.Hour; clock = clock.Add(5 * time.Minute) {
+		for i := range count {
+			var coded obs.Coder
+			err := deliver(i)
+			if err == nil || retry.IsPermanent(err) || !errors.Is(err, jobs.ErrBusy) && (!errors.As(err, &coded) || coded.Code() != "SFTPGO_OUT_FOLDER") {
+				t.Fatalf("after %v: %v, want the file to wait for its folder", clock.Sub(sent), err)
+			}
+		}
+	}
+	mu.Lock()
+	if refused < 2 || refused > 200 {
+		t.Errorf("%d uploads tried in the night, want one delivery at a time to try", refused)
+	}
+	ready = true
+	mu.Unlock()
+	clock = clock.Add(11 * time.Minute)
+	for i := range count {
+		if err := deliver(i); err != nil {
+			t.Fatalf("once the folder is there: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(files) != count || !files["/retail/out/0.edi"] {
+		t.Errorf("on the gateway: %v", files)
+	}
+}
+
 // What the SFTP gateway's hook and sweeper do shows in the metrics an operator is alerted by: the calls
 // by how they ended, the files that wait and since when, and the users nobody can look at.
 func TestTheGatewaysMetrics(t *testing.T) {
@@ -735,6 +907,9 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		case "/retail/in/.waiting":
 			_, _ = fmt.Fprintf(w, `[{"name":"%d-a.edi","size":4,"mode":420},{"name":"%d-b.edi","size":4,"mode":420}]`,
 				uploaded.UnixNano(), time.Now().UnixNano())
+		case "/retail/out":
+			_, _ = fmt.Fprintf(w, `[{"name":"1.edi","mode":420,"last_modified":%q},{"name":"2.edi","mode":420,"last_modified":%q},{"name":".3.edi.part","mode":420}]`,
+				uploaded.Format(time.RFC3339), uploaded.Add(-untakenFor).Format(time.RFC3339))
 		default: // globex has no folder there
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -752,8 +927,9 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry := obs.NewRegistry()
+	var logs strings.Builder
 	env := map[string]string{"INTAKE_TOKEN": "intake-token", "HOOK_PASSWORD": "hook-password", "API_KEY": "id.key"}
-	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.DiscardHandler), Options{Metrics: registry})
+	svc, err := New(t.Context(), cfg, func(k string) string { return env[k] }, slog.New(slog.NewJSONHandler(&logs, nil)), Options{Metrics: registry})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,13 +957,21 @@ func TestTheGatewaysMetrics(t *testing.T) {
 		}
 		return m[1]
 	}
-	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1"; time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); value("libredi_sftp_gateway_unswept_users") != "1" ||
+		value(`libredi_sftp_gateway_untaken_files{endpoint="retail-sftp",environment="test"}`) != "2"; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no sweep:\n%s", registry.Render())
 		}
 	}
 	stop()
 	<-over
+	if got, err := strconv.ParseFloat(value(`libredi_sftp_gateway_oldest_untaken_seconds{endpoint="retail-sftp",environment="test"}`), 64); err != nil ||
+		got < untakenFor.Seconds()+7199 || got > untakenFor.Seconds()+7300 {
+		t.Errorf("the oldest file nobody took is %v seconds old", got)
+	}
+	if n := strings.Count(logs.String(), "files wait in the out folder"); n != 1 || strings.Contains(logs.String(), "SFTPGO_OUT_FOLDER") {
+		t.Errorf("the files nobody takes are said %d times:\n%s", n, logs.String())
+	}
 	if got := value(`libredi_sftp_gateway_uploads_total{outcome="denied"}`); got != "1" {
 		t.Errorf("%s calls denied, want 1", got)
 	}

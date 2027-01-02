@@ -635,6 +635,8 @@ export const fr: Messages = {
   "endpointTest.title": "Test de connexion à «\u00A0{name}\u00A0»",
   "endpointTest.hint":
     "Les connecteurs joignent le point d’échange comme le ferait un transfert, étape par étape, et s’arrêtent à la première qui échoue. Rien n’est envoyé au partenaire.",
+  "endpointTest.gatewayHint":
+    "C’est un compte sur notre propre serveur SFTP\u00A0: le test dit si ses dossiers sont prêts, pas si le partenaire peut se connecter.",
   "endpointTest.write":
     "Vérifier aussi le droit d’écriture (un fichier temporaire est créé, puis supprimé)",
   "endpointTest.run": "Lancer le test",

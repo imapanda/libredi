@@ -918,7 +918,12 @@ paths:
         false: the call worked, the endpoint did not. Errors are a code and a generic message, never
         what a server answered, and nothing secret. The test is in the audit log.
 
-        `sftp-folder` (the SFTP gateway's folders) and `as2` cannot be tested: 422. So is an
+        For an `sftp-folder`, an account on the SFTP gateway, the steps are `authentication` (the
+        gateway takes the connectors), `list` (the two folders of the user that the connectors'
+        configuration gives this endpoint, and how many files wait for it) and `write`, into its
+        `out/`.
+
+        `as2` cannot be tested: 422. So is an
         endpoint the connectors refuse to test (their 400): settings that do not fit its kind, or a
         secret they may not read for a test: a variable, a file or a stored secret
         (`{"stored": "<field>"}`, #397) of an endpoint their configuration does not have under this

@@ -45,10 +45,7 @@ export function registerEndpointTestRoutes(
       const endpoint = await config.getEndpoint(environment, id);
       if (!testable(endpoint.kind)) {
         return sendProblem(request, reply, 422, {
-          detail:
-            endpoint.kind === "sftp-folder"
-              ? "The folders of the SFTP gateway are not reached from the connectors: there is no connection to test."
-              : "AS2 endpoints cannot be tested from the connectors yet.",
+          detail: "AS2 endpoints cannot be tested from the connectors yet.",
         });
       }
       const write = request.query.write === "true";
@@ -67,6 +64,8 @@ export function registerEndpointTestRoutes(
       try {
         const result = await tester.test({
           endpointId: endpoint.id,
+          name: endpoint.name,
+          environment,
           kind: endpoint.kind,
           settings,
           write,

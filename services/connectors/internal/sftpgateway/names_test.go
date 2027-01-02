@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,47 @@ func TestSweepLeavesTemporaryNames(t *testing.T) {
 		if !found {
 			t.Errorf("%s was moved out of /in: %v", name, left)
 		}
+	}
+}
+
+// A client that gave up before its rename (#928): after a while, its file is set aside, so that its next
+// upload under the same name is taken. Not before, however old the time it gave its file, nor a file it
+// renamed meanwhile, nor an upload that runs.
+func TestSweepSetsAsideAFileNeverRenamed(t *testing.T) {
+	fake, in, s, logs := sweepSetup(t)
+	quiet(fake)
+	at := now
+	s.Now = func() time.Time { return at }
+	old := now.Add(-3 * 24 * time.Hour) // WinSCP gives its file the time of the client's own
+	files := fake.files["retail"]
+	files["/in/orders.edi.filepart"] = fakeFile{body: "UNB+1'", modified: old}
+	files["/in/renamed.tmp"] = fakeFile{body: "UNB+2'", modified: now}
+	files["/in/.sftpgo-upload.cv7abcdefghijklmnopq.slow.edi"] = fakeFile{body: "UNB+", modified: old}
+	sweep := func(after time.Duration, rejected int) {
+		t.Helper()
+		at = now.Add(after)
+		if report, err := s.Sweep(t.Context()); err != nil || report.Rejected != rejected || report.Failed != 0 {
+			t.Fatalf("after %v: %+v, %v, want %d set aside\n%s", after, report, err, rejected, logs)
+		}
+	}
+	sweep(0, 0)
+	delete(files, "/in/renamed.tmp") // and a new one of its name
+	files["/in/renamed.tmp"] = fakeFile{body: "UNB+3'", modified: now.Add(20 * time.Minute)}
+	sweep(neverRenamed-time.Second, 0)
+	sweep(neverRenamed, 1)
+	if got := fake.in("retail", RejectedDir); len(got) != 1 || !strings.HasSuffix(got[0], "-orders.edi.filepart") {
+		t.Errorf("set aside: %v", got)
+	}
+	if left := fake.in("retail", InDir); slices.Contains(left, "orders.edi.filepart") || !slices.Contains(left, "renamed.tmp") || len(in.received) != 0 {
+		t.Errorf("left %v, recorded %v", left, in.received)
+	}
+	if !strings.Contains(logs.String(), "never renamed it") {
+		t.Errorf("the log does not say why:\n%s", logs)
+	}
+	sweep(2*neverRenamed, 1) // the other, seen later
+	sweep(48*time.Hour, 0)
+	if _, there := files["/in/.sftpgo-upload.cv7abcdefghijklmnopq.slow.edi"]; !there {
+		t.Error("an upload that runs was moved")
 	}
 }
 

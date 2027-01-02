@@ -109,9 +109,9 @@ components:
       properties:
         kind:
           description: >-
-            The kind of endpoint, as the api names it. `sftp-folder` (the SFTP gateway) and `as2`
-            cannot be tested from the connectors.
-          enum: [sftp-remote, ftp-remote, local-folder, http-webhook, mailbox]
+            The kind of endpoint, as the api names it. `sftp-folder` is the account of a partner, or of
+            the ERP, on the SFTP gateway. `as2` cannot be tested from the connectors.
+          enum: [sftp-remote, ftp-remote, local-folder, http-webhook, mailbox, sftp-folder]
         settings:
           description: >-
             The settings of the endpoint, as the connectors configuration has them for that kind,
@@ -121,7 +121,8 @@ components:
             `none`), `caFile`, `dir`; `local-folder` takes `dir`; `http-webhook` takes `url`, and
             `secret` (SecretRef, never opened: nothing is signed), `allowHttp` and `timeout`;
             `mailbox` takes `host`, `port`, `user`, `password` (SecretRef), `tls` (`implicit`,
-            `starttls` or `none`), `caFile`, `mailbox`.
+            `starttls` or `none`), `caFile`, `mailbox`; `sftp-folder` takes none, since its user is the
+            one that `sftpGateway.endpoints` of the connectors' configuration gives the endpoint.
           type: object
         endpointId:
           type: string
@@ -131,6 +132,14 @@ components:
             a variable or file an endpoint of the configuration uses: the connectors use that
             endpoint's secrets only, if their configuration has an endpoint with this `id` and the
             request's destination is that endpoint's.
+        name:
+          description: >-
+            The name of the endpoint. Needed for `sftp-folder`, with `environment`: the connectors know
+            the users of the gateway by it.
+          type: string
+        environment:
+          description: The environment of the endpoint, for `sftp-folder`.
+          enum: [test, production]
         write:
           description: >-
             Also check the right to write, by creating a temporary file (named `.libredi-test-*`) in
@@ -184,7 +193,9 @@ components:
           description: For the ssh-host-key step, the SHA-256 fingerprint the server presented.
           type: string
         fileCount:
-          description: For the list step, how many files the folder holds (never their names).
+          description: >-
+            For the list step, how many files the folder holds (never their names); for `sftp-folder`,
+            those that wait for the user in its `out/`.
           type: integer
           minimum: 0
     Problem:

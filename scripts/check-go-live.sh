@@ -490,14 +490,21 @@ SELECT username,
   coalesce(coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| ARRAY['overwrite', '*'], false)::int,
   coalesce(p -> '/in' ? 'create_dirs', false)::int,
   home_dir,
-  array_to_string(ARRAY(SELECT DISTINCT perm FROM jsonb_each(CASE WHEN jsonb_typeof(p) = 'object'
+  array_to_string(ARRAY(SELECT DISTINCT CASE WHEN perm IN ('upload', 'overwrite') THEN perm || ' in ' || path ELSE perm END
+      AS perm FROM jsonb_each(CASE WHEN jsonb_typeof(p) = 'object'
       THEN p ELSE '{}'::jsonb END) AS e (path, perms),
     jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.perms) = 'array' THEN e.perms ELSE '[]'::jsonb END) AS perm
-    WHERE perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
+    WHERE (perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
+        AND NOT (perm = 'delete_files' AND path IN ('/out', '/*/out')))
+      -- Into out/, a partner could put the name of its next delivery; nothing takes a file left in /.
+      OR (perm = 'upload' AND path IN ('/', '/out', '/*/in')) OR (perm = 'overwrite' AND path NOT IN ('/', '/in'))
     ORDER BY perm), ','),
-  (coalesce(quota_size, 0) > 0)::int,
-  (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int
-FROM (SELECT username, password, max_sessions, home_dir, quota_size, nullif(public_keys::text, '')::jsonb AS k,
+  (coalesce(quota_size, 0) > 0)::int + (coalesce(quota_files, 0) > 0)::int,
+  (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int,
+  array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'upload', 'rename_files', 'delete_files']) AS need
+    WHERE NOT coalesce(p -> '/*/out', '[]'::jsonb) ? need), ','),
+  (coalesce(p -> '/out', p -> '/', '[]'::jsonb) ?| ARRAY['delete_files', 'delete', '*'])::int
+FROM (SELECT username, password, max_sessions, home_dir, quota_size, quota_files, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
@@ -508,7 +515,7 @@ SQL
     account=$(printf '%s' "${gateway:-null}" | jq -r '.sweep.account // empty' 2>/dev/null | clean)
     # The sweeper's account is no partner's, named in the configuration yet or not.
     partners=$(printf '%s\n' "$users" | awk -F'|' -v a="${account:-libredi-sweeper}" '$1 != "" && $1 != a')
-    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size; do
+    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size _ takes; do
       [ -n "$user" ] || continue
       [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
       [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
@@ -516,8 +523,9 @@ SQL
       [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
       [ "$overwrite" -eq 0 ] || printf '  PROBLEM  %s\n' "$user may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user $user)"
       [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
-      [ "$quota" -ne 0 ] || printf '  note     %s\n' "$user has no quota: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
+      [ "$quota" -eq 2 ] || printf '  note     %s\n' "$user has no quota, or one that does not bound both the size and the number of its files: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
       [ "$size" -ne 0 ] || printf '  note     %s\n' "$user may send files of any size, which stay on the gateway once refused (scripts/sftp-gateway.sh user $user)"
+      [ "$takes" -ne 0 ] || printf '  note     %s\n' "$user may not delete the files it takes from out/, and finds them again each time (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done
     bad=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) + ($9 != 0) } END { print n + 0 }')
@@ -528,6 +536,12 @@ SQL
     elif [ "$bad" -eq 0 ]; then
       ok "$count active users log in with keys only, each with a session limit, and overwrite nothing in in/"
     fi
+    # 12 are for the connectors (docs/sftp-gateway.md#against-password-guessing-and-floods).
+    capacity=$(setting LIBREDI_SFTP_CONNECTIONS | tr -cd '0-9')
+    capacity=${capacity:-200}
+    opened=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += $4 } END { print n + 0 }')
+    [ "$((opened + 12))" -le "$capacity" ] ||
+      note "the gateway's users may hold $opened sessions at once, and it takes $capacity connections, 12 of them for the connectors: once it is full, logins are refused, and the files for partners wait (LIBREDI_SFTP_CONNECTIONS, with more memory for the gateway)"
     # The rules, which SFTPGo keeps in its database: an upgrade of Libredi does not change them.
     rules=$(query sftpgo <<'SQL'
 SELECT count(*) FROM events_rules AS r WHERE r.status = 1 AND r.deleted_at = 0
@@ -555,6 +569,12 @@ SQL
     elif [ "$cleaning" = 0 ] && [ "$count" -gt 0 ]; then
       note "the files of in/.processed stay on the gateway for ever: decide how long (scripts/sftp-gateway.sh rules --keep-processed <days>)"
     fi
+    leaving=$(query sftpgo <<'SQL'
+SELECT count(*) FROM events_rules WHERE status = 1 AND deleted_at = 0 AND name = 'libredi-clean-out'
+SQL
+    ) || leaving=""
+    [ "$leaving" != 0 ] || [ "$count" -eq 0 ] ||
+      note "the files for a user that it does not delete from out/ stay on the gateway for ever: decide how long (scripts/sftp-gateway.sh rules --keep-out <days>)"
     # The sweeper, which sends again the files whose hook call failed (#421): its key, its account and
     # the folder of each user it looks at; without an account, each user allowing it.
     if [ -z "$gateway" ]; then
@@ -579,6 +599,8 @@ SQL
         fi
         [ -z "$row" ] || [ -z "$(printf '%s' "$row" | cut -d'|' -f12)" ] ||
           problem "the sweeper's account $account may $(printf '%s' "$row" | cut -d'|' -f12), which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)"
+        [ -z "$row" ] || [ -z "$(printf '%s' "$row" | cut -d'|' -f15)" ] ||
+          problem "the account $account lacks $(printf '%s' "$row" | cut -d'|' -f15) in the out/ folders: no file for a partner can be put there (scripts/sftp-gateway.sh sweeper)"
         base=$(printf '%s' "$row" | cut -d'|' -f11)
       else
         note "the sweeper has no account of its own, and acts as each user: give it one (docs/sftp-gateway.md#the-sweepers-account)"

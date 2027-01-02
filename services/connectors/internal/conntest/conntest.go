@@ -36,6 +36,10 @@ type Request struct {
 	// EndpointID is the api's id of the endpoint tested, which the settings' stored secrets
 	// ({"stored": "<field>"}) belong to.
 	EndpointID string `json:"endpointId,omitempty"`
+	// Name and Environment are those of the endpoint, for an account of the SFTP gateway: the
+	// configuration gives its users the names of their endpoints.
+	Name        string `json:"name,omitempty"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // Step is an EndpointTestStep of the contract.
@@ -60,23 +64,31 @@ type Result struct {
 
 // Failure codes, each with its generic message.
 var messages = map[string]string{
-	"SECRET_UNAVAILABLE":    "A secret the endpoint names is not available to the connectors.",
-	"DNS_FAILED":            "The host name does not resolve.",
-	"CONNECT_FAILED":        "The server does not accept connections on this port.",
-	"DESTINATION_FORBIDDEN": "The destination is not allowed for outbound connections.",
-	"TIMEOUT":               "The server did not answer in time.",
-	"TLS_EXPIRED":           "The server's certificate has expired.",
-	"TLS_UNTRUSTED":         "The server's certificate is not trusted (unknown authority or wrong name).",
-	"TLS_FAILED":            "The TLS handshake failed.",
-	"HOST_KEY_MISMATCH":     "The server's SSH host key is not the pinned one.",
-	"SSH_FAILED":            "The SSH handshake failed.",
-	"AUTHENTICATION_FAILED": "The server refused the credentials.",
-	"FOLDER_MISSING":        "The folder does not exist.",
-	"PERMISSION_DENIED":     "The account may not do this in the folder.",
-	"LIST_FAILED":           "The folder could not be listed.",
-	replies.Code:            "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
-	"WRITE_FAILED":          "A test file could not be written and removed.",
-	"SHADOW_MODE":           "This installation is in shadow mode: it reaches no endpoint, and writes to none.",
+	"SECRET_UNAVAILABLE":     "A secret the endpoint names is not available to the connectors.",
+	"DNS_FAILED":             "The host name does not resolve.",
+	"CONNECT_FAILED":         "The server does not accept connections on this port.",
+	"DESTINATION_FORBIDDEN":  "The destination is not allowed for outbound connections.",
+	"TIMEOUT":                "The server did not answer in time.",
+	"TLS_EXPIRED":            "The server's certificate has expired.",
+	"TLS_UNTRUSTED":          "The server's certificate is not trusted (unknown authority or wrong name).",
+	"TLS_FAILED":             "The TLS handshake failed.",
+	"HOST_KEY_MISMATCH":      "The server's SSH host key is not the pinned one.",
+	"SSH_FAILED":             "The SSH handshake failed.",
+	"AUTHENTICATION_FAILED":  "The server refused the credentials.",
+	"FOLDER_MISSING":         "The folder does not exist.",
+	"PERMISSION_DENIED":      "The account may not do this in the folder.",
+	"LIST_FAILED":            "The folder could not be listed.",
+	replies.Code:             "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
+	"WRITE_FAILED":           "A test file could not be written and removed.",
+	"GATEWAY_NOT_SET":        "The connectors have no SFTP gateway in their configuration, or no account of their own on it (sftpGateway.sweep.account).",
+	"GATEWAY_USER_UNKNOWN":   "No user of the SFTP gateway has this endpoint in the connectors' configuration (sftpGateway.endpoints).",
+	"GATEWAY_USER_SHARED":    "Several users of the SFTP gateway have this endpoint: no file can be delivered to it. Give each its own.",
+	"GATEWAY_FOLDER_MISSING": "The user of this endpoint has no in/ or no out/ on the SFTP gateway: scripts/sftp-gateway.sh user <name> makes both.",
+	"GATEWAY_RIGHTS":         "The connectors' account lacks a right in the folders of this user: run scripts/sftp-gateway.sh sweeper.",
+	"GATEWAY_FULL":           "The SFTP gateway takes no more connections now.",
+	"GATEWAY_BANNED":         "The SFTP gateway has banned the connectors, which leave it alone for an hour: docker compose restart sftp-gateway connectors ends both.",
+	"GATEWAY_REFUSED":        "The SFTP gateway refuses the connectors' key or account: run scripts/sftp-gateway.sh sweeper, then restart the connectors.",
+	"SHADOW_MODE":            "This installation is in shadow mode: it reaches no endpoint, and writes to none.",
 }
 
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
@@ -109,6 +121,8 @@ type Tester struct {
 	// destination.
 	Opener    Opener
 	Endpoints map[string]Destination
+	// Gateway is the SFTP gateway of the configuration; nil without one.
+	Gateway *Gateway
 	// Shadow is the shadow mode of the service (docs/pilot.md): a test reaches no server, and writes
 	// no file into a folder.
 	Shadow bool
@@ -187,6 +201,8 @@ func (t *Tester) Run(ctx context.Context, req Request) (Result, error) {
 		err = t.webhook(r, req)
 	case "mailbox":
 		err = t.mailbox(r, req)
+	case "sftp-folder":
+		err = t.gateway(r, req)
 	default:
 		err = fmt.Errorf("%w: kind %q cannot be tested here", ErrBadRequest, req.Kind)
 	}
@@ -247,6 +263,8 @@ func kindLabel(kind string) string {
 		return "http-webhook"
 	case "mailbox":
 		return "mailbox"
+	case "sftp-folder":
+		return "sftp-folder"
 	}
 	return "other"
 }

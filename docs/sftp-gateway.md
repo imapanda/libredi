@@ -193,14 +193,19 @@ its limits (#396), so SFTPGo's own guards are on (`compose.yaml`, #464):
   `docker compose restart sftp-gateway connectors` lifts a ban.
 - **Connections are capped**: 20 at once per address (`LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS`), 200
   in all (`LIBREDI_SFTP_CONNECTIONS`), the calls of its REST API included: a gateway that is full
-  refuses the sweeper too, which then tries again at its next sweep. An address opens at most 10
-  SFTP connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that
-  runs every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to
-  2 minutes (SFTPGo's fixed handshake timeout, not configurable) and counts toward the total cap
-  meanwhile. The
-  total cap keeps the gateway within its memory, at a price: addresses that hold many idle or
-  unauthenticated connections can fill it for that time, and a wide attack can keep it full. A
-  front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no limit.
+  refuses the sweeper too, which then tries again at its next sweep. A replica of the connectors
+  makes at most 12 calls at once, 4 of the sweeper and 8 of the deliveries into `out/`: keep the
+  cap per address above that, or they would be banned. They share the cap in all with the partners:
+  while the partners fill it, files for them wait, and go once one leaves. 200 connections took
+  some 310 MiB of the 512 the gateway may have: give it more memory with more connections (the
+  go-live check compares the cap with the sessions of the users). An address opens at most 10 SFTP
+  connections a second (bursts of 20). A session idle for 5 minutes is closed by a check that runs
+  every 3 minutes, so within 5 to 8 minutes. A connection that never logs in stays for up to 2
+  minutes (SFTPGo's fixed handshake timeout, not configurable) and counts toward the total cap
+  meanwhile. The total cap keeps the gateway within its memory, at a price: addresses that hold
+  many idle or unauthenticated connections can fill it for that time, and a wide attack can keep it
+  full. A front with its own limits (below) is the answer to a wide attack. A cap set to 0 is no
+  limit.
 - **Each user to its addresses**, when the partner has fixed ones, and keys only.
   `scripts/sftp-gateway.sh user` ([install](install.md#first-partner-over-sftp)) gives a user these
   filters:
@@ -346,11 +351,15 @@ the protocols of clients only (SFTP, SCP, FTP, WebDAV): a move made through SFTP
 sweeper's, is not a client's rename. The moves of the rules themselves fire no event. The partner's
 user needs the `rename_files` permission in `in/` ([install](install.md)).
 
-The sweeper leaves temporary names too: a client that gave up before its rename did not send a
-whole file. A file that keeps a temporary name for more than a day is logged once, at the `warn`
-level (`a file has kept a temporary name in the in folder`), and stays where it is: the client did
-not rename it, or its real name is one Libredi takes for a temporary one (`report.part`), and a
-person must look. So is a folder that a client made in `in/`, where nothing looks for files.
+The sweeper does not record a file under a temporary name: a client that gave up before its rename
+may not have sent the whole of it. It leaves the file for 30 minutes from when it first saw it,
+then sets it aside in `in/.rejected/` (#928): nobody may replace a file of `in/`, so the client's
+next upload under the same temporary name is refused while the first one is there. The line of the
+connectors' log (`its client never renamed it`) names the user, and the file at the debug level
+only; the alert `LibrediFilesSetAside` fires. Ask whether the whole file came since. A real name
+that Libredi takes for a temporary one (`report.part`) ends there too: ask the partner for another
+name. A folder that a client made in `in/`, where nothing looks for files, is logged once, at the
+`warn` level, and a person must look.
 
 A client that resumes a broken upload starts again: with atomic uploads, what a broken upload wrote
 is removed, whatever its name.
@@ -383,6 +392,18 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
   does not hold back the others. The files of one user go one after the other, in the order they came;
   one that fails by itself is passed by the others. A sweep holds 50,000 files at most, shared between
   the users; when more are left, it goes on at once with the users that have them.
+- **How long it takes** is set by limits, so that what waits does not hold back what comes:
+
+  | Limit | Default | What it gives |
+  | --- | --- | --- |
+  | `LIBREDI_PARTNER_FILES_PER_MINUTE`, of each partner | 120 | 10,000 files of one partner take about an hour and a half, its new ones among them |
+  | `LIBREDI_PARTNER_FILES_PER_DAY`, of each partner | 20,000 | The rest waits for the next day (UTC) |
+  | `requestsPerMinute` of `sweep`, of the sweeper | 600 | 10,000 files of 200 partners take about 20 minutes |
+  | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`, of the connectors' token | 1,200 | What the sweeper leaves, 600, is for the files that come over SFTP and the servers that are polled |
+
+  To go faster after an outage, raise the first and the second for a partner with many files, or
+  `requestsPerMinute` and the last one together; then put them back. All are set at the start of the
+  api, or of the connectors.
 - **When the intake, the archive or SFTPGo itself fails**, the sweep stops after the files of three
   users in a row, and starts again at the next interval: it does not wait for a timeout on behalf of
   every partner. The users it failed for go last the next time.
@@ -428,11 +449,14 @@ or breaks stays in `in/` cut short, and would be recorded as it is.
 The sweeper reads and moves the files through SFTPGo's REST API, as a user of its own,
 `libredi-sweeper`, which `scripts/sftp-gateway.sh sweeper` makes with its API key
 (`config/secrets/sftpgo-api-key`). Its home folder is the one that holds the home folders of the
-users (`/srv/sftpgo`), so it reaches `<user>/in` of each, and its permissions are for those folders
-only: list, download, rename a file, create a folder (`.processed`, `.rejected`). It uploads and
-deletes nothing, reaches no `out/`, takes no link for a file, and logs in with its key only, over the
-REST API only. Whoever has the key can read every partner's `in/`, and move a file from one to
-another: keep it with the connectors' secrets. `scripts/sftp-gateway.sh sweeper --new-key` replaces
+users (`/srv/sftpgo`), so it reaches `<user>/in` and `<user>/out` of each, and its permissions are
+for those folders only. In `in/`: list, download, rename a file, create a folder (`.processed`,
+`.rejected`); it puts and deletes nothing there, and takes no link for a file. In `out/`, where it
+[delivers](#files-for-a-partner-the-out-folder): list, download, upload, rename and delete a file
+(the connectors delete their own temporary ones, when a delivery is cut short); it may not
+overwrite. It logs in with its key only, over the REST API only. Whoever has the key can read every
+partner's `in/` and `out/`, move a file from one to another, and put or delete a file in any
+`out/`: keep it with the connectors' secrets. `scripts/sftp-gateway.sh sweeper --new-key` replaces
 it, and deletes the others. It is named in the connectors' `sftpGateway`:
 
 ```json
@@ -467,15 +491,54 @@ a session to spare, `list`, `download`, `rename_files` and `create_dirs` on `/in
 The hook talks to the api's intake through the `Intake` interface; `APIIntake`, its HTTP
 implementation, follows the contract of `POST /messages/archived` (#273, #292).
 `scripts/sftp-gateway.sh rules` loads the rules into SFTPGo, or updates them, with the hook's
-password, through the REST API. **SFTPGo keeps them in its own database, which an upgrade of Libredi
-does not change**: run it again after an upgrade that changes them ([upgrades](upgrades.md)).
-`scripts/check-go-live.sh` says when they are not those of the version.
+password, through the REST API. **SFTPGo keeps them in its own database, which an upgrade of
+Libredi does not change**: run it again after an upgrade that changes them
+([upgrades](upgrades.md#the-sftp-gateway-of-an-earlier-version)). `scripts/check-go-live.sh` says
+when they are not those of the version.
 
-Files for a partner or the ERP are meant to travel the other way: the `connectors` service
-writing them into the user's `out/` folder through the shared storage, under a temporary name
-renamed at the end, for the partner to download. **Not built yet**: the connectors do not mount the
-gateway's storage and have no endpoint of that kind. Until then, files go out to a partner's own
-server (an `sftp` or `ftp` endpoint that pushes), by mail or by webhook ([connectors](connectors.md)).
+### Files for a partner: the `out` folder
+
+A file for a partner, or for the ERP, goes the other way: the connectors put it into the `out/`
+folder of its user, where the user takes it over SFTP, and deletes it. **The api endpoint of a user
+is its account on the gateway, both ways**: a flow whose destination is the endpoint that
+`sftpGateway.endpoints` gives the user delivers there. Nothing else is to set, but the
+[account](#the-sweepers-account) of the connectors on the gateway (`sweep.account`), which writes in
+these folders. Without it, the endpoint is no destination, and a delivery to it fails with
+`UNKNOWN_ENDPOINT`, as before.
+
+- **A file that has its name is whole**: it is written under a temporary name (`.<name>.….part`), then
+  renamed. A client that takes everything it lists must leave out the names that begin with a dot.
+- **No file is replaced.** A delivery tried again, after an answer that was lost, finds the same file
+  and sends nothing, as long as the user has not taken it: it then gets it twice, as from any server.
+  Another file under the same name, which the user has not taken yet, fails
+  the delivery with `CONFLICT`: give each file a name of its own in the flow (the number of its
+  interchange, as the reference flows do).
+- **`delivered` means that the file is in the folder**, as it means for a partner's own server, not
+  that the partner took it: the acknowledgement that the flow waits for says that.
+- **A partner that stopped coming**: every hour, one replica counts the files of each `out/`.
+  `libredi_sftp_gateway_untaken_files` and `libredi_sftp_gateway_oldest_untaken_seconds` give them
+  by endpoint and environment, and a file that waits for 3 days is a line of the connectors' log,
+  once a day for each user. A user that does not delete what it takes looks the same.
+- **A user that takes its files without deleting them** sees them again each time, and fills the disk:
+  `scripts/sftp-gateway.sh rules --keep-out 90` deletes, every night, those written more than 90 days
+  ago, **taken or not**: give more days than a partner may stay away, and no more than the archive
+  keeps its files ([retention](operations.md#retention)), whose copies they are. Nothing deletes them
+  without it, and the go-live check says so.
+- **The connectors killed in the middle of a delivery** can leave a temporary name in the folder,
+  and the file comes again under its own. `--keep-out` deletes what is left so.
+- **Two users with one endpoint** have no destination: the connectors say so when they start, since
+  they cannot tell whose folder it is. Give each its own (#546). An endpoint of `endpoints` in
+  `connectors.json` that has the same name and environment is the destination, as before.
+- **When the gateway does not take it**, the file waits, as for a partner's own server that is down
+  (`deliver.retryFor`, 24 hours by default), and the message does not fail meanwhile: the gateway
+  is stopped, full, refuses the connectors, or has no folder for the user yet. The connectors' log
+  says so at each try (`job will be tried again`), and `LibrediDeliveriesFailing` fires after three
+  hours. `SFTPGO_OUT_FOLDER` there is a user without an `out/` (`scripts/sftp-gateway.sh user
+  <name>` makes it), or an account made by an earlier version, which may not write there
+  (`scripts/sftp-gateway.sh sweeper`; the go-live check says so too). Once SFTPGo refuses the key
+  or the account, or has banned the connectors, no delivery calls it for as long as the
+  [sweeper](#against-password-guessing-and-floods) waits, then one asks for all: a backlog gets
+  nobody banned.
 
 ### The gateway's disk
 
@@ -484,7 +547,10 @@ the archive may share. They are copies: the archive holds each file, for as long
 kept. `scripts/sftp-gateway.sh rules --keep-processed 30` adds a rule that deletes, every night at 3
 (UTC), those uploaded more than 30 days ago (SFTPGo's own retention check); `--keep-processed 0`
 removes the rule. Nothing is deleted without it. The rule touches neither `in/.waiting/`, whose files
-are not recorded yet, nor `in/.rejected/`, which a person looks at, and empties by hand.
+are not recorded yet, nor `in/.rejected/`, which a person looks at, and empties by hand. `--keep-out`
+does the same, at 2, for the files of [`out/`](#files-for-a-partner-the-out-folder). Both then count
+again what each user holds: SFTPGo takes off what the user deletes in `out/`, which it never added when
+the connectors put it there.
 
 `scripts/check-go-live.sh` has a note when this rule is missing, or the quota of a user (below): a
 partner whose tool loops, or a stolen key, can then fill the disk of the whole machine.
@@ -524,7 +590,7 @@ permissions, not `*`:
 { "/": ["list"],
   "/in": ["list", "upload", "rename_files"],
   "/in/*": ["list"],
-  "/out": ["list", "download"] }
+  "/out": ["list", "download", "delete_files"] }
 ```
 
 - **No `overwrite` in `in/`** (#661): a second file of the name of one that is still there is refused,
@@ -537,17 +603,21 @@ permissions, not `*`:
 - `rename_files`, not `rename`: a partner renames files, not folders. No `download` in `in/`, which
   the sweeper needed when it acted as the partner. No `create_symlinks`, `chmod`, `chown`, `chtimes`
   or `delete` unless a partner needs it.
+- **`delete_files` in `out/` only**: a partner deletes the files it took, so that it does not take them
+  again. It may not write there.
 - **Keys only**: `filters.denied_login_methods` denies `password`, `password-over-SSH` and
   `keyboard-interactive`, which asks for the same password.
 
-- **A limit to what it leaves on the disk** (#672). No file over 50 MiB, which the connectors do not
-  take (`filters.max_upload_file_size`): SFTPGo cuts the upload as it passes the limit, and removes
-  what came. With `--quota <GB>`, everything in its home folder holds in that size, `in/.processed/`
-  and `in/.rejected/` included; over it, its uploads are refused until something goes, so a quota
-  needs the rule that empties `in/.processed/` ([the gateway's disk](#the-gateways-disk)). Both look
-  alike to the partner, whose client reports a failure ("denying write due to space limit"); the
-  gateway's log says which, and Libredi, which got no file, says nothing. After removing files of a
-  user on the disk by hand, run `scripts/sftp-gateway.sh user <name>` again: SFTPGo counts what is left.
+- **A limit to what it leaves on the disk** (#672). No file over 50 MiB, which the connectors do
+  not take (`filters.max_upload_file_size`): SFTPGo cuts the upload as it passes the limit, and
+  removes what came. With `--quota <GB>`, everything in its home folder holds in that size, and in
+  700,000 files, `in/.processed/`, `in/.rejected/` and the files that wait for it in `out/`
+  included; over it, its uploads are refused until something goes (the deliveries to it are not),
+  so a quota needs the rule that empties `in/.processed/` ([the gateway's
+  disk](#the-gateways-disk)). Both look alike to the partner, whose client reports a failure
+  ("denying write due to space limit"); the gateway's log says which, and Libredi, which got no
+  file, says nothing. After removing files of a user on the disk by hand, run
+  `scripts/sftp-gateway.sh user <name>` again: SFTPGo counts what is left.
 
 `scripts/sftp-gateway.sh user <name> --key <file>` creates a user so, with its folders, and gives a
 user that exists these permissions and filters. `scripts/test-sftp-intake.sh` checks on SFTPGo what
