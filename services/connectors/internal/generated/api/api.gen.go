@@ -1324,7 +1324,9 @@ type Flow struct {
 	SourceEndpointId      *string                `json:"sourceEndpointId"`
 	Syntax                FlowSyntax             `json:"syntax"`
 	UpdatedAt             time.Time              `json:"updatedAt"`
-	Validation            FlowValidation         `json:"validation"`
+
+	// Validation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+	Validation FlowValidation `json:"validation"`
 }
 
 // FlowAcknowledgement defines model for Flow.Acknowledgement.
@@ -1336,7 +1338,7 @@ type FlowDirection string
 // FlowSyntax defines model for Flow.Syntax.
 type FlowSyntax string
 
-// FlowValidation defines model for Flow.Validation.
+// FlowValidation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
 type FlowValidation string
 
 // FlowList defines model for FlowList.
@@ -1359,13 +1361,18 @@ type FlowUpdate struct {
 	Name                  *string                    `json:"name,omitempty"`
 	Settings              *map[string]interface{}    `json:"settings,omitempty"`
 	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
-	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *FlowUpdateValidation `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
 type FlowUpdateAcknowledgement string
 
-// FlowUpdateValidation defines model for FlowUpdate.Validation.
+// FlowUpdateValidation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type FlowUpdateValidation string
 
 // Health defines model for Health.
@@ -1798,7 +1805,10 @@ type NewFlow struct {
 	Settings              *map[string]interface{} `json:"settings,omitempty"`
 	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
 	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
-	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *NewFlowValidation `json:"validation,omitempty"`
 }
 
 // NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
@@ -1810,7 +1820,9 @@ type NewFlowDirection string
 // NewFlowSyntax defines model for NewFlow.Syntax.
 type NewFlowSyntax string
 
-// NewFlowValidation defines model for NewFlow.Validation.
+// NewFlowValidation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type NewFlowValidation string
 
 // NewInterchangeNumbering defines model for NewInterchangeNumbering.
@@ -1878,6 +1890,23 @@ type PartnerUpdate struct {
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
+	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
+	// person and may be reworded. Not every problem has one, and there may be new ones.
+	//
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
+	//   done: send the request again after `Retry-After`.
+	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+	// - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
+	//   done: check before sending it again, or send it again with its `Idempotency-Key`.
+	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+	//   after `Retry-After`.
+	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+	//   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+	//   of the file may send.
+	//
+	//
+	// Examples: OVERLOADED
+	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
 	// Errors Each part of the request that does not match the schema (status 400).
