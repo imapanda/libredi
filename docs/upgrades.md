@@ -127,15 +127,22 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
 It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
 `data/` and `compose.override.yaml`. Then it runs the
 [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack: when
-one lists something, it stops there and the old version keeps running; fix it, then run the same command
-again. Until then, the folder has the files of the new version: restart a service with
-`docker compose restart`, not `up`. To have the answer before anything is replaced, unpack the
-release in a folder of its own and run its checks on your installation (they only read):
-`LIBREDI_STACK_DIR=~/libredi sh <folder of the release>/scripts/check-upgrade.sh`. It does not
-recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
-Then it pulls the new images while the old version runs, stops the services that take files, backs
-up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
-install](install.md#upgrades)).
+one lists something, it stops there and the old version keeps running; fix it, then run the same
+command again.
+
+While it is stopped there, the folder has the files of the new version: restart a service with
+`docker compose restart`, not `up`. To give the upgrade up instead and put the files of your
+version back, remove the checks of the new one (`rm ~/libredi/scripts/upgrade-checks/*.sql`), which
+would refuse again, then run `install.sh --upgrade --allow-downgrade` with the version you have and
+the same backup options: nothing was migrated, so no restore is needed. To have the answer before
+anything is replaced, unpack the release in a folder of its own and run its checks on your
+installation (they only read):
+`LIBREDI_STACK_DIR=~/libredi sh <folder of the release>/scripts/check-upgrade.sh`.
+
+`install.sh` does not recheck the mappings: do it first, from a checkout of the new version (step 2
+of a git checkout). Then it pulls the new images while the old version runs, stops the services
+that take files, backs up and checks the backup, and starts the new version, whose `migrate` runs
+first ([the steps, in install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
