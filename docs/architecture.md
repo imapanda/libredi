@@ -203,7 +203,9 @@ sequenceDiagram
 1. **No local state.** State goes to PostgreSQL, files to the archive. A replica can be killed at
    any time.
 2. **Safe concurrency.** Uniqueness (duplicates, numbering) is enforced by constraints and
-   transactions; endpoints are polled under leases; jobs are fenced by their attempt.
+   transactions; endpoints are polled under leases, once an interval for all the replicas; jobs are
+   fenced by their attempt. What a replica still keeps in memory, and what that means for a limit,
+   is listed in [Scaling](scaling.md#what-each-replica-keeps).
 3. **No leader.** Scheduled work is stored as dated jobs any replica can claim (#263).
 4. **Graceful shutdown.** On `SIGTERM` a replica stops taking work, finishes or releases its jobs,
    then exits (#284, in `@libredi/queue`); an abandoned lease expires.
