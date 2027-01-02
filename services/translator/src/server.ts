@@ -97,7 +97,11 @@ export function createApp(
   // Twice the workers: while one maps, the next document of each is read, and the last one written.
   const places = new FairPlaces({
     places: config.poolSize * 2,
+    // One worker is kept for the small ones while there are some. A large one never waits for a worker
+    // with a place that a small one could have: that one is then the next, whatever it waits for.
     large: Math.max(1, config.poolSize - 1),
+    largeAlone: config.poolSize,
+    quietMs: QUIET_MS,
     maxWaitMs: config.maxWaitMs,
   });
   const logger = createLogger({ service: SERVICE });
@@ -131,6 +135,9 @@ export function createApp(
     close: () => pool.close(),
   };
 }
+
+/** How long after the last small document a worker is still kept for the next one. */
+const QUIET_MS = 10_000;
 
 /** A document of this size takes about 100 ms of a worker, where most take a few. */
 const LARGE_BYTES = 512 * 1024;

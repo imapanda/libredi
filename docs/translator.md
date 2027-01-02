@@ -176,12 +176,17 @@ whose caller has left is dropped, and its file is not read.
 **Whose turn it is.** The flows share the time of the workers, a flow being told by its mapping (two
 versions of one count as two): the next place goes to the one that has used the least. A flow that
 sends ten thousand documents, or documents that each run to the time limit, makes its own wait; a
-document of another flow goes before them, after the documents that already have a place. And large
-files (more than 512 KiB) never have every worker: with two workers or more, one is always there for
-the small ones, of the same flow too. A replica with one worker has none to keep: a file of 8 MiB
-may hold it for 8 s, and the calls that wait meanwhile are given back after
-`TRANSLATOR_MAX_WAIT_MS`. Give a translator two workers, or a second replica, where large files come
-in.
+document of another flow goes before them, after the documents that already have a place. And while
+small documents come, large files (more than 512 KiB) never have every worker: with two workers or
+more, one is always there for the small ones, of the same flow too. Ten seconds after the last small
+one, a batch of large files has them all; the next small document then waits, once, for a large one
+to end. A replica with one worker has none to keep: a file of 8 MiB may hold it for 8 s, and the
+calls that wait meanwhile are given back after `TRANSLATOR_MAX_WAIT_MS`. Give a translator two
+workers, or a second replica, where large files come in.
+
+A large batch takes what it takes: 2 workers map about 2 files of 20,000 lines a second between
+them, and a call that has waited 5 s goes back to the queue of the worker service, which sends it
+again later. Where that is every morning, more workers or more replicas shorten it.
 
 | A small document waits at most for | With 2 workers and the default limits |
 | --- | --- |

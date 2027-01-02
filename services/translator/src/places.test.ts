@@ -11,7 +11,14 @@ const ask = (key: string, more: Partial<Ask> = {}): Ask => ({
 
 /** Places, and the order in which the documents that asked for them had one. */
 function setup(options: Partial<PlacesOptions> = {}) {
-  const places = new FairPlaces({ places: 1, large: 1, maxWaitMs: 5000, ...options });
+  const places = new FairPlaces({
+    places: 1,
+    large: 1,
+    largeAlone: 1,
+    quietMs: 10_000,
+    maxWaitMs: 5000,
+    ...options,
+  });
   const started: string[] = [];
   const leaves = new Map<string, (workerMs: number) => void>();
   const enter = (name: string, given: Ask, left = never) => {
@@ -87,7 +94,7 @@ describe("the places of a replica", () => {
   });
 
   it("are never all taken by large documents", async () => {
-    const { started, enter, end } = setup({ places: 3, large: 2 });
+    const { started, enter, end } = setup({ places: 3, large: 2, largeAlone: 2 });
     for (let i = 0; i < 6; i++) void enter(`large${i}`, ask("a", { large: true, cost: 500 }));
     await Promise.resolve();
     await Promise.resolve();
@@ -99,6 +106,74 @@ describe("the places of a replica", () => {
     expect(started).toEqual(["large0", "large1", "small0", "small1"]);
     await end("large0");
     expect(started.at(-1)).toBe("large2");
+  });
+
+  it("are all for large documents once no small one comes, and kept for the small ones again", async () => {
+    const large = ask("a", { large: true });
+    const { started, enter, end } = setup({
+      places: 4,
+      large: 1,
+      largeAlone: 2,
+      maxWaitMs: 60_000,
+    });
+    // Nothing small has come yet: two at once, and no more, so that a small one is next.
+    await Promise.all([enter("large0", large), enter("large1", large)]);
+    void enter("large2", large);
+    await enter("small0", ask("b"));
+    await end("small0");
+    // From now on one worker is kept.
+    await end("large0");
+    expect(started).toEqual(["large0", "large1", "small0"]);
+    await enter("small1", ask("b"));
+    await end("small1");
+    await end("large1");
+    expect(started.at(-1)).toBe("large2");
+    void enter("large3", large);
+    // Ten seconds after the last small one, without anything else happening.
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(started.at(-1)).toBe("large2");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started.at(-1)).toBe("large3");
+  });
+
+  it("are given when the small ones stop coming, to one that waited since before they came", async () => {
+    const large = ask("a", { large: true });
+    const { started, enter, end } = setup({
+      places: 6,
+      large: 2,
+      largeAlone: 3,
+      maxWaitMs: 60_000,
+    });
+    for (let i = 0; i < 3; i++) await enter(`large${i}`, large);
+    void enter("large3", large);
+    await enter("small0", ask("b"));
+    await end("small0");
+    await end("large0");
+    expect(started).not.toContain("large3");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(started.at(-1)).toBe("large3");
+  });
+
+  it("wait for the small ones to stop coming, however long that takes", async () => {
+    const large = ask("a", { large: true });
+    const { started, enter, end } = setup({
+      places: 4,
+      large: 1,
+      largeAlone: 2,
+      maxWaitMs: 60_000,
+    });
+    await enter("small0", ask("b"));
+    await end("small0");
+    await enter("large0", large);
+    void enter("large1", large);
+    for (let i = 1; i <= 5; i++) {
+      await vi.advanceTimersByTimeAsync(6_000);
+      await enter(`small${i}`, ask("b"));
+      await end(`small${i}`);
+      expect(started).not.toContain("large1");
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(started.at(-1)).toBe("large1");
   });
 
   it("are refused after the longest wait", async () => {
