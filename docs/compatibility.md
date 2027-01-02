@@ -15,7 +15,7 @@ From v1.0.0, versions follow [semantic versioning](https://semver.org/):
 | A release | May | Never |
 | --- | --- | --- |
 | **Patch** (1.2.3 to 1.2.4) | Fix, and nothing else | Ask anything of you |
-| **Minor** (1.2 to 1.3) | Add, and deprecate; migrate the database by itself; ask for a procedure, such as stopping the services, which its notes say | Make you change a file, a script, a flow, a dashboard or a setting that worked |
+| **Minor** (1.2 to 1.3) | Add, and deprecate; migrate the database, for which [the services stop](upgrades.md#supported-upgrades) | Make you change a file, a script, a flow, a dashboard or a setting that worked |
 | **Major** (1 to 2) | Remove what was deprecated, and change a contract, with notes that say what to do for each | Lose what is stored, or remove something that no release had deprecated |
 
 Two exceptions, which the release notes put first:
@@ -136,7 +136,7 @@ or change before v1.0.0:
 
 | Decision | Why | Alternative |
 | --- | --- | --- |
-| A minor version may ask for a procedure, such as stopping the services; only a file or a script to change makes a major one | The [upgrade guide](upgrades.md#versions) said "a migration that needs a manual step" before, which would make a major version of each migration that is not rolling | Keep that wording: more major versions, or fewer such migrations |
+| A minor version may stop the services for its migrations; only a file or a script to change makes a major one | The [upgrade guide](upgrades.md#versions) said "a migration that needs a manual step" before, which would make a major version of each migration, since the services stop for all of them | Rolling upgrades, when several machines need them |
 | Any release may correct a result that was wrong, and its notes say which | Waiting for a major version would keep sending wrong amounts to partners | A setting that keeps the former result, for each correction |
 | Something deprecated works until the next major version, and six months at least | A small team upgrades a few times a year and must find the time to change a flow. The [upgrade guide](upgrades.md#configuration) said one minor version for a setting, which is too short for a promise of semantic versioning | One minor version, as before 1.0 |
 | The database is not a contract, and the api is the only way in | The schema still changes with every feature, and a report that reads it would freeze it | Publish a few read-only views, as a contract of their own |

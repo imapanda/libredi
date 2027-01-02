@@ -14,9 +14,8 @@ supported, how to run one, and the rules a change must follow to keep them safe.
   [Conventional Commits](https://www.conventionalcommits.org/) of the merged pull requests
   (`release-please-config.json`): the images of every service carry the same version.
 - **Semantic versioning.** From 1.0, a major version is a breaking change (a contract, a
-  configuration, a file to change by hand), a minor version adds, a patch fixes. A minor version may
-  ask for a procedure, such as stopping the services for a migration that is not rolling: its
-  release notes say so.
+  configuration, a file to change by hand), a minor version adds, a patch fixes. Stopping the
+  services for an upgrade, as every migration asks, makes no major version.
   **Before 1.0**, a breaking change raises the minor version (`bump-minor-pre-major`), and the
   release notes say what to do.
 - **Release notes** list every step an operator must take; a release that needs none says so.
