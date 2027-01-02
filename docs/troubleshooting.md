@@ -94,7 +94,7 @@ not parse or calls an unavailable function; 4: anything else.
 | HTTP 421 Misdirected Request | The host name of the request is not in `LIBREDI_HOSTS` | Add it to `.env` and restart the proxy: `docker compose up --wait` |
 | `curl: (7) Failed to connect to 127.0.0.1 port 8080` | The stack is not up, or `LIBREDI_PORT` is another port | `docker compose ps`; check `.env` |
 | `port is already allocated` | Another program uses `LIBREDI_PORT` | Choose another port in `.env` |
-| A service stays `unhealthy`, or restarts | It failed to start | [A service that does not start](#a-service-that-does-not-start) |
+| A service stays `unhealthy`, or restarts | It failed to start, or what it needs does not answer | [A service that does not start](#a-service-that-does-not-start) |
 | A promoted flow, or a new mapping version, takes up to a minute to run | The worker does not hear the database's notifications: `LIBREDI_DATABASE_URL` goes through a pooler in transaction mode, which drops `LISTEN` | Point the worker at PostgreSQL or a pooler in session mode ([worker](../services/worker/README.md#the-flows-it-runs)); until then a change runs within a minute |
 | A message fails with `FLOW_NOT_CONFIGURED` | Its flow cannot run as stored: the message says why (no ERP format or destination endpoint, a partner's rule that is not valid, a draft or retired version in production, a disabled flow; or no registry of its directory), or it had none when its file came | For a registry, build it and restart the worker. Else fix the flow in test (`libredi flow import`), promote it, then replay the message ([operations](operations.md#a-failed-message-and-replay)) |
 | The same file uploaded again after a fix gives a message in the state `duplicate`, and nothing runs | The api has its content already: a file received again is recorded, never processed twice | Replay the first message: its page in the console, or `POST /environments/<environment>/messages/<id>/replay` ([operations](operations.md#a-failed-message-and-replay)) |
@@ -104,14 +104,13 @@ not parse or calls an unavailable function; 4: anything else.
 ## A service that does not start
 
 `docker compose ps` shows it `restarting`, `exited` or never started, and
-`docker compose logs --tail 50 <service>` says why, in its last lines. A service that is `healthy`
-answers; that does not say that its database does.
+`docker compose logs --tail 50 <service>` says why, in its last lines.
 
 | You see | Cause | Fix |
 | --- | --- | --- |
 | `service "migrate" didn't complete successfully`, and the api, the worker and the connectors stay down | They wait for the migrations, which failed | `docker compose logs migrate`. A password that `must be 16 to 128 letters, digits…`: correct it in `.env` ([configuration](install.md#configuration-and-data)). `connection refused`: PostgreSQL first. `was applied, then changed`: files of another version than the database's, take those of your release |
 | `the database also has <versions>, from a newer release`, in the log of `migrate` | An older version was started on the database of a newer one | Go back to the newer version, or [roll back](upgrades.md#rolling-back) with its backup |
-| The api is `healthy`, and every call is a 503 | It cannot use its database, or its archive | Its lines `request refused: a dependency is unavailable` name the `dependency` and the `fault` ([failure modes](failure-modes.md#the-api)); then `docker compose ps postgres` and `docker compose logs --tail 50 postgres`. `exhausted` is [no connection left](operations.md#connections), or a full disk |
+| Every call of the api is a 503 | It cannot use its database, or its archive | Its lines `request refused: a dependency is unavailable` name the `dependency` and the `fault` ([failure modes](failure-modes.md#the-api)); then `docker compose ps postgres` and `docker compose logs --tail 50 postgres`. `exhausted` is [no connection left](operations.md#connections), or a full disk |
 | worker: one `error` line that names a file or a variable, and it restarts | `config/alerts/alerts.json`, `config/retention/retention.json` or `.env` is not valid | The line says what is wrong: fix it, `docker compose restart worker` |
 | worker: `the database cannot be used: the worker stops, and is started again until it can` | PostgreSQL went away | PostgreSQL's logs. The worker goes on by itself once it is back |
 | worker: `PostgreSQL has fewer connections free than this replica takes` | Too many replicas for `max_connections` | [Connections](operations.md#connections) |
