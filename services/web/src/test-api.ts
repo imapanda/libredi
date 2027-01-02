@@ -1,6 +1,18 @@
 import type { Components } from "@libredi/contracts/api";
 import type { ApiToken, Role } from "./session.tsx";
 
+// What the console loads when it is needed is loaded before the tests: a page then opens at once,
+// and a test does not wait for its modules to be compiled, which a busy machine makes slow.
+import.meta.glob(
+  [
+    "./routes/*Page.tsx",
+    "./features/mappings/MappingEditorPage.tsx",
+    "./features/first-run/FirstRunGuide.tsx",
+    "./features/errors/ErrorPanel.tsx",
+  ],
+  { eager: true },
+);
+
 type Message = Components["schemas"]["Message"];
 type Schemas = Components["schemas"];
 
