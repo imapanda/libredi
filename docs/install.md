@@ -39,8 +39,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 - **A user allowed to use Docker** (the group `docker`), who will own the installation. Not
   `root`: the services run as that user, and the script never runs `sudo`. Membership of `docker`
   is as powerful as `root`: give it to the operators only.
-- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images) and Let's Encrypt, and to your
-  partners' servers.
+- **Outbound HTTPS** to `github.com`, `ghcr.io` (the images), `*.sigstore.dev` (the
+  [signatures](#signatures)) and Let's Encrypt, and to your partners' servers.
 - **For partners to reach it**: a DNS name (such as `edi.example.org`) whose `A` or `AAAA` record
   points to the machine, and the TCP ports **80 and 443** open to the Internet; and, for the SFTP
   gateway, the port you choose for it ([First partner](#first-partner-over-sftp)).
@@ -65,9 +65,26 @@ sh install.sh --version v1.0.0-rc.1 --domain edi.example.org --email ops@example
 
 Take the script from the release you install, as above. The release's `SHA256SUMS` lists the
 SHA-256 of `install.sh` and of the archive of the release, `libredi-<version>.tar.gz`, which the
-script downloads and checks against it before it uses a file of it. `SHA256SUMS` itself is signed
-by the workflow that builds the releases: with [cosign](https://docs.sigstore.dev/cosign/)
-installed, the script checks that signature too, and you can check it before you run the script:
+script downloads and checks against it before it uses a file of it.
+
+### Signatures
+
+The script also checks **who made** what it runs, and installs nothing when a check fails:
+
+- `SHA256SUMS`, signed by the workflow that builds the releases of this repository (`bundle.yml`);
+- each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
+  version. The tag of an image can move; its digest cannot: the script writes the digests it checked
+  to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first.
+
+It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
+pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
+If it cannot, check the files and the images from a machine that can
+([CI/CD](ci-cd.md#verifying-an-image)), then add `--skip-signatures`: the images then run by their
+tag, and the script says that nothing was checked.
+
+`install.sh` itself is what you trust first: its checksum only proves that it is the one of the
+release page. With cosign 3 or later on any machine, check the signature before you run it:
 
 ```bash
 cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
@@ -77,15 +94,13 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
   --certificate-github-workflow-trigger workflow_dispatch
 ```
 
-It needs cosign 3 or later. Without cosign, the checksums only prove that the files are the ones of
-the release page: a release page that was tampered with would pass. The
-images are signed by the workflow that built them, and [CI/CD](ci-cd.md#verifying-an-image) says
-how to check them before you start the stack.
+### What the script does
 
-What it does, in `~/libredi` unless `--dir` says otherwise:
+In `~/libredi`, unless `--dir` says otherwise, it:
 
 1. **Checks** Linux, the processor, Docker Engine 28+, Compose 2.24+, and that you may use Docker.
-2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub.
+2. **Gets the files** of the release (`compose.yaml`, the Caddy files, the scripts) from GitHub, and
+   checks them.
 3. **Creates `.env`** with `scripts/init-env.sh`: random passwords for PostgreSQL, for the login
    role of each service and for the SFTP gateway, a secret shared by the api and the connectors,
    a bootstrap admin token, the sealing key pair of the endpoints' stored secrets
@@ -95,9 +110,10 @@ What it does, in `~/libredi` unless `--dir` says otherwise:
    **Keep a copy of the private keys apart from the machine and from its backups** (a password
    manager): without them, the passwords and keys stored for the endpoints cannot be opened
    ([sealing keys](operations.md#the-sealing-keys-of-the-secrets)).
-4. **Sets** the published images of the release
+4. **Checks the signature** of each published image of the release, and **sets** them
    (`COMPOSE_FILE=compose.yaml:compose.images.yaml:compose.override.yaml`, or
-   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`), and what its options
+   `compose.yaml:compose.override.yaml` with `--build`; `LIBREDI_VERSION`, and the digests), and
+   what its options
    ask for: HTTPS for `--domain`, the address for Let's
    Encrypt with `--email`, the SFTP gateway with `--sftp`, the port of the local proxy with `--port`.
 5. **Pulls** the images from `ghcr.io/imapanda` and **starts** the stack, waiting until every service
@@ -121,6 +137,7 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--sftp` | Also starts the SFTP gateway for partners |
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
 | `--source <checkout> --images <tag>` | Installs a checkout with the published images of a tag, such as `edge` (the last of `main`) |
@@ -578,7 +595,7 @@ start:
 2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
    on the database of the running stack, reading only. When one lists something, it stops there,
    with what to fix, and the old version keeps running: fix it, then run the same command again.
-3. **Its images**: pulled while the old version runs.
+3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
    encrypted to your keys (`--backup-recipients`, plus `--backup-sign-key`; `--backup-plaintext`
