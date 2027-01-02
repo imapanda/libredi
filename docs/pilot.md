@@ -50,6 +50,10 @@ and of their process: nothing a flow, an endpoint, a partner or the console says
 - **no partner's server and no mailbox is polled**: taking a file there would take it from the
   provider. Files come in as copies, by a folder of this machine, and a folder that is polled is
   emptied: never the provider's, the partner's or the ERP's own folder, nor a network mount of it;
+- **the AS2 gateway stays off** ([AS2](as2-gateway.md)): it answers a message with a signed receipt,
+  and the partner would take it as received. Leave `as2` out of `COMPOSE_PROFILES`, and keep
+  `compose.as2.yaml` for a partner on AS2: what would be sent to it is then in the shadow folder
+  like the rest, and its messages come in as copies, by a folder;
 - **nothing else goes out**: no check of a partner's certificate or host key, and the test of an
   endpoint answers `SHADOW_MODE`. Should a path have been missed, the connectors refuse every
   connection to an endpoint (`DESTINATION_FORBIDDEN`), and their network leads nowhere.

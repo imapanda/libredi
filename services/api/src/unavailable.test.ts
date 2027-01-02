@@ -135,10 +135,17 @@ describe("the api on a database that fails", () => {
     expect((await get("/auth/me")).status).toBe(401);
   });
 
-  it("says that the database is down when it cannot start, not that its token is wrong", async () => {
-    await database.stop();
+  it("does not wait for a database that refuses its login: it says so at once", async () => {
+    database.behaviour = () => ({ sqlstate: "28P01", fatal: true });
+    const error = await start().catch((caught: unknown) => caught);
+    expect((error as { code?: unknown }).code).toBe("28P01");
+  });
+
+  it("says that the database failed as it started, not that its token is wrong", async () => {
+    // It answers the api that waits for it, and is gone at the next statement.
+    database.behaviour = (statement) => (/^select 1$/i.test(statement) ? "answer" : "reset");
     const error = await start({ LIBREDI_ADMIN_TOKEN: TOKEN }).catch((caught: unknown) => caught);
-    expect(databaseFault(error)).toBe("unreachable");
+    expect(databaseFault(error)).toBe("lost");
     expect((error as Error).message).not.toContain("LIBREDI_ADMIN_TOKEN");
   });
 });

@@ -182,6 +182,15 @@ tests:
         values: '0+0.0166x4319'
       - series: 'libredi_connector_mails_refused_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="mailbox", environment="production", reason="result_fail"}'
         values: '0x4319'
+      # AS2: a certificate that ends in 45 days, and large files that take their turns on Monday.
+      - series: 'libredi_as2_certificate_days_left{job="libredi", service="connectors", instance="10.0.0.7:9464", as2_id="ACME", environment="production"}'
+        values: '45x719 _ 45x718 44x1439 43x1439'
+      - series: 'libredi_as2_endpoint_ready{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="acme-as2", environment="production"}'
+        values: '1x719 _ 1x3598'
+      - series: 'libredi_as2_oldest_file_age_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", direction="to_send"}'
+        values: '0x719 _ 0x2639 60+60x8 480-60x7 0x941'
+      - series: 'libredi_as2_oldest_file_age_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", direction="received"}'
+        values: '0x719 _ 0x3598'
       - series: 'libredi_connector_intake_refusals_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
         values: '0x4319'
       # Refused the day before, while its token was renewed; the restart on Friday forgets it.

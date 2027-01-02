@@ -9,7 +9,8 @@
 # there, and a backup of an earlier version restores as well (docs/upgrades.md, "Rolling back").
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
-#                      [--archive <archive folder>] [--config <folder> | --no-config]
+#                      [--archive <archive folder>] [--allow-missing-objects]
+#                      [--config <folder> | --no-config]
 #                      (--keep-numbering | --advance-numbering <n> | --no-advance)
 #                      [--skip-room-check] --yes
 #
@@ -19,6 +20,11 @@
 #             about who wrote a file.
 # --unsigned  restore a backup without checking where it comes from (an old or unsigned backup).
 # --identity  the age private key of an encrypted backup; default $LIBREDI_BACKUP_IDENTITY.
+# --archive   the folder of the archive: it gets back the objects it lacks. Every object that the
+#             database of the backup refers to must be in the backup or there already; without
+#             --archive, nothing checks them.
+# --allow-missing-objects  restore although some are in neither: the files of their messages are
+#             lost, and the rest is not.
 # --config    where the configuration folder of the backup goes; default LIBREDI_CONFIG_PATH (of
 #             .env), or ./config, beside compose.yaml, which scripts/init-env.sh creates. Restored
 #             as root, its files are given to the owner of the folder (LIBREDI_UID).
@@ -39,6 +45,9 @@
 # Everything is checked, decrypted and unpacked before anything changes. PostgreSQL must be running;
 # stop the services that use it first (api, worker, connectors, sftp-gateway). See docs/backup.md.
 set -eu
+# sort and comm must agree on the order, whatever the language of the host.
+LC_ALL=C
+export LC_ALL
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 backup=""
@@ -51,11 +60,12 @@ unsigned=""
 yes=""
 advance=""
 no_advance=""
+allow_missing=""
 keep_numbering=""
 skip_room=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] (--keep-numbering | --advance-numbering <n> | --no-advance) [--skip-room-check] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--allow-missing-objects] [--config <folder> | --no-config] (--keep-numbering | --advance-numbering <n> | --no-advance) [--skip-room-check] --yes" >&2
   exit 2
 }
 aside=""
@@ -74,6 +84,7 @@ while [ $# -gt 0 ]; do
     --no-config) no_config=1; shift ;;
     --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --no-advance) no_advance=1; shift ;;
+    --allow-missing-objects) allow_missing=1; shift ;;
     --keep-numbering) keep_numbering=1; shift ;;
     --skip-room-check) skip_room=1; shift ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
@@ -224,11 +235,47 @@ quiet_sql() {
 
 # 2. Decrypt everything once before changing anything: the wrong key, or a damaged file, stops here.
 if [ -n "$encrypted" ]; then
-  for file in roles.sql database.dump sftpgo.dump sftpgo-keys.tar sftpgo-folders.tar config.tar; do
+  for file in roles.sql config.tar; do
     if has "$file"; then open_file "$file" >/dev/null; fi
   done
-  check_failed "nothing was changed"
 fi
+# Reads a file of the backup to its end, through a command that fails when it is not what it should
+# be: refused once Libredi's database is replaced, it would stop every new run at the same place.
+readable() {
+  if has "$1"; then
+    open_file "$1" | contained --entrypoint sh "$image" -c \
+      "$2 >/dev/null; status=\$?; cat >/dev/null; exit \$status" ||
+      echo "reading $1" >>"$work/failed"
+  fi
+}
+readable sftpgo.dump "pg_restore --list"
+readable sftpgo-keys.tar "tar -t"
+readable sftpgo-folders.tar "tar -t"
+# The dump is read to its end too, for the objects of the archive that its database refers to: the
+# column sha256 of its COPY, in hexadecimal. A dump cut before them stops here; one that is cut or
+# damaged after them stops pg_restore below, whose transaction changes nothing. A database where no
+# migration ran has none.
+{
+  {
+    open_file database.dump | contained --entrypoint sh "$image" -c \
+      'pg_restore --data-only --schema=api --table=archive_objects --file=-; status=$?
+      cat >/dev/null; exit "$status"' ||
+      echo "reading the dump of the database" >>"$work/failed"
+  } | awk -F '\t' '
+    /^COPY api\.archive_objects \(/ {
+      columns = $0; sub(/^[^(]*\(/, "", columns); sub(/\).*/, "", columns)
+      n = split(columns, name, ", ")
+      for (i = 1; i <= n; i++) if (name[i] == "sha256") at = i
+      reading = 1; next
+    }
+    $0 == "\\." { reading = 0 }
+    reading { value = $at; sub(/^\\\\x/, "", value); print value }
+  ' || echo "listing the objects of the database" >>"$work/failed"
+} | sort >"$work/referenced" || echo "sorting the objects of the database" >>"$work/failed"
+check_failed "nothing was changed"
+strange=$(grep -c -v -E '^[0-9a-f]{64}$' "$work/referenced" || true)
+[ "$strange" = 0 ] ||
+  fail "cannot tell which objects of the archive the database of the backup refers to: nothing was changed"
 if [ -n "$archive" ]; then
   [ -d "$archive" ] || fail "$archive does not exist"
   archive=$(absolute "$archive")
@@ -247,17 +294,44 @@ if [ -n "$archive" ]; then
   # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
   odd=$(find "$objects" ! -type f ! -type d | head -n 5)
   [ -z "$odd" ] || fail "the backup's archive holds links or special files: $odd"
-  bad=$(cd "$objects" && find . -type f | while read -r file; do
-    name=$(basename "$file")
-    case "$file" in
-      ./[0-9a-f][0-9a-f]/[0-9a-f][0-9a-f]/*) ;;
-      *) echo "$file"; continue ;;
-    esac
-    prefix=$(echo "$name" | cut -c1-2)/$(echo "$name" | cut -c3-4)
-    [ "$file" = "./$prefix/$name" ] && [ "$(sha256sum <"$file" | cut -d' ' -f1)" = "$name" ] ||
-      echo "$file"
-  done)
+  # One sha256sum for them all. A name that it has to escape starts its line with a backslash.
+  bad=$(cd "$objects" && { find . -type f -exec sha256sum -- {} + || echo "unreadable"; } | awk '
+    $0 == "unreadable" { print "(an object that cannot be read)"; next }
+    { hash = $1 ""; file = substr($0, 67)
+      if (file != "./" substr(hash, 1, 2) "/" substr(hash, 3, 2) "/" hash) print file }') ||
+    fail "cannot check the objects of the backup: nothing was changed"
   [ -z "$bad" ] || fail "damaged or misplaced objects in the backup: $(echo "$bad" | head -n 5 | tr '\n' ' ')"
+  # Every object the database refers to is in the backup, or intact in the archive already: a
+  # message without its file can be neither read, sent again nor replayed, and nobody would know.
+  (cd "$objects" && find . -type f) >"$work/files"
+  sed 's|.*/||' "$work/files" >"$work/names"
+  sort "$work/names" >"$work/held"
+  comm -23 "$work/referenced" "$work/held" >"$work/not-held"
+  sed 's|^\(..\)\(..\)|\1/\2/&|' "$work/not-held" >"$work/elsewhere"
+  : >"$work/intact"
+  if [ -s "$work/elsewhere" ] && [ -d "$archive/objects" ]; then
+    # Those the archive has, then their hashes in one pass: no process for each of them.
+    (cd "$archive/objects" && while read -r file; do
+      if [ -f "$file" ]; then echo "$file"; fi
+    done <"$work/elsewhere") >"$work/there"
+    if [ -s "$work/there" ]; then
+      # One that cannot be read is not there: sha256sum goes on with the others.
+      (cd "$archive/objects" && xargs sha256sum -- <"$work/there") >"$work/there-sums" || true
+      awk '{ n = split($2, part, "/"); if (($1 "") == (part[n] "")) print $2 }' \
+        "$work/there-sums" >"$work/right"
+      sort "$work/right" >"$work/intact"
+    fi
+  fi
+  comm -23 "$work/elsewhere" "$work/intact" >"$work/nowhere"
+  sed 's|.*/||' "$work/nowhere" >"$work/missing-objects"
+  if [ -s "$work/missing-objects" ]; then
+    missing="$(wc -l <"$work/missing-objects" | tr -d ' ') objects the database of the backup refers to are neither in the backup nor intact in $archive ($(head -n 5 "$work/missing-objects" | tr '\n' ' ' | sed 's/ $//'))"
+    [ -n "$allow_missing" ] ||
+      fail "$missing: nothing was changed. Put them back from another backup, or give --allow-missing-objects to restore without the files of their messages"
+    echo "restore: $missing: the files of their messages are lost" >&2
+  fi
+elif [ -s "$work/referenced" ]; then
+  echo "restore: --archive is not given: nothing checks that the archive has the $(wc -l <"$work/referenced" | tr -d ' ') objects the database refers to" >&2
 fi
 
 # The configuration folder: unpacked by the tar of a container that sees nothing but a staging

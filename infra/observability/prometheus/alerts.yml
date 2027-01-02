@@ -367,6 +367,49 @@ groups:
           description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
 
+      # AS2 (#169, docs/as2-gateway.md): only the certificates of identifiers in use are measured, from
+      # 90 days before their end. The next one being there silences nothing: somebody has to exchange them.
+      - alert: LibrediAs2CertificateExpiring
+        expr: min by (as2_id, environment) (libredi_as2_certificate_days_left) < 30 and min by (as2_id, environment) (libredi_as2_certificate_days_left) >= 7
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The AS2 certificate of {{ $labels.as2_id }} ({{ $labels.environment }}) ends in {{ $value }} days"
+          description: "Agree on the next one with the partner, add it, then make it the current one: messages go on in between. See docs/as2-gateway.md#changing-a-certificate."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateexpiring"
+
+      - alert: LibrediAs2CertificateEnding
+        expr: min by (as2_id, environment) (libredi_as2_certificate_days_left) < 7
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The AS2 certificate of {{ $labels.as2_id }} ({{ $labels.environment }}) has {{ $value }} days left"
+          description: "Once it has ended, messages in both directions are refused. See docs/as2-gateway.md#changing-a-certificate."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateending"
+
+      - alert: LibrediAs2EndpointNotReady
+        expr: min by (endpoint, environment) (libredi_as2_endpoint_ready) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The AS2 endpoint {{ $labels.endpoint }} of {{ $labels.environment }} can neither send nor receive"
+          description: "A certificate is missing or has ended, or its settings cannot be used: the connectors' log says which (an AS2 endpoint cannot exchange)."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2endpointnotready"
+
+      # The gateway takes a file within seconds, and the connectors what it received.
+      - alert: LibrediAs2FilesWaiting
+        expr: max by (direction) (libredi_as2_oldest_file_age_seconds) > 900
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Files of the AS2 gateway ({{ $labels.direction }}) have waited {{ $value | humanizeDuration }}"
+          description: "to_send: the gateway does not take them, look at its health. received: the connectors cannot record them, look at their log and at the api."
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2fileswaiting"
+
       # An hour: without an account of its own, the sweeper tries the users SFTPGo refuses one at a time
       # after a restart (#646).
       - alert: LibrediSftpGatewayUsersNotSwept
