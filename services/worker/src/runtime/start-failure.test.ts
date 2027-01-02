@@ -31,6 +31,7 @@ const start = (
   env: Record<string, string> = {},
   failed: () => void = () => undefined,
   statementMs = 1_000,
+  signal?: AbortSignal,
 ) =>
   startWorker(
     readConfig({
@@ -42,7 +43,11 @@ const start = (
       ...env,
     }),
     (entry) => logs.push(entry),
-    { failed, statementMs: { message: statementMs, sweep: statementMs, shared: statementMs } },
+    {
+      failed,
+      statementMs: { message: statementMs, sweep: statementMs, shared: statementMs },
+      ...(signal === undefined ? {} : { signal }),
+    },
   );
 
 /** Waits until `met`, or fails after five seconds. */
@@ -69,19 +74,26 @@ describe("a worker that cannot start", () => {
 });
 
 describe("a worker on a database that fails", () => {
-  it("stops when the database refuses it, and says so", async () => {
+  it("waits for a database that refuses it as it starts, until it is told to stop", async () => {
     await database.stop();
     let stopped = 0;
-    await start({ LIBREDI_WORKER_NOTIFY: "off" }, () => stopped++);
-    await until(() => stopped > 0);
-    expect(logs).toContainEqual(
-      expect.objectContaining({
-        level: "error",
-        dependency: "database",
-        fault: "unreachable",
-        errorCode: "ECONNREFUSED",
-      }),
-    );
+    const stop = new AbortController();
+    const starting = start({}, () => stopped++, undefined, stop.signal);
+    const outcome = starting.catch((error: unknown) => error);
+    const waiting = () =>
+      logs.filter(
+        (line) => line["level"] === "warn" && line["msg"] === "waiting for the database to start",
+      );
+    await until(() => waiting().length > 0);
+    expect(waiting()).toMatchObject([
+      { level: "warn", dependency: "database", errorCode: "ECONNREFUSED" },
+    ]);
+    const reason = new Error("the worker is stopping");
+    stop.abort(reason);
+    expect(await outcome).toBe(reason);
+    // It never began: nothing failed, and nothing was read.
+    expect(stopped).toBe(0);
+    expect(logs).not.toContainEqual(expect.objectContaining({ msg: "consuming" }));
   });
 
   it("stops when the database accepts its connections and then answers nothing", async () => {
