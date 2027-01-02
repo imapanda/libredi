@@ -850,11 +850,13 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       // At most what the most replicas ask for, however long the queue.
       const { maxReplicaCount, minReplicaCount, triggers } = s.spec;
       const target = Number(triggers[0].metadata.targetQueryValue);
-      // By the index on vt, in its order (packages/db/src/autoscaler.test.ts looks at the plan).
-      const counted = [...query.matchAll(/pgmq\.q_(\w+)/g)].map((m) => m[1]);
-      const each = counted.map(
-        (queue) =>
-          `(SELECT vt FROM pgmq.q_${queue} WHERE vt <= statement_timestamp() ORDER BY vt LIMIT ${maxReplicaCount * target})`,
+      // By the index of each kind of job (packages/db/src/autoscaler.test.ts looks at the plan).
+      const counted = [...new Set([...query.matchAll(/pgmq\.q_(\w+)/g)].map((m) => m[1]))];
+      const each = counted.flatMap((queue) =>
+        ["IS NULL", "IS NOT NULL"].map(
+          (read) =>
+            `(SELECT vt FROM pgmq.q_${queue} WHERE last_read_at ${read} AND vt <= statement_timestamp() LIMIT ${maxReplicaCount * target})`,
+        ),
       );
       expect(query).toBe(`SELECT count(*) FROM (${each.join(" UNION ALL ")}) AS waiting`);
       expect(minReplicaCount).toBeGreaterThanOrEqual(1);

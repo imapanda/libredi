@@ -267,8 +267,8 @@ To turn it on:
 
 1. Install [KEDA](https://keda.sh/docs/latest/deploy/), 2.21 or later. A cluster has one.
 2. Put a password in the key `LIBREDI_AUTOSCALER_DB_PASSWORD` of the Secret. The migration job gives
-   it to the login `libredi_autoscaler`, which can read when the jobs of three queues are due, and
-   nothing of what they hold.
+   it to the login `libredi_autoscaler`, which can read when the jobs of three queues are due and were
+   last taken, and nothing of what they hold.
 3. Let the KEDA operator reach PostgreSQL, from its own namespace. When it does not know the
    authority of the server's certificate, set `queueScaling.sslMode: require`: encrypted, the server
    not checked, for a login that reads only counts.
