@@ -263,6 +263,9 @@ catalogs:
     react-dom:
       specifier: 19.3.1
       version: 19.3.1
+    saxes:
+      specifier: 6.0.0
+      version: 6.0.0
     typescript:
       specifier: 7.1.2
       version: 7.1.2
@@ -513,6 +516,9 @@ importers:
       ajv:
         specifier: 'catalog:'
         version: 8.20.0
+      saxes:
+        specifier: 'catalog:'
+        version: 6.0.0
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

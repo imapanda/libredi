@@ -9,6 +9,7 @@ import { type Assistant, startInstance, type TestInstance } from "./testing.ts";
  */
 
 type Schema = {
+  readonly $defs?: Readonly<Record<string, Schema>>;
   readonly type?: string;
   readonly description?: string;
   readonly examples?: readonly unknown[];
@@ -163,6 +164,22 @@ describe("the tools, as an assistant meets them", () => {
       const effect = TOOL_EFFECTS[name as ToolName];
       const acts = effect !== undefined && name !== "check_promotion";
       expect("dry_run" in (inputSchema.properties ?? {}), name).toBe(acts);
+    }
+  });
+
+  it("list once, by its name, what a contract defines and refers to in several places", () => {
+    for (const { name, inputSchema } of tools) {
+      const text = JSON.stringify(inputSchema);
+      const defined = Object.keys(inputSchema.$defs ?? {});
+      for (const [, reference] of text.matchAll(/"\$ref":"#\/\$defs\/([^"]+)"/g)) {
+        expect(defined, name).toContain(reference);
+      }
+    }
+    const settings = tools.find((tool) => tool.name === "create_flow")?.inputSchema.$defs ?? {};
+    for (const kind of ["csv.column", "fixed-width.column", "json.field", "xml.field"]) {
+      expect(settings[kind]?.properties, kind).toMatchObject({
+        thousandsSeparator: { $ref: "#/$defs/common.thousandsSeparator" },
+      });
     }
   });
 

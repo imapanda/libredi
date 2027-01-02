@@ -18,12 +18,30 @@
       "maxLength": 500
     },
     "textEncoding": {
-      "description": "Character encoding of the file. utf-8 is read with or without a byte order mark (see bom).",
-      "enum": ["utf-8", "windows-1252", "iso-8859-1"],
+      "description": "Character encoding of the file. utf-8 and utf-16le are read with or without a byte order mark (see bom). windows-1250 is the one of Central Europe, windows-1251 Cyrillic, windows-1253 Greek, windows-1254 Turkish, windows-1257 Baltic; cp437, cp850, cp852 and cp858 are those of DOS.",
+      "enum": [
+        "utf-8",
+        "utf-16le",
+        "windows-1250",
+        "windows-1251",
+        "windows-1252",
+        "windows-1253",
+        "windows-1254",
+        "windows-1257",
+        "iso-8859-1",
+        "iso-8859-2",
+        "iso-8859-7",
+        "iso-8859-9",
+        "iso-8859-15",
+        "cp437",
+        "cp850",
+        "cp852",
+        "cp858"
+      ],
       "default": "utf-8"
     },
     "bom": {
-      "description": "Write a UTF-8 byte order mark at the start of the file. Only with utf-8; a reader accepts a file with or without one.",
+      "description": "Write a byte order mark at the start of the file. Only with utf-8 and utf-16le; a reader accepts a file with or without one.",
       "type": "boolean",
       "default": false
     },
@@ -36,8 +54,40 @@
       "enum": [".", ","],
       "default": "."
     },
+    "thousandsSeparator": {
+      "description": "Character between the groups of three digits of the whole part, such as the point of 1.234,50. Written in every number of four digits or more; a reader accepts a number with every separator or with none. A space, a no-break space (\"\\u00a0\"), a narrow one (\"\\u202f\") and the two apostrophes are different characters.",
+      "enum": [".", ",", " ", "\u00a0", "\u202f", "'", "\u2019"]
+    },
+    "sign": {
+      "description": "Side of the sign of a number: leading (-12.50) or trailing (12.50-). In a fixed-width column signed at the end, the last character is for the sign, a space when the number is positive. A reader accepts a plus sign at the same place.",
+      "enum": ["leading", "trailing"],
+      "default": "leading"
+    },
+    "datePattern": {
+      "description": "How dates are written, such as dd/MM/yyyy, yyyyMMdd or d.M.yyyy HH:mm: yyyy, yy, MM, M (one or two digits), dd, d, HH, H, mm, ss; other letters go between apostrophes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 50,
+      "default": "yyyy-MM-dd"
+    },
+    "twoDigitYearsFrom": {
+      "description": "For a pattern with yy: the first of the hundred years that two digits stand for. With 1980, 80 is 1980 and 79 is 2079.",
+      "type": "integer",
+      "minimum": 1900,
+      "maximum": 2100
+    },
+    "blankLines": {
+      "description": "Reading: what a line that holds nothing is, or nothing but separators and spaces. error (the default) or skip.",
+      "enum": ["error", "skip"],
+      "default": "error"
+    },
+    "shortRecords": {
+      "description": "Reading: what a line is that stops before its last columns, as when a tool leaves out empty values or spaces at the end. error (the default), or accept: the missing columns are read as empty.",
+      "enum": ["error", "accept"],
+      "default": "error"
+    },
     "column": {
-      "description": "One value of a record. Exactly one of field, documentField and value says where it comes from.",
+      "description": "One value of a record. Exactly one of field, documentField, value and count says where it comes from.",
       "type": "object",
       "properties": {
         "name": { "$ref": "#/$defs/name" },
@@ -53,9 +103,16 @@
           "description": "A constant, such as the code of the record type. Written as is; a reader checks it and uses it to tell record types apart.",
           "type": "string"
         },
+        "count": {
+          "description": "The number of records of these types: in the document, or in the whole file for a record placed at the start or the end of the file. Written by the format; a reader checks it against the records it read. Only in a record without source.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/name" },
+          "minItems": 1,
+          "uniqueItems": true
+        },
         "type": {
-          "description": "string: copied as is. decimal: a decimal string of the document, written with the decimal mark and scale of the format. integer: a whole number, read as a JSON number.",
-          "enum": ["string", "decimal", "integer"],
+          "description": "string: copied as is. decimal: a decimal string of the document, written with the decimal mark and scale of the format. integer: a whole number, read as a JSON number. date: a date of the document in ISO 8601 (2030-10-15, or 2030-10-15T08:30:00 when the pattern has a time), written as datePattern says and checked against the calendar.",
+          "enum": ["string", "decimal", "integer", "date"],
           "default": "string"
         },
         "groupBy": {
@@ -74,23 +131,78 @@
           "minimum": 0,
           "maximum": 18
         },
-        "decimalMark": { "$ref": "#/$defs/decimalMark" }
+        "impliedDecimals": {
+          "description": "Decimal columns with a scale only: write the digits without a decimal mark, the last scale digits being the decimals (2.50 with scale 2 is 250).",
+          "type": "boolean",
+          "default": false
+        },
+        "decimalMark": { "$ref": "#/$defs/decimalMark" },
+        "thousandsSeparator": { "$ref": "#/$defs/thousandsSeparator" },
+        "sign": { "$ref": "#/$defs/sign" },
+        "datePattern": { "$ref": "#/$defs/datePattern" },
+        "twoDigitYearsFrom": { "$ref": "#/$defs/twoDigitYearsFrom" },
+        "emptyAs": {
+          "description": "What the file holds when there is no value, such as 00000000 in a column of dates or NULL. Written for a missing value and read as one; an empty text is read as no value too. A value of the document that would be written the same is an error.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "[^ ]"
+        }
       },
       "required": ["name"],
       "oneOf": [
         { "required": ["field"] },
         { "required": ["documentField"] },
-        { "required": ["value"] }
+        { "required": ["value"] },
+        { "required": ["count"] }
       ]
     },
+    "nodePath": {
+      "description": "Where a value sits in an XML or JSON file, from its record: names joined by slashes, such as Header/Number. In XML, @name at the end is an attribute, as in Quantity/@unit, and a prefix is one of namespaces. A point alone is the element or the item itself. Quote a path that starts with @ in YAML.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "valueRows": {
+      "description": "For a file whose repeated part is a row and not a document, such as the rows of a query: the list of the document that the rows are, and the fields that tell one document from the next. Rows that follow each other with the same values are one document; without groupBy, the whole file is.",
+      "type": "object",
+      "properties": {
+        "source": {
+          "description": "Path of the list in the document, such as rows.",
+          "$ref": "#/$defs/path"
+        },
+        "groupBy": {
+          "description": "Fields of a row, as their field says them.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/path" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "required": ["source"],
+      "additionalProperties": false
+    },
+    "unknown": {
+      "description": "Reading: what the format does not describe is an error (the default), or is left out (ignore), such as the elements of an export that nobody needs.",
+      "enum": ["error", "ignore"],
+      "default": "error"
+    },
     "recordType": {
-      "description": "One kind of line of a file. A record without source is written once per document from the document itself; a record with a source is written once per item of that array.",
+      "description": "One kind of line of a file. A record without source is written once per document from the document itself, and starts it unless placement says otherwise; a record with a source is written once per item of that array.",
       "type": "object",
       "properties": {
         "name": { "$ref": "#/$defs/name" },
         "source": {
-          "description": "Path of the array whose items give one record each, such as lines.",
+          "description": "Path of the array whose items give one record each, such as lines: in the document, or in the item of the parent.",
           "$ref": "#/$defs/path"
+        },
+        "parent": {
+          "description": "The record type that these records belong to: each is an item of its source in the item of the record of that type before it, such as the lines of a pallet or the batches of a line. An earlier record type of the same file, with a source.",
+          "$ref": "#/$defs/name"
+        },
+        "placement": {
+          "description": "For a record type without source that does not start each document: file-start, once at the start of the file; document-end, once after the other records of each document; file-end, once at the end of the file. The fields of a record of the file are the same in every document it holds.",
+          "enum": ["file-start", "document-end", "file-end"]
         }
       },
       "required": ["name"]

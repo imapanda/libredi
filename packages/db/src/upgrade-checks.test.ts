@@ -369,6 +369,111 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
   });
 });
 
+/*
+ * scripts/upgrade-checks/erp-formats.sql: the formats that @libredi/erp-formats took in 1.0.0-rc.1
+ * and refuses now. Tried on the schema before 0019, as the check above, and after every migration.
+ */
+describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of ERP formats", () => {
+  const ERP_FORMATS = fileURLToPath(
+    new URL("../../../scripts/upgrade-checks/erp-formats.sql", import.meta.url),
+  );
+  let database: TestDatabase;
+  let pool: pg.Pool;
+  let before: string;
+
+  beforeAll(async () => {
+    database = await freshDatabase();
+    before = await mkdtemp(join(tmpdir(), "libredi-before-0019-"));
+    for (const name of await readdir(MIGRATIONS)) {
+      if (name.endsWith(".sql") && name < "0019")
+        await cp(join(MIGRATIONS, name), join(before, name));
+    }
+    await migrate({ connection: database.url, directory: before });
+    pool = new pg.Pool({ connectionString: database.url, max: 2 });
+    await pool.query("INSERT INTO api.environments (key, name) VALUES ('test', 'test')");
+    await pool.query(
+      "INSERT INTO api.partners (environment_id, name) SELECT id, 'Partner A' FROM api.environments",
+    );
+  });
+  afterAll(async () => {
+    await pool?.end();
+    await database?.drop();
+    await rm(before, { recursive: true, force: true });
+  });
+
+  let made = 0;
+  const flow = (name: string, settings: object) =>
+    pool.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
+        SELECT environment_id, id, $1, 'inbound', 'ORDERS', $2, $3 FROM api.partners`,
+      [name, `D${made++}`, settings],
+    );
+  const fixedWidth = (...columns: object[]) => ({
+    format: { format: "fixed-width", files: [{ name: "f", records: [{ name: "line", columns }] }] },
+  });
+  const check = async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN READ ONLY");
+      const { rows } = await client.query<Record<string, string>>(
+        await readFile(ERP_FORMATS, "utf8"),
+      );
+      await client.query("ROLLBACK");
+      return rows.map((row) => [row["environment"], row["partner"], row["problem"], row["detail"]]);
+    } finally {
+      client.release();
+    }
+  };
+
+  it("lists the columns and the quotes to correct, and no other flow", async () => {
+    await flow("no format", {});
+    await flow("not a format", { format: { format: "fixed-width", files: "none" } });
+    await flow("sound", {
+      ...fixedWidth(
+        { name: "A", type: "integer", pad: "0" },
+        { name: "B", type: "decimal" },
+        { name: "C", type: "decimal", pad: " " },
+        { name: "D", pad: "*", align: "right" },
+      ),
+    });
+    await flow("padded", {
+      ...fixedWidth(
+        { name: "QTY", type: "integer", pad: "1" },
+        { name: "AMOUNT", type: "decimal", pad: "-" },
+      ),
+    });
+    await flow("quoted", { format: { format: "csv", quote: "-", files: [] } });
+    await flow("quoted without the guard", {
+      format: { format: "csv", quote: "-", formulaGuard: "none", files: [] },
+    });
+    await flow("ordinary", { format: { format: "csv", quote: "'", files: [] } });
+    const expected = [
+      [
+        "test",
+        "Partner A",
+        "a column of numbers padded with a character that may be part of a number",
+        'flow padded, record line, column AMOUNT: pad "-" must be a space or 0',
+      ],
+      [
+        "test",
+        "Partner A",
+        "a column of numbers padded with a character that may be part of a number",
+        'flow padded, record line, column QTY: pad "1" must be a space or 0',
+      ],
+      [
+        "test",
+        "Partner A",
+        "a quote that starts a formula",
+        'flow quoted: quote "-" must be another character, or formulaGuard none',
+      ],
+    ];
+    expect(await check()).toEqual(expected);
+    // On the database of a version in between too.
+    await migrate({ connection: database.url });
+    expect(await check()).toEqual(expected);
+  });
+});
+
 describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of the sources", () => {
   it("lists the flows that share an endpoint, and those that use another partner's (#679, #781)", async () => {
     const database = await freshDatabase();

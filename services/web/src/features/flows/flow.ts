@@ -60,7 +60,8 @@ export function needsOf(
 ): FlowNeed[] {
   const { settings } = flow;
   const outbound = flow.direction === "outbound";
-  const kind = isObject(settings["format"]) ? settings["format"]["format"] : undefined;
+  const format = isObject(settings["format"]) ? settings["format"] : {};
+  const kind = format["format"];
   const envelope = settings["envelope"];
   const party = (value: unknown) => isObject(value) && textOf(value["id"]) !== "";
   const destination =
@@ -71,9 +72,13 @@ export function needsOf(
   const missing: Record<FlowNeed, boolean> = {
     mapping: flow.mappings.length === 0,
     version: !/^[A-Z0-9]{1,3}\.?[0-9]{2}[A-Z]$/.test(flow.messageVersion),
-    format: !FORMATS.some((format) => format === kind),
-    // The worker writes all four to the ERP, and reads the first two from it.
-    formatRead: outbound && (kind === "json" || kind === "xml"),
+    format: !FORMATS.some((known) => known === kind),
+    // The worker writes all four to the ERP. It reads JSON and XML only as their format describes them.
+    formatRead:
+      outbound &&
+      (kind === "json" || kind === "xml") &&
+      format["fields"] === undefined &&
+      format["records"] === undefined,
     // A partner's file finds its flow by the partner; one of the ERP, by its endpoint only.
     source: outbound && flow.sourceEndpointId === null,
     destination: flow.destinationEndpointId === null,
