@@ -384,6 +384,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.11.0
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
@@ -544,13 +547,13 @@ importers:
 
   packages/mapping:
     dependencies:
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       jsonata:
         specifier: 'catalog:'
         version: 2.3.3
     devDependencies:
-      '@libredi/contracts':
-        specifier: workspace:*
-        version: link:../contracts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -918,6 +921,9 @@ importers:
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
@@ -1046,6 +1052,9 @@ importers:
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@libredi/db':
         specifier: workspace:*
         version: link:../../packages/db

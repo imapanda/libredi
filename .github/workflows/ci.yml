@@ -222,6 +222,7 @@ jobs:
               - *ts-shared
               - 'services/worker/**'
               # The packages of its pipeline, and the reference flow its end-to-end test runs.
+              - 'packages/contracts/**'
               - 'packages/edifact/**'
               - 'packages/einvoice/**'
               - 'contracts/canonical/**'
@@ -236,6 +237,7 @@ jobs:
               - 'contracts/mapping/**'
               - 'contracts/openapi/translator.yaml'
               - 'packages/archive/**'
+              - 'packages/contracts/**'
               - 'packages/mapping/**'
               - 'services/translator/**'
             mcp:

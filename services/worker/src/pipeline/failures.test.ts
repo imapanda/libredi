@@ -4,6 +4,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { PGlite } from "@electric-sql/pglite";
 import { ArchiveError } from "@libredi/archive";
+import { canonicalSide } from "@libredi/contracts/canonical-check";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import { loadCsvFormat } from "@libredi/erp-formats";
 import type { Mapping } from "@libredi/mapping";
@@ -259,7 +260,9 @@ describe("the translator fails", () => {
     const { mapping, input } = JSON.parse(text) as { mapping: Mapping; input: { sha256: string } };
     void new LocalTranslator(archive)
       .runMapping(mapping, input.sha256)
-      .then((sha256) => respond(response, 200, { output: { sha256 } }))
+      .then((sha256) =>
+        respond(response, 200, { output: { sha256 }, canonical: canonicalSide(mapping) }),
+      )
       .catch(() => respond(response, 422, { detail: "The mapping failed." }));
   };
   let now = 0;

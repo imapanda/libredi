@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { ApiError, createApiClient } from "@libredi/api-client";
+import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
 import { compileMapping, DEFAULT_LIMITS, MAPPING_ENGINE, MappingError } from "@libredi/mapping";
 import { checkApiAddress } from "./api-address.ts";
 import { type CliContext, EXIT } from "./context.ts";
@@ -7,7 +7,11 @@ import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { mappingVersions } from "./mapping-versions.ts";
 import { patient } from "./patience.ts";
 import { plain, reason } from "./plain.ts";
+import { type MessagesApi, type RunningFlow, recheckMessages } from "./recheck-messages.ts";
 import { runFixtures } from "./test-mapping.ts";
+
+/** Messages checked in each environment and state, unless the command says. */
+const DEFAULT_MESSAGES = 50;
 
 const RECHECK_USAGE = `Usage: libredi recheck --api <url> [options]
 
@@ -16,20 +20,28 @@ the engine of this release of Libredi (${MAPPING_ENGINE}). A promoted version is
 is not: run it from the new release, against the instance about to be upgraded, before the
 upgrade. A version whose fixtures no longer pass would map its messages differently after the
 upgrade. What decides is the versions that an enabled flow of an environment runs; the others, which
-only the replay of an old message runs, are listed as warnings. It reads the instance through its
-API and changes nothing.
+only the replay of an old message runs, are listed as warnings.
+
+Then the documents of the messages mapped lately go through the versions their flow runs now, up to
+their canonical document, which must be valid: real files take paths that fixtures do not. A message
+that fails here would fail in production after the upgrade. What is not checked is said.
+
+It reads the instance through its API and changes nothing.
 
 Options:
   --api <url>           Where the API is, such as https://edi.example.com/api, or
                         LIBREDI_API_URL. The token is read from LIBREDI_API_TOKEN (any role,
                         allowed in every environment). Over https, or http to this machine.
   --allow-http          Send the token over http to another machine: on a network you trust only.
-  --timeout <ms>        Most time for one fixture, in milliseconds. Default ${DEFAULT_LIMITS.timeoutMs}.
+  --messages <n>        How many messages to check in each environment for each state of a mapped
+                        message (mapped, delivered, acknowledged), the newest first: 0 to 100.
+                        Default ${DEFAULT_MESSAGES}. With 0, the fixtures only.
+  --timeout <ms>        Most time for one fixture or document, in milliseconds. Default ${DEFAULT_LIMITS.timeoutMs}.
   -h, --help            Show this help.
 
 Exit status:
-  0  the fixtures of every version that an enabled flow runs pass
-  1  a fixture of such a version fails, or the version is no longer a valid mapping
+  0  the fixtures of every version that an enabled flow runs pass, and the messages checked
+  1  a fixture of such a version fails, or a message, or the version is no longer a valid mapping
   2  the command line is wrong
   3  nothing was checked: the API cannot be read (wrong URL, no token, a refused token), or no
       enabled flow runs a promoted version
@@ -41,11 +53,12 @@ class UsageError extends Error {}
 function parseArguments(
   argv: readonly string[],
   env: CliContext["env"],
-): { api: string; timeoutMs: number } | "help" {
+): { api: string; timeoutMs: number; messages: number } | "help" {
   const { values, positionals } = parseArgs({
     args: [...argv],
     options: {
       api: { type: "string" },
+      messages: { type: "string" },
       timeout: { type: "string" },
       "allow-http": { type: "boolean" },
       help: { type: "boolean", short: "h" },
@@ -62,7 +75,11 @@ function parseArguments(
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new UsageError("--timeout must be a whole number of milliseconds");
   }
-  return { api: withoutTrailingSlashes(api), timeoutMs };
+  const messages = values.messages ?? String(DEFAULT_MESSAGES);
+  if (!/^(0|[1-9][0-9]?|100)$/.test(messages)) {
+    throw new UsageError("--messages must be a whole number from 0 to 100");
+  }
+  return { api: withoutTrailingSlashes(api), timeoutMs, messages: Number(messages) };
 }
 
 /**
@@ -75,7 +92,7 @@ export function withoutTrailingSlashes(url: string): string {
   return url.slice(0, end);
 }
 
-/** `libredi recheck`: the fixtures of the promoted versions an instance stores, on this engine. */
+/** `libredi recheck`: the fixtures an instance stores, then its last messages, on this release. */
 export async function recheck(argv: readonly string[], context: CliContext): Promise<number> {
   const { stdout, stderr } = context;
   let options: ReturnType<typeof parseArguments>;
@@ -100,21 +117,38 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
     ...(context.fetch === undefined ? {} : { fetch: context.fetch }),
     timeoutMs: 30_000,
   });
-  // One call for each version: more than the api takes in a minute, on a large instance.
+  // One call for each version and message: more than the api takes in a minute, on a large instance.
   const api: Api = {
     listEnvironments: patient(client.listEnvironments, context.wait),
     listFlows: patient(client.listFlows, context.wait),
     listMappings: patient(client.listMappings, context.wait),
     listMappingVersions: patient(client.listMappingVersions, context.wait),
     getMappingVersion: patient(client.getMappingVersion, context.wait),
+    listMessages: patient(client.listMessages, context.wait),
+    getMessageHistory: patient(client.getMessageHistory, context.wait),
+    getMessageFile: patient(client.getMessageFile, context.wait),
   };
 
   const print = (line: string) => stdout(`${plain(line)}\n`);
+  const { timeoutMs, messages: most } = options;
   let result: Tally;
+  let refused = 0;
+  let unchecked = "no message was checked (--messages 0)";
   try {
     const flows = await flowsOf(api);
     await print(`Engine: ${MAPPING_ENGINE}.`);
-    result = await checkAll(api, flows, options.timeoutMs, print);
+    const mappings = new Map<string, MappingDocument>();
+    result = await checkAll(api, flows, timeoutMs, mappings, print);
+    if (result.running > 0 && most > 0) {
+      const running = flows.enabledFlows.map(({ steps, ...flow }): RunningFlow => {
+        const chain = steps.flatMap((step) => mappings.get(step) ?? []);
+        return { ...flow, mappings: chain.length === steps.length ? chain : null };
+      });
+      const messages = await recheckMessages(api, running, { most, timeoutMs });
+      for (const line of messages.lines) await print(line);
+      refused = messages.failing;
+      unchecked = messages.documents === 0 ? "no message could be checked" : "";
+    }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error; // a bug: exit 4
     const why =
@@ -150,13 +184,17 @@ export async function recheck(argv: readonly string[], context: CliContext): Pro
       ? `Result: ${running === 1 ? "the version" : `the ${running} versions`} that enabled flows run ${running === 1 ? "passes" : "pass"} on ${MAPPING_ENGINE}.`
       : `Result: ${failing} of the ${running} versions that enabled flows run ${failing === 1 ? "fails" : "fail"} on ${MAPPING_ENGINE}: do not upgrade before the flows run a version that passes.`,
   );
-  return failing === 0 ? EXIT.ok : EXIT.invalid;
+  if (unchecked !== "") await print(`Warning: ${unchecked}: this result is of the fixtures only.`);
+  if (refused > 0) {
+    await print(
+      `Result: ${refused} message${refused === 1 ? "" : "s"} mapped lately would fail on this release: do not upgrade before the flows run mappings that take them.`,
+    );
+  }
+  return failing === 0 && refused === 0 ? EXIT.ok : EXIT.invalid;
 }
 
-type Api = Pick<
-  ReturnType<typeof createApiClient>,
-  "listEnvironments" | "listFlows" | "listMappings" | "listMappingVersions" | "getMappingVersion"
->;
+type Api = MessagesApi &
+  Pick<LibrediApi, "listFlows" | "listMappings" | "listMappingVersions" | "getMappingVersion">;
 
 /** How many versions were checked, and how many of them fail. */
 interface Tally {
@@ -173,29 +211,36 @@ interface Tally {
 interface Flows {
   readonly enabled: ReadonlySet<string>;
   readonly disabled: ReadonlySet<string>;
+  /** The enabled flows, each with the versions it runs, in order. */
+  readonly enabledFlows: readonly (Omit<RunningFlow, "mappings"> & { readonly steps: string[] })[];
 }
 
 async function flowsOf(api: Api): Promise<Flows> {
   const enabled = new Set<string>();
   const disabled = new Set<string>();
+  const enabledFlows: Flows["enabledFlows"][number][] = [];
   for (const { key } of (await api.listEnvironments()).items) {
     for (const flow of (await api.listFlows({ params: { environment: key } })).items) {
-      const runs = flow.enabled ? enabled : disabled;
-      for (const step of flow.mappings) runs.add(`${step.mappingId} ${step.version}`);
+      const steps = flow.mappings.map((step) => `${step.mappingId} ${step.version}`);
+      for (const step of steps) (flow.enabled ? enabled : disabled).add(step);
+      const { id, name, direction } = flow;
+      if (flow.enabled) enabledFlows.push({ id, name, environment: key, direction, steps });
     }
   }
-  return { enabled, disabled };
+  return { enabled, disabled, enabledFlows };
 }
 
 /**
  * Checks every promoted and retired version of every mapping: one that no flow runs any more is
  * kept for the replays, which run it. One mapping after the other, each line printed as it is
- * known: an instance can hold hundreds of mappings, and a version carries its document.
+ * known: an instance can hold hundreds of mappings, and a version carries its document. Only those
+ * that an enabled flow runs are kept, in `running`, for the messages.
  */
 async function checkAll(
   api: Api,
   flows: Flows,
   timeoutMs: number,
+  running: Map<string, MappingDocument>,
   print: (line: string) => unknown,
 ): Promise<Tally> {
   const tally: Tally = { promoted: 0, running: 0, failing: 0, others: 0, failingOthers: 0 };
@@ -210,7 +255,9 @@ async function checkAll(
           : await api.getMappingVersion({ params: { id, version: String(stored.version) } });
       const step = `${id} ${stored.version}`;
       const decides = flows.enabled.has(step);
-      const { passes, warns, name, says, details } = await checkVersion(document, timeoutMs);
+      const checked = await checkVersion(document, timeoutMs);
+      const { passes, warns, name, says, details } = checked;
+      if (decides && checked.mapping !== undefined) running.set(step, checked.mapping);
       if (stored.status === "promoted") tally.promoted++;
       tally[decides ? "running" : "others"]++;
       if (!passes) tally[decides ? "failing" : "failingOthers"]++;
@@ -238,6 +285,8 @@ interface Checked {
   readonly name: string;
   readonly says: string;
   readonly details: readonly string[];
+  /** The mapping, when it is a valid one. */
+  readonly mapping?: MappingDocument;
 }
 
 async function checkVersion(
@@ -260,13 +309,13 @@ async function checkVersion(
   const { lines, passed, invalid, total } = await runFixtures(mapping, timeoutMs);
   const name = ` (${mapping.name})`;
   if (passed === total) {
-    return { passes: true, warns: false, name, says: counted(total), details: [] };
+    return { passes: true, warns: false, name, says: counted(total), details: [], mapping };
   }
   // A fixture that breaks a rule newer than the version is not a difference of the engine: the
   // output is still the one it expects (#652).
   if (passed + invalid === total) {
     const says = `the output is the one expected (${counted(total)}), but this release refuses ${invalid} as a fixture, which the next version must correct`;
-    return { passes: true, warns: true, name, says, details: lines };
+    return { passes: true, warns: true, name, says, details: lines, mapping };
   }
   return {
     passes: false,
@@ -274,5 +323,6 @@ async function checkVersion(
     name,
     says: "the output is not the one expected",
     details: lines,
+    mapping,
   };
 }
