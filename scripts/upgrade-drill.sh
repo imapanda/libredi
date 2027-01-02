@@ -10,10 +10,10 @@
 # 1. The earlier version, in a worktree of its own, runs its own end-to-end test
 #    (scripts/e2e-compose.sh with E2E_KEEP): its stack stays up with the messages of #114 and #115.
 # 2. Its worker stops and the partner uploads one more order: its job waits in the queue.
-# 3. The upgrade: this checkout's images are built, the services that take files stop,
-#    scripts/backup.sh backs up (encrypted and signed, keys of this run), then
-#    `docker compose up` starts this version on the
-#    same volumes and archive; its migrate service applies the missing migrations.
+# 3. The upgrade: this checkout's images are built, its migrate service refuses to start while the old
+#    services run, the services that take files stop, scripts/backup.sh backs up (encrypted and
+#    signed, keys of this run), then `docker compose up` starts this version on the same volumes and
+#    archive; its migrate service applies the missing migrations.
 # 4. Checks: every migration of this checkout is applied; the messages, transitions, audit log,
 #    archive objects and numbering of before are unchanged row for row; every archive file of
 #    before is still there, byte for byte; the SFTP gateway kept its host keys; the order that
@@ -256,6 +256,22 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/k
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/keys:ro" \
   --entrypoint age-keygen "$postgres_image" -y /keys/identity.txt >"$old/keys/recipients.txt"
 ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$old/keys/sign"
+# The services of the old version still run: the new version must refuse to migrate under them, and
+# change nothing (docs/upgrades.md, "Why the services stop").
+count_applied="SELECT count(*) FROM libredi_migrations.applied"
+applied=$(query "$count_applied")
+if compose run --rm --no-deps migrate >"$old/early" 2>&1; then
+  cat "$old/early" >&2
+  echo "This version migrated the database while the services of $from were running" >&2
+  exit 1
+fi
+if ! grep -q "services of the version before are still connected" "$old/early" ||
+  [ "$(query "$count_applied")" != "$applied" ]; then
+  cat "$old/early" >&2
+  echo "This version did not refuse, as it should, to migrate under the services of $from" >&2
+  exit 1
+fi
+echo "Migrating while the services of $from run is refused, and changes nothing."
 # As the procedure does (docs/upgrades.md, "A git checkout", 4): the services that take files stop,
 # then the backup is the last state of the old version (its worker stopped already).
 compose stop api connectors sftp-gateway >/dev/null 2>&1 ||
