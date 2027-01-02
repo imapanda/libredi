@@ -5,11 +5,11 @@ description: >-
   Reads the INVOIC a fictitious supplier sends to its customers, in the EANCOM style, and builds the
   canonical invoice or credit note: the dates, the order and despatch advice invoiced, the invoice a
   credit note corrects with its date, the parties as the message names them (often a GLN only) with
-  their VAT number and SIRET when it gives them, the lines with their description, discounts,
-  charges, amount and VAT, the discounts and charges of the whole invoice, the VAT per rate with the
-  reason of an exemption, the totals, what was prepaid, and the VAT in the currency it is accounted
-  for when the message gives it in a second one. Amounts are copied as they are written: nothing is computed. What
-  the message does not say is left out, for the e-invoice format of the flow to complete.
+  their VAT number and SIRET when it gives them, the notes, the lines with their description, price,
+  discounts, charges, amount and VAT, the discounts and charges of the whole invoice, the VAT per
+  rate with the reason of an exemption, the totals, what was prepaid, and the VAT in a second
+  currency when the message gives it. Amounts are copied as they are written: nothing is computed.
+  What the message does not say is left out, for the e-invoice format of the flow to complete.
 version: 1
 flow:
   direction: inbound
@@ -78,9 +78,14 @@ fields:
       ($currency := SG7.CUX.e1[c1 = "2"].c2;
       $total := SG48.MOA.e1[c1 = "176" and c3 and c3 != $currency];
       $total ? {"currency": $total.c3, "taxTotal": $total.c2})
-    note: The partner gives the total VAT twice when the invoice is not in euros, the second with its currency.
+    note: >-
+      The partner gives the total VAT twice when it accounts for it in another currency than that of
+      the invoice: the second time with that currency.
   notes:
-    expression: '[FTX[e1 = "AAI"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")]'
+    expression: >-
+      ($notes := [FTX[e1 != "TXD"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")];
+      $count($notes) > 0 ? $notes)
+    note: Every text of the message but the reason of an exemption (TXD), which goes with its tax.
   parties:
     fields:
       supplier:
@@ -171,10 +176,20 @@ fields:
           unit: { expression: 'QTY.e1[c1 = "47"].c3' }
       unitPrice:
         fields:
-          amount: { expression: 'SG28.PRI.e1[c1 = "AAA"].c2' }
-          basisQuantity: { expression: 'SG28.PRI.e1[c1 = "AAA"].c5' }
+          amount:
+            expression: '(SG28.PRI.e1[c1 = "AAB"] ?? SG28.PRI.e1[c1 = "AAA"]).c2'
+            note: >-
+              A gross price (AAB) is the one before the discounts and charges of the line; a net price
+              (AAA) already counts them.
+            specRef: { source: UN/EDIFACT D.96A, location: "Data element 5125, price qualifier" }
+          basisQuantity:
+            expression: >-
+              ($price := SG28.PRI.e1[c1 = "AAB"] ?? SG28.PRI.e1[c1 = "AAA"];
+              $price.c6 and $price.c6 != QTY.e1[c1 = "47"].c3
+                ? $error("line " & LIN.e1 & " has its price per " & $price.c6 & ", which is not the unit of its quantity")
+                : $price.c5)
       adjustments:
-        forEach: SG38
+        forEach: 'SG28.PRI.e1[c1 = "AAB"] ? SG38'
         fields:
           kind:
             expression: >-
@@ -217,7 +232,12 @@ fields:
       taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
       taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
       exemptionReason:
-        expression: 'TAX.e6 != "S" ? $root.FTX[e1 = "TXD"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ")'
+        expression: >-
+          ($reason := $root.FTX[e1 = "TXD"].$join([e4.c1, e4.c2, e4.c3, e4.c4], " ");
+          $exists($reason) and $not(TAX.e6 in ["S", "Z"])
+            ? ($count($root.SG50[$not(TAX.e6 in ["S", "Z"])]) > 1
+              ? $error("the message gives one reason of exemption (FTX TXD) for several categories without tax")
+              : $reason))
   totals:
     fields:
       netTotal: { expression: 'SG48.MOA.e1[c1 = "79"].c2' }

@@ -84,7 +84,7 @@ export const BROKEN: readonly BrokenInvoice[] = [
     },
     code: "ACCOUNTING_CURRENCY",
     path: "accountingTax.currency",
-    rule: "BT-6",
+    rule: "BR-CO-15",
   },
   {
     what: "a seller without a name",

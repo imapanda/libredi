@@ -384,7 +384,7 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
         "ACCOUNTING_CURRENCY",
         "accountingTax.currency",
         "the tax is given a second time in the currency it is accounted for only when that is another one",
-        "BT-6",
+        "BR-CO-15",
       );
     }
   }

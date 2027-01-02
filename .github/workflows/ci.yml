@@ -332,6 +332,7 @@ jobs:
               - '.nvmrc'
               - 'packages/einvoice/**'
               - 'packages/cli/scripts/write-einvoices.ts'
+              - 'packages/cli/src/testing/long-invoic.ts'
               - 'contracts/canonical/**'
               - 'contracts/erp-formats/v1/einvoice.schema.json'
               - 'examples/flows/invoic-to-einvoice/**'
