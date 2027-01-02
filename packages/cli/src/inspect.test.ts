@@ -736,6 +736,7 @@ describe("the JSON", () => {
       characterSet: "UNOA",
       una: false,
       acknowledgementRequest: true,
+      test: false,
       closed: true,
       errorCount: 0,
       firstError: null,

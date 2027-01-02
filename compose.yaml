@@ -55,7 +55,8 @@ x-service: &service
   tmpfs: ["/tmp:noexec,nosuid,nodev"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
-  # Longer than the 10 s the services wait for requests in flight, so they exit by themselves.
+  # Longer than the 18 s a service takes at most to end what it has in hand, or hand it back, and
+  # close, so that it always exits by itself (docs/operations.md, "Stopping and starting").
   stop_grace_period: 20s
   mem_limit: 512m
   memswap_limit: 512m
@@ -102,7 +103,17 @@ services:
     security_opt: ["no-new-privileges:true"]
     # Shared buffers (128 MiB), one process per connection, and the queue: the busiest container.
     # The image's 100 connections, 97 for the services, are too few for a few replicas (#557).
-    command: ["postgres", "-c", "max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}"]
+    # A page read out of order costs about what the next one does on a disk without a spindle: with
+    # the default of 4, PostgreSQL reads whole tables rather than use their indexes. Compiling a
+    # query (jit) takes longer than running any of those of the services (docs/performance.md).
+    command:
+      - postgres
+      - -c
+      - max_connections=${LIBREDI_POSTGRES_MAX_CONNECTIONS:-200}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2
@@ -177,6 +188,13 @@ services:
       LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
       LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
       LIBREDI_API_ROUTE_TIMEOUT_MS: ${LIBREDI_API_ROUTE_TIMEOUT_MS:-}
+      LIBREDI_API_DOWNLOAD_TIMEOUT_MS: ${LIBREDI_API_DOWNLOAD_TIMEOUT_MS:-}
+      # Requests a replica handles at once, by kind, and the longest wait for a place; empty: the
+      # defaults of services/api/src/admission.ts.
+      LIBREDI_API_INTAKE_AT_ONCE: ${LIBREDI_API_INTAKE_AT_ONCE:-}
+      LIBREDI_API_FILES_AT_ONCE: ${LIBREDI_API_FILES_AT_ONCE:-}
+      LIBREDI_API_REQUESTS_AT_ONCE: ${LIBREDI_API_REQUESTS_AT_ONCE:-}
+      LIBREDI_API_MAX_WAIT_MS: ${LIBREDI_API_MAX_WAIT_MS:-}
       # What one partner may send (#398); empty: the defaults of messages/partner-limits.ts.
       LIBREDI_PARTNER_MAX_FILE_BYTES: ${LIBREDI_PARTNER_MAX_FILE_BYTES:-}
       LIBREDI_PARTNER_FILES_PER_MINUTE: ${LIBREDI_PARTNER_FILES_PER_MINUTE:-}
@@ -265,6 +283,11 @@ services:
     environment:
       # The api, reached directly on the edge network; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
+      # The hosts whose pages may call the server from a browser; none by default (docs/mcp-remote.md).
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      # Requests a replica handles at once, and the longest wait for a place; empty: 16 and 2 s.
+      LIBREDI_MCP_REQUESTS_AT_ONCE: ${LIBREDI_MCP_REQUESTS_AT_ONCE:-}
+      LIBREDI_MCP_MAX_WAIT_MS: ${LIBREDI_MCP_MAX_WAIT_MS:-}
       # Who may say the address of a client (X-Forwarded-For): the proxies only.
       LIBREDI_TRUSTED_FORWARDERS: proxy,proxy-tls
     depends_on:
@@ -335,6 +358,9 @@ services:
     <<: *service
     # The image's own user; it listens on 2022 and 8080, above the ports that need a capability.
     user: sftpgo
+    # A thread for each transfer that waits for the disk: 209 seen with 200 partners uploading at once
+    # on a busy disk (scripts/test-sftp-intake.sh), and Go stops a process that cannot start one.
+    pids_limit: 1024
     networks: [edge, db]
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
@@ -412,6 +438,8 @@ services:
   proxy:
     build: ./infra/caddy
     restart: unless-stopped
+    # Compose stops it first: the requests under way have as long to end as the api gives them.
+    stop_grace_period: 20s
     networks: [edge]
     environment:
       <<: *proxy-limits
@@ -475,6 +503,7 @@ services:
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
     restart: unless-stopped
+    stop_grace_period: 20s
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:

@@ -51,7 +51,7 @@ describe("a sound interchange", () => {
   });
 
   it("accepts syntax version 4 and several interchanges in one file", () => {
-    const v4 = file("UNB+UNOA:4+A:14+B:14+301015:0830+R4", UNH, BGM, "UNT+3+1", "UNZ+1+R4");
+    const v4 = file("UNB+UNOA:4+A:14+B:14+20301015:0830+R4", UNH, BGM, "UNT+3+1", "UNZ+1+R4");
     expect(codes(v4)).toEqual([]);
     const both = file(UNB, UNH, BGM, "UNT+3+1", "UNZ+1+REF1") + v4;
     const report = validate(bytesOf(both));
@@ -221,11 +221,11 @@ describe("mandatory envelope data", () => {
 });
 
 describe("the syntax version", () => {
-  it.each(["1", "2", "5", "9", "X"])("%s is not supported", (version) => {
+  it.each(["0", "5", "9", "X"])("%s is not supported", (version) => {
     const issue = only(file(UNB.replace(":3", `:${version}`), UNH, BGM, "UNT+3+1", "UNZ+1+REF1"));
     expect(issue.code).toBe("UNSUPPORTED_SYNTAX_VERSION");
     expect(issue.found).toBe(version);
-    expect(issue.expected).toBe("3 or 4");
+    expect(issue.expected).toBe("1, 2, 3 or 4");
     expect(issue.position).toMatchObject({ segment: 1, tag: "UNB", element: 1, component: 2 });
   });
 
@@ -425,13 +425,14 @@ describe("the report", () => {
     );
   });
 
-  it("is also true of an empty file, which has nothing to check", () => {
+  it("is not true of an empty file, which was read whole and holds nothing", () => {
     expect(validate(new Uint8Array(0))).toMatchObject({
-      valid: true,
-      issueCount: 0,
+      valid: false,
+      complete: true,
+      issueCount: 1,
       messageCount: 0,
+      interchangeCount: 0,
     });
-    expect(validate(bytesOf("\n\n"))).toMatchObject({ valid: true, issueCount: 0 });
   });
 });
 
@@ -625,7 +626,8 @@ describe("the report, more", () => {
   });
 
   it("names the repetition of an element in which a character is not allowed", () => {
-    const text = `UNA:+.?*'\n${file(UNB.replace(":3", ":4"), UNH, BGM, "FTX+AAI+++OK*b:OK", "UNT+4+1", "UNZ+1+REF1")}`;
+    const v4 = UNB.replace(":3", ":4").replace("301015", "20301015");
+    const text = `UNA:+.?*'\n${file(v4, UNH, BGM, "FTX+AAI+++OK*b:OK", "UNT+4+1", "UNZ+1+REF1")}`;
     const [issue] = validate(bytesOf(text)).issues;
     expect(issue).toMatchObject({
       code: "INVALID_CHARACTER",

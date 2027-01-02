@@ -1,14 +1,13 @@
 import { type ChildProcess, fork } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Busy } from "../busy.ts";
 import type { DocumentJob, DocumentReply } from "./document-worker.ts";
 import { checkNesting, InvalidMappingDocument } from "./mappings.ts";
 
 /** More mapping documents waiting than the api checks (HTTP 503): try again in a moment. */
-export class MappingChecksBusy extends Error {
+export class MappingChecksBusy extends Busy {
   override readonly name = "MappingChecksBusy";
-  readonly statusCode = 503;
-  /** The problem document shows the message: it tells the caller what to do. */
-  readonly expose = true;
   constructor() {
     super("Too many mappings are being checked: try again in a moment.");
   }
@@ -79,6 +78,8 @@ export class MappingChecker {
     const child = this.#child;
     if (child === undefined) return;
     const exited = new Promise((resolve) => child.once("exit", resolve));
+    // Held, so that the event loop waits for the exit of an idle (unreferenced) process.
+    child.ref();
     this.#stop();
     this.#settle()?.reject(new MappingChecksBusy());
     await exited;
@@ -128,9 +129,17 @@ export class MappingChecker {
 
   #start(): ChildProcess {
     this.#ready = false;
-    const script = this.#options.processUrl ?? new URL("./document-worker.ts", import.meta.url);
-    const child = fork(fileURLToPath(script), [], {
-      execArgv: [`--max-old-space-size=${this.#options.memoryMb ?? 256}`],
+    const { processUrl, memoryMb = 256 } = this.#options;
+    const script = fileURLToPath(processUrl ?? new URL("./document-worker.ts", import.meta.url));
+    const own = existsSync(script) ? realpathSync(script) : script;
+    const child = fork(script, [], {
+      execArgv: [
+        `--max-old-space-size=${memoryMb}`,
+        // It reads its own code, and starts nothing. The bundle is one file; the sources, of which
+        // the packages are in several folders, are read in development only.
+        "--permission",
+        `--allow-fs-read=${processUrl === undefined ? "*" : own}`,
+      ],
       // Nothing of the environment of the api, which has secrets.
       env: {},
       serialization: "advanced",

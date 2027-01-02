@@ -82,7 +82,7 @@ inhibit_rules:
     target_matchers: [alertname=~"LibrediServiceDown|LibrediReplicaNotAnswering|LibrediServiceRestarting|LibrediServerErrors", service=~"api|worker|connectors"]
   - source_matchers: [alertname="LibrediPostgresDown"]
     target_matchers:
-      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing"
+      - alertname=~"LibrediQueueStuck|LibrediJobsFailing|LibrediMessagesStuck|LibrediMessageFiguresStale|LibrediAlertSweepStopped|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft|LibrediDeliveriesFailing|LibrediAs2FilesWaiting"
   # A full disk stops the database, then everything.
   - source_matchers: [alertname="LibrediStorageAlmostFull", volume="database"]
     target_matchers: [alertname="LibrediPostgresDown"]
@@ -92,16 +92,27 @@ inhibit_rules:
     equal: [service]
   - source_matchers: [alertname="LibrediServiceDown", service="api"]
     target_matchers: [alertname=~"LibrediMessageFiguresStale|LibrediProbeFailing|LibrediEndpointNotPolled|LibrediEndpointFilesFailing|LibrediSftpGatewayFilesLeft"]
+  - source_matchers: [alertname="LibrediServiceDown", service="api"]
+    target_matchers: [alertname="LibrediAs2FilesWaiting", direction="received"]
   - source_matchers: [alertname="LibrediServiceDown", service="worker"]
     target_matchers: [alertname=~"LibrediMessagesStuck|LibrediAlertSweepStopped|LibrediProbeFailing"]
   - source_matchers: [alertname="LibrediServiceDown", service="worker"]
     target_matchers: [alertname="LibrediQueueStuck", queue!="connectors_deliver"]
   - source_matchers: [alertname="LibrediServiceDown", service="translator"]
-    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediJobsFailing|LibrediProbeFailing"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediMessagesWaiting|LibrediJobsFailing|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediServiceDown", service="translator"]
+    target_matchers: [alertname="LibrediDependencyUnavailable", dependency="translator"]
   - source_matchers: [alertname="LibrediServiceDown", service="connectors"]
     target_matchers: [alertname=~"LibrediMessagesStuck|LibrediAlertsNotDelivered|LibrediProbeFailing"]
   - source_matchers: [alertname="LibrediServiceDown", service="connectors"]
     target_matchers: [alertname="LibrediQueueStuck", queue="connectors_deliver"]
+  # A translator that hangs, or a full archive, makes the messages wait, and then they look stuck.
+  - source_matchers: [alertname="LibrediDependencyUnavailable", dependency="translator"]
+    target_matchers: [alertname=~"LibrediMessagesWaiting|LibrediMessagesStuck|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediStorageAlmostFull", volume="archive"]
+    target_matchers: [alertname=~"LibrediMessagesWaiting|LibrediMessagesStuck|LibrediProbeFailing"]
+  - source_matchers: [alertname="LibrediMessagesWaiting"]
+    target_matchers: [alertname=~"LibrediMessagesStuck|LibrediProbeFailing"]
   # A queue on the way of a message that nobody drains holds its messages, and the probe's.
   - source_matchers: [alertname="LibrediQueueStuck", queue=~"messages|worker_events|connectors_deliver"]
     target_matchers: [alertname=~"LibrediMessagesStuck|LibrediProbeFailing"]
@@ -110,6 +121,10 @@ inhibit_rules:
     target_matchers: [alertname=~"LibrediEndpointDisabled|LibrediEndpointNotPolled|LibrediDeliveriesFailing|LibrediCertificateExpiring"]
     equal: [endpoint, environment]
   - source_matchers: [alertname="LibrediEndpointNotPolled"]
+    target_matchers: [alertname="LibrediDeliveriesFailing"]
+    equal: [endpoint, environment]
+  # A certificate or a setting that AS2 cannot use: nothing is delivered to that partner either.
+  - source_matchers: [alertname="LibrediAs2EndpointNotReady"]
     target_matchers: [alertname="LibrediDeliveriesFailing"]
     equal: [endpoint, environment]
   # A partner out of reach keeps its messages waiting for their delivery.

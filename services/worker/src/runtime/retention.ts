@@ -6,6 +6,7 @@ import {
   planRetention,
   type RemovableArchive,
   type RetentionPolicy,
+  RetentionPolicyError,
   type RetentionResult,
 } from "@libredi/archive";
 import { type Job, type SqlClient, sendJob } from "@libredi/queue";
@@ -41,8 +42,9 @@ export const MESSAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
 export const SWEEP_MESSAGES = 1_000;
 export const SWEEP_FILES = 1_000;
 export const FOLLOW_UPS = 100;
-/** A dry run counts the messages past their retention up to this. */
-export const REPORT_CAP = 100_000;
+/** A dry run, every hour, counts the messages past their retention up to this. */
+export const REPORT_CAP = 10_000;
+const counted = (messages: number) => (messages >= REPORT_CAP ? `${REPORT_CAP} or more` : messages);
 /**
  * How long a file waits between leaving the database and leaving the archive
  * (api.worker_archive_removals_due): a service that stores the same bytes meanwhile writes its row
@@ -112,7 +114,7 @@ export async function loadRetentionFile(path: string): Promise<RetentionPolicy |
   try {
     document = JSON.parse(text);
   } catch {
-    throw new Error(`${path} is not JSON`);
+    throw new RetentionPolicyError([`${path} is not JSON`]);
   }
   return loadRetentionPolicy(document);
 }
@@ -207,9 +209,9 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
           level: "info",
           msg: "retention is a dry run: messages past their retention are kept until LIBREDI_RETENTION_APPLY=on",
           environment,
-          pastRetention: expired >= REPORT_CAP ? `${REPORT_CAP} or more` : expired,
+          pastRetention: counted(expired),
           oldest: report?.oldest?.toISOString(),
-          onLegalHold: onHold,
+          onLegalHold: counted(onHold),
         });
       }
       return;
@@ -256,21 +258,20 @@ export function createRetentionSweep(options: RetentionSweepOptions) {
       }
     }
 
-    const applied = { messages: 0, files: 0, kept: 0 };
+    // The scheduled sweep starts from the oldest message, and each of its follow-ups where the job
+    // before stopped, which the database remembers: the messages that stay (a longer retention, a
+    // hold, a state that waits) are read once a sweep, not once a job.
+    const continuation = Number(job.payload["continuation"] ?? 0);
+    const applied = { messages: 0, files: 0, kept: 0, more: false };
     if (floor.allowed) {
-      const { rows } = await client.query<{ messages: number; files: number; kept: number }>(
-        "SELECT * FROM api.worker_retention_apply($1, $2, $3, $4, $5)",
-        [...policyArguments, Math.min(perJob, SWEEP_MESSAGES)],
+      const { rows } = await client.query<typeof applied>(
+        "SELECT * FROM api.worker_retention_sweep($1, $2, $3, $4, $5, $6)",
+        [...policyArguments, Math.min(perJob, SWEEP_MESSAGES), continuation > 0],
       );
       Object.assign(applied, rows[0] ?? {});
     }
-    // More is due when a part was full of what could go: the next job takes it, in a transaction
-    // of its own. Messages that stayed (for a duplicate, or moved meanwhile) start no follow-up.
-    const continuation = Number(job.payload["continuation"] ?? 0);
-    const more =
-      (applied.messages > 0 &&
-        applied.messages + applied.kept >= Math.min(perJob, SWEEP_MESSAGES)) ||
-      read >= Math.min(perJob, SWEEP_FILES);
+    // More may be due when a part was full: the next job takes it, in a transaction of its own.
+    const more = applied.more || read >= Math.min(perJob, SWEEP_FILES);
     if (more && continuation < FOLLOW_UPS) {
       await sendJob(client, retentionJobs, RETENTION_QUEUE, {
         type: "retention.sweep",

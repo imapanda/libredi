@@ -175,8 +175,10 @@ jobs:
       ts-services: ${{ steps.plan.outputs.ts-services }}
       connectors: ${{ steps.plan.outputs.connectors }}
       as2-partner: ${{ steps.plan.outputs.as2-partner }}
+      as2-matrix: ${{ steps.plan.outputs.as2-matrix }}
       archive-s3: ${{ steps.plan.outputs.archive-s3 }}
       sftp-isolation: ${{ steps.plan.outputs.sftp-isolation }}
+      as2-e2e: ${{ steps.plan.outputs.as2-e2e }}
       fuzz: ${{ steps.plan.outputs.fuzz }}
       einvoice: ${{ steps.plan.outputs.einvoice }}
       performance: ${{ steps.plan.outputs.performance }}
@@ -275,6 +277,11 @@ jobs:
               # Its tests drive the real api.
               - *api
               - 'services/mcp/**'
+              - 'packages/mcp-text/**'
+              # The pages and the settings that must say what it does.
+              - '.env.example'
+              - 'compose.yaml'
+              - 'docs/mapping-reference.md'
               - 'docs/mcp-remote.md'
             web:
               - *pnpm
@@ -318,6 +325,14 @@ jobs:
             as2-partner:
               - *self
               - 'tools/as2-partner/**'
+            # Not on a change of this file: it builds three Java images. A manual run has it.
+            as2-matrix:
+              - 'infra/as2-eval/**'
+              - 'infra/as2-gateway/**'
+              - 'tools/as2-partner/**'
+              # Its last step scans the image of the gateway.
+              - '.grype.yaml'
+              - 'scripts/scan-image.sh'
             # The chaos test of the queue: the queue, its database image and the script.
             chaos:
               - *pnpm
@@ -343,14 +358,46 @@ jobs:
               - 'scripts/sftp-gateway.sh'
               - 'scripts/check-go-live.sh'
               - 'scripts/test-sftp-isolation.sh'
-            # The migrations, and the tests of the worker and the api that need PostgreSQL.
+            # Messages and receipts both ways over AS2, on the whole stack (#168). The gateway itself is
+            # as2-matrix's; this is what the connectors, the worker and the proxy do with it. Like
+            # `compose`, it names what its images are built from.
+            as2-e2e:
+              - *pnpm
+              - '.dockerignore'
+              - 'compose.yaml'
+              - 'compose.as2.yaml'
+              - 'contracts/**'
+              - 'e2e/compose.as2.yaml'
+              - 'examples/flows/**'
+              - 'infra/as2-gateway/**'
+              - 'infra/caddy/**'
+              - 'infra/postgres/**'
+              - 'packages/**'
+              - 'scripts/test-as2.sh'
+              - 'services/api/**'
+              - 'services/connectors/**'
+              - 'services/translator/**'
+              - 'services/worker/**'
+              - 'tools/as2-partner/**'
+            # The migrations, and the tests of the worker, the api and the simulation that need PostgreSQL.
             database:
               - *api
               - *worker
               - 'infra/postgres/**'
               - 'scripts/check-postgres.sh'
               - 'scripts/test-database.sh'
+              - 'packages/simulation/**'
+              # Damaged backups, on the same image: a stack of its own, as init-env.sh prepares it.
+              - '.env.example'
+              - 'compose.yaml'
+              - 'scripts/backup.sh'
+              - 'scripts/check-upgrade.sh'
+              - 'scripts/init-env.sh'
+              - 'scripts/restore.sh'
+              - 'scripts/test-restore.sh'
               - 'scripts/upgrade-checks/**'
+              - 'scripts/verify-backup.sh'
+              - 'services/connectors/connectors.compose.json'
             # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
             fuzz:
               - *pnpm
@@ -364,9 +411,17 @@ jobs:
             einvoice:
               - *pnpm
               - 'packages/einvoice/**'
+              # What writes the invoices: the flow that makes them, run by the command line.
+              - 'packages/api-client/**'
+              - 'packages/cli/**'
               - 'packages/contracts/**'
+              - 'packages/edifact/**'
+              - 'packages/erp-formats/**'
+              - 'packages/mapping/**'
+              - 'packages/registry/**'
               - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
+              - 'examples/flows/invoic-to-einvoice/**'
               - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
@@ -418,7 +473,7 @@ jobs:
             CHANGES=$(.github/scripts/keep-paths.sh --filters | jq --raw-input --slurp --compact-output 'split("\n")')
           fi
           for name in compose database connectors as2-partner chaos fuzz einvoice performance archive-s3 \
-            sftp-isolation observability; do
+            sftp-isolation as2-matrix as2-e2e observability; do
             jq --raw-output --arg name "$name" '"\($name)=\(any(.[]; . == $name))"' <<< "$CHANGES"
           done >> "$GITHUB_OUTPUT"
           echo "ts-services=$(jq -c '[.[] | select(IN("api", "worker", "translator", "mcp", "web"))]' <<< "$CHANGES")" >> "$GITHUB_OUTPUT"
@@ -513,7 +568,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..."
+      - run: pnpm install --frozen-lockfile --filter "@libredi/einvoice..." --filter "@libredi/cli..."
       - name: Write the invoices and check them against EN 16931
         run: scripts/en16931-validate.sh
 
@@ -744,6 +799,46 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
+  # The AS2 gateway of ADR 13 (OpenAS2 as infra/as2-gateway builds it) against partners that share no
+  # code with it, and against messages and receipts it must refuse (#167); then the scan of its image.
+  # See infra/as2-eval/README.md.
+  as2-matrix:
+    name: AS2 interoperability matrix
+    needs: changes
+    if: needs.changes.outputs.as2-matrix == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: infra/as2-eval
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/keep-paths.sh as2-matrix
+        working-directory: .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/as2-partner/go.mod
+          cache: false
+      - name: Build the Go station
+        working-directory: tools/as2-partner
+        run: CGO_ENABLED=0 go build -o ../../infra/as2-eval/run/bin/as2-partner .
+      # mendelson is left to the runs by hand: its archive comes from SourceForge at each build.
+      - run: python3 matrix.py --stations openssl,go,phase2
+      - name: The report and the end of OpenAS2's log
+        if: always()
+        run: |
+          cat run/matrix.md >> "$GITHUB_STEP_SUMMARY" || true
+          tail -n 200 run/as2-gateway.log || true
+      - name: Scan the image for known vulnerabilities (fails on a high or critical one with a fix)
+        working-directory: .
+        run: |
+          docker tag libredi-as2-eval/as2-gateway:test libredi/as2-gateway:scan
+          scripts/scan-image.sh as2-gateway
+
   # Worker replicas on a real PostgreSQL, killed, stopped, restarted, added and removed at random
   # while jobs arrive: no job may be lost, applied twice or dead-lettered (#101).
   chaos:
@@ -808,6 +903,33 @@ jobs:
       - name: A second partner tries to reach the first one's folder
         run: scripts/test-sftp-isolation.sh
 
+  # The stack with compose.as2.yaml, and a partner with an AS2 station of its own (#168).
+  as2-e2e:
+    name: AS2 end to end (messages and receipts, both ways)
+    needs: changes
+    if: needs.changes.outputs.as2-e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/keep-paths.sh as2-e2e
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/as2-partner/go.mod
+          cache: false
+      - run: pnpm install --frozen-lockfile --filter "@libredi/cli..." --filter "@libredi/edifact..."
+      - name: A partner sends and receives over AS2
+        run: scripts/test-as2.sh
+
   database:
     name: Database (migrations on PostgreSQL)
     needs: changes
@@ -826,9 +948,11 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..."
-      - name: Migrations, constraints and numbering, the worker and the api, on the image of infra/postgres
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..." --filter "@libredi/simulation..."
+      - name: Migrations, constraints and numbering, the worker, the api and the simulation's model, on the image of infra/postgres
         run: scripts/test-database.sh
+      - name: Backups cut, forged or incomplete are refused with nothing changed, and a good one restores
+        run: scripts/test-restore.sh
 
   compose:
     name: Compose (3 workers)
@@ -918,9 +1042,11 @@ jobs:
       - connectors
       - database
       - as2-partner
+      - as2-matrix
       - chaos
       - archive-s3
       - sftp-isolation
+      - as2-e2e
       - compose
       - observability
     runs-on: ubuntu-latest

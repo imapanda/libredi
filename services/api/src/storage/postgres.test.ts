@@ -3,9 +3,9 @@ import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
-import { AlertSettingsService } from "../alerts/service.ts";
+import { AlertSettingsService, defaultSettings } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
 import type { TokenRepository } from "../auth/repository.ts";
 import { TokenNotRotatable, TokenService } from "../auth/service.ts";
@@ -34,7 +34,6 @@ import { EnvironmentMissing } from "./configuration.ts";
 import {
   PARTNER_USAGE_SQL,
   PgDuplicateCheck,
-  PgEndpointDirectory,
   PgIntakeUnitOfWork,
   PgMessageRepository,
   PgProcessingQueue,
@@ -186,7 +185,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await messages.findById(value.id)).toBeUndefined();
     });
 
-    it("counts what a partner sent since a moment: its inbound files, and the bytes of the originals (#398)", async () => {
+    it("counts what a partner sent today: its inbound files, and the bytes of the originals (#398)", async () => {
       const messages = new PgMessageRepository(api);
       const other = String(
         (
@@ -195,9 +194,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           )
         ).rows[0].id,
       );
-      const since = new Date("2030-01-01T00:00:00Z");
-      const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
-      const original = message({ partnerId: other, size: 100, receivedAt: at(1) });
+      const now = Date.now();
+      const usage = (minutes: number) =>
+        messages.partnerUsage("test", other, new Date(), new Date(now - minutes * 60_000));
+      const nothing = { files: 0, bytes: 0, recentFiles: 0 };
+      expect(await usage(1)).toEqual(nothing);
+      const original = message({ partnerId: other, size: 100 });
       await messages.insert(original);
       // The same bytes again: a file, but no new bytes.
       await messages.insert(
@@ -207,55 +209,38 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           size: 100,
           state: "duplicate",
           duplicateOf: original.id,
-          receivedAt: at(2),
         }),
       );
-      await messages.insert(message({ partnerId: other, size: 50, receivedAt: at(3) }));
-      // Before the moment, outbound, or another partner's: not counted.
-      await messages.insert(message({ partnerId: other, size: 7, receivedAt: at(-1) }));
-      await messages.insert(
-        message({ partnerId: other, direction: "outbound", size: 7, receivedAt: at(4) }),
+      const last = message({ partnerId: other, size: 50 });
+      await messages.insert(last);
+      // Outbound, or another partner's: not counted.
+      await messages.insert(message({ partnerId: other, direction: "outbound", size: 7 }));
+      await messages.insert(message({ size: 7 }));
+      // The last minute is counted on the messages, by the time the database recorded them
+      // (migration 0027), not by the one the caller gave.
+      await owner.query(
+        "UPDATE api.messages SET recorded_at = $3 WHERE partner_id = $1 AND id <> $2",
+        [other, last.id, new Date(now - 5 * 60_000)],
       );
-      await messages.insert(message({ size: 7, receivedAt: at(5) }));
-      // The count reads when the database recorded a message (migration 0027): here, the times
-      // the caller gave. A file said to be received in the window but recorded before it is not
-      // counted.
-      await owner.query("UPDATE api.messages SET recorded_at = received_at WHERE partner_id = $1", [
-        other,
-      ]);
-      const early = message({ partnerId: other, size: 9, receivedAt: at(1) });
-      await messages.insert(early);
-      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE id = $1", [
-        early.id,
-        at(-30),
-      ]);
-      // The day from `since`; the recent window from minute 2, and from before the day.
-      expect(await messages.partnerUsage("test", other, since, at(2))).toEqual({
-        files: 3,
-        bytes: 150,
-        recentFiles: 2,
-      });
-      expect(await messages.partnerUsage("test", other, since, at(-2))).toEqual({
-        files: 3,
-        bytes: 150,
-        recentFiles: 4,
-      });
-      expect(await messages.partnerUsage("test", other, at(10), at(10))).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
-      expect(await messages.partnerUsage("production", other, since, since)).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
+      expect(await usage(1)).toEqual({ files: 3, bytes: 150, recentFiles: 1 });
+      expect(await usage(10)).toEqual({ files: 3, bytes: 150, recentFiles: 3 });
+      expect(await messages.partnerUsage("production", other, new Date(0), new Date(0))).toEqual(
+        nothing,
+      );
       // An id no bigint holds is no partner's.
-      expect(await messages.partnerUsage("test", "9999999999999999999", since, since)).toEqual({
-        files: 0,
-        bytes: 0,
-        recentFiles: 0,
-      });
+      expect(
+        await messages.partnerUsage("test", "9999999999999999999", new Date(0), new Date(0)),
+      ).toEqual(nothing);
+      // After midnight, nothing yet: by the database's day, whatever the api believes. But the
+      // minute goes on.
+      await owner.query("UPDATE api.partner_days SET day = day - 1 WHERE partner_id = $1", [other]);
+      for (const day of [new Date(0), new Date(now), new Date(now + 86_400_000)]) {
+        expect(await messages.partnerUsage("test", other, day, new Date(now - 60_000))).toEqual({
+          files: 0,
+          bytes: 0,
+          recentFiles: 1,
+        });
+      }
     });
 
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
@@ -307,6 +292,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         actor: { kind: "token", id: "0123456789abcdef" },
         reason: "mapping fixed",
         idempotencyKey: "replay-1",
+        deliverAgain: true,
+        flowId: null,
+        newOrders: false,
         at: new Date(),
         ...extra,
       });
@@ -550,13 +538,251 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           version: 1,
           createdAt: expect.any(Date),
           mappings: [],
-          files: [{ fileName: "orders.csv", sha256: hex("csv"), size: 5, deliveredAt: at(4) }],
+          files: [
+            {
+              fileName: "orders.csv",
+              sha256: hex("csv"),
+              size: 5,
+              deliveredAt: at(4),
+              receipt: null,
+            },
+          ],
         },
       ]);
       expect(history?.replays).toEqual([
         { id: replay, state: "received", receivedAt: new Date("2026-11-30T11:00:00Z") },
       ]);
+      expect(history?.acknowledgements).toEqual({
+        requested: null,
+        awaitedSince: null,
+        count: 0,
+        items: [],
+      });
       expect(await messages.history(uuidv7(Date.now()))).toBeUndefined();
+    });
+
+    it("reads the acknowledgements of a message, both ways, and what became of ours (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      const answer = message();
+      const despatch = message({ direction: "outbound" });
+      for (const value of [order, answer, despatch]) await messages.insert(value);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const at = new Date("2030-10-15T08:00:00Z");
+      const ours = { sha256: hex("our contrl"), at };
+      try {
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256: ours.sha256,
+            size: 210,
+            name: "12.contrl.edi",
+            position: 1,
+            interchange: "IC000112",
+            outcome: "accepted",
+            reference: "12",
+          },
+        ]);
+        const sent = {
+          direction: "sent",
+          position: 1,
+          interchange: "IC000112",
+          outcome: "accepted",
+          at: expect.any(Date),
+          file: { fileName: "12.contrl.edi", sha256: ours.sha256, size: 210 },
+          reference: "12",
+          deliveredAt: null,
+          failedAt: null,
+          error: null,
+          messageId: null,
+          applied: null,
+        };
+        const read = async (id: string) => (await messages.history(id))?.acknowledgements;
+        expect(await read(order.id)).toEqual({
+          requested: null,
+          awaitedSince: null,
+          count: 1,
+          items: [sent],
+        });
+        const error = { code: "REFUSED", message: "The server refused the password." };
+        await store.acknowledgementResult(worker, order.id, { ...ours, error });
+        expect((await read(order.id))?.items).toEqual([{ ...sent, failedAt: at, error }]);
+        await store.acknowledgementResult(worker, order.id, ours);
+        expect((await read(order.id))?.items).toEqual([{ ...sent, deliveredAt: at }]);
+
+        const parties = { sender: "9520000000035", recipient: "9520000000011" };
+        await store.setSent(worker, despatch.id, { reference: "IC000684", ...parties }, true);
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+          ["mapped", "delivered"],
+        ] as const) {
+          await store.record(worker, despatch.id, { from, to, at, component: "worker" });
+        }
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: expect.any(Date),
+          count: 0,
+          items: [],
+        });
+        await store.record(worker, despatch.id, {
+          from: "delivered",
+          to: "acknowledged",
+          at,
+          component: "worker",
+        });
+        await store.recordAcknowledgementsReceived(worker, answer.id, [
+          { messageId: despatch.id, outcome: "accepted", applied: true },
+        ]);
+        expect(await read(despatch.id)).toEqual({
+          requested: true,
+          awaitedSince: null,
+          count: 1,
+          items: [
+            {
+              ...sent,
+              direction: "received",
+              interchange: "IC000684",
+              file: { fileName: answer.fileName, sha256: answer.fileSha256, size: answer.size },
+              reference: null,
+              messageId: answer.id,
+              applied: true,
+            },
+          ],
+        });
+        // One CONTRL may answer several messages: each shows its own answer, with the same file.
+        const other = message({ direction: "outbound" });
+        await messages.insert(other);
+        await store.setSent(worker, other.id, { reference: "IC000685", ...parties }, true);
+        const second = message();
+        await messages.insert(second);
+        await store.recordAcknowledgementsReceived(worker, second.id, [
+          { messageId: despatch.id, outcome: "rejected", applied: false },
+          { messageId: other.id, outcome: "received", applied: true },
+        ]);
+        const both = await read(despatch.id);
+        expect(both?.count).toBe(2);
+        expect(both?.items.map((item) => [item.interchange, item.outcome, item.applied])).toEqual([
+          ["IC000684", "accepted", true],
+          ["IC000684", "rejected", false],
+        ]);
+        expect((await read(other.id))?.items).toMatchObject([
+          { interchange: "IC000685", outcome: "received", messageId: second.id },
+        ]);
+      } finally {
+        await worker.end();
+      }
+    });
+
+    it("sends again a CONTRL whose delivery was given up: the same job, once (#684)", async () => {
+      const messages = new PgMessageRepository(api);
+      const order = message();
+      await messages.insert(order);
+      const worker = new pg.Pool({
+        connectionString: database.url,
+        max: 1,
+        options: "-c role=libredi_worker",
+      });
+      const store = new PgMessageStore();
+      const sha256 = hex("a contrl to send again");
+      const job = {
+        type: "transport.deliver",
+        version: 1,
+        messageId: order.id,
+        environment: "test",
+        enqueuedAt: "2030-10-15T08:00:00.000Z",
+        payload: { endpoint: "partner-in", fileName: "13.contrl.edi", archiveSha256: sha256 },
+      };
+      const resend = (environment = "test") =>
+        messages.resendAcknowledgement(environment, order.id, sha256);
+      /** The jobs and the dead letters of the message, as the connectors see them. */
+      const queued = async (queue: string, path: string) =>
+        (
+          await owner.query(
+            `SELECT message FROM pgmq.q_${queue} WHERE message #>> $1 = $2 ORDER BY msg_id`,
+            [path, order.id],
+          )
+        ).rows.map((row) => row.message);
+      const jobs = () => queued("connectors_deliver", "{messageId}");
+      const letters = () => queued("connectors_deliver_dlq", "{message,messageId}");
+      const given = { sha256, at: new Date("2030-10-15T08:05:00Z") };
+      const error = { code: "REFUSED", message: "The server refused the password." };
+      try {
+        expect(await resend()).toBe("unknown");
+        await store.recordAcknowledgementsSent(worker, order.id, [
+          {
+            sha256,
+            size: 210,
+            name: "13.contrl.edi",
+            position: 1,
+            interchange: "IC000113",
+            outcome: "accepted",
+            reference: "13",
+          },
+        ]);
+        expect(await resend()).toBe("not-failed");
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        // Its letter was sent again by hand, or removed.
+        expect(await resend()).toBe("no-job");
+        // The letter of the CONTRL, and that of another file of the message, which stays.
+        const other = { ...job, payload: { ...job.payload, archiveSha256: hex("orders.csv") } };
+        for (const message of [other, job]) {
+          await owner.query("SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb)", [
+            JSON.stringify({ id: "7", message, reason: "REFUSED", attempts: 5 }),
+          ]);
+        }
+        expect(await resend("production")).toBe("unknown");
+        // An operator is moving the letter in SQL (docs/operations.md), not committed yet: the call
+        // waits, and finds nothing left to send.
+        const hand = await owner.connect();
+        try {
+          await hand.query("BEGIN");
+          await hand.query(
+            "DELETE FROM pgmq.q_connectors_deliver_dlq WHERE message #>> '{message,payload,archiveSha256}' = $1",
+            [sha256],
+          );
+          const meanwhile = resend();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await hand.query("COMMIT");
+          expect(await meanwhile).toBe("no-job");
+        } finally {
+          hand.release();
+        }
+        expect(await jobs()).toEqual([]);
+        await owner.query(
+          "SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb, '{\"x-group\": \"partner-in\"}'::jsonb)",
+          [JSON.stringify({ id: "7", message: job, reason: "REFUSED", attempts: 5 })],
+        );
+        // Two people at the same moment: it leaves once.
+        expect((await Promise.all([resend(), resend()])).sort()).toEqual(["not-failed", "sent"]);
+        const { rows: headers } = await owner.query(
+          "SELECT headers FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = $1",
+          [order.id],
+        );
+        expect(headers).toEqual([{ headers: { "x-group": "partner-in" } }]);
+        expect(await jobs()).toEqual([job]);
+        expect((await letters()).map((letter) => letter.message)).toEqual([other]);
+        const read = async () => (await messages.history(order.id))?.acknowledgements.items[0];
+        expect(await read()).toMatchObject({ failedAt: null, error: null, deliveredAt: null });
+        // It fails again: the same way once more, or arrives.
+        await store.acknowledgementResult(worker, order.id, { ...given, error });
+        expect(await read()).toMatchObject({ failedAt: given.at, error });
+        await store.acknowledgementResult(worker, order.id, given);
+        expect(await resend()).toBe("not-failed");
+      } finally {
+        await worker.end();
+      }
+      // The worker has no right to it: sending again is a person's decision, audited by the api.
+      await expect(
+        owner.query(
+          "SET LOCAL ROLE libredi_worker; SELECT api.resend_acknowledgement('test', gen_random_uuid(), '')",
+        ),
+      ).rejects.toThrow(/permission denied/);
     });
 
     it("names the flow and the mapping versions that mapped a message, made its output, and a replay was given (#452)", async () => {
@@ -700,6 +926,70 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       });
       expect(ids(window)).toEqual([marked[1]?.id]);
       expect(await messages.list({ environment: "other", limit: 10 })).toEqual([]);
+      // The start of an id, from its first group; a part of its end is not looked for.
+      const id = marked[1]?.id as string;
+      expect(
+        ids(await messages.list({ environment: "test", text: id.toUpperCase(), limit: 10 })),
+      ).toEqual([id]);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(0, 13), limit: 10 })),
+      ).toContain(id);
+      expect(
+        ids(await messages.list({ environment: "test", text: id.slice(20), limit: 10 })),
+      ).toEqual([]);
+    });
+
+    it("pages in the order of reception, whatever the order the files were recorded in", async () => {
+      const messages = new PgMessageRepository(api);
+      const at = (minute: number) => new Date(Date.parse("2031-01-01T00:00:00Z") + minute * 60_000);
+      // Recorded in this order, each later than all it gives: a connector had kept some back. Two
+      // came at the same moment.
+      const recorded = [5, 1, 4, 4, 2].map((minute, n) =>
+        message({
+          id: uuidv7(Date.parse("2031-06-01T00:00:00Z") + n),
+          fileName: `late-${minute}-${n}.edi`,
+          receivedAt: at(minute),
+        }),
+      );
+      for (const value of recorded) await messages.insert(value);
+      const names: (string | null)[] = [];
+      let before: string | undefined;
+      for (let page = 0; page < 5; page += 1) {
+        const [found] = await messages.list({
+          environment: "test",
+          text: "late-",
+          limit: 1,
+          before,
+        });
+        if (found === undefined) break;
+        names.push(found.fileName);
+        before = found.id;
+      }
+      expect(names).toEqual([
+        "late-5-0.edi",
+        "late-4-3.edi",
+        "late-4-2.edi",
+        "late-2-4.edi",
+        "late-1-1.edi",
+      ]);
+      // The message the page before stopped at is gone (retention): the time in its id stands for
+      // it, and nothing received before is skipped.
+      const gone = uuidv7(at(4.5).getTime());
+      const rest = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: gone,
+        limit: 10,
+      });
+      expect(rest.map((value) => value.fileName)).toEqual(names.slice(1));
+      // An id without a time, which no message ever had: from the newest, rather than nothing.
+      const other = await messages.list({
+        environment: "test",
+        text: "late-",
+        before: "11111111-1111-4111-8111-111111111111",
+        limit: 10,
+      });
+      expect(other.map((value) => value.fileName)).toEqual(names);
     });
   });
 
@@ -741,72 +1031,104 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(usage).toMatchObject({ files: 2, recentFiles: 2 });
     });
 
-    it("reads the partner's index on a day of many partners' files", async () => {
-      // 40 partners, 100 files each over the day.
-      await owner.query(
-        `INSERT INTO api.partners (environment_id, name)
-          SELECT $1, 'Bulk ' || n FROM generate_series(1, 40) n`,
-        [count],
-      );
-      await owner.query(
-        `INSERT INTO api.archive_objects (sha256, size)
-          SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series(1, 4000) n`,
-      );
-      await owner.query(
-        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
-          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk ' || n)::bytea),
-            now() - make_interval(secs => n * 20), now() - make_interval(secs => n * 20)
-          FROM generate_series(1, 4000) n
-          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk ' || (n % 40 + 1)`,
-        [count],
-      );
-      // Files of before the migration, which have no time of record: never counted, nor indexed.
-      await owner.query(
-        `INSERT INTO api.archive_objects (sha256, size)
-          SELECT sha256(('bulk old ' || n)::bytea), 10 FROM generate_series(1, 40) n`,
-      );
-      await owner.query(
-        `INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, received_at, recorded_at)
-          SELECT p.environment_id, 'inbound', p.id, sha256(('bulk old ' || n)::bytea), now(), NULL
-          FROM generate_series(1, 40) n
-          JOIN api.partners p ON p.environment_id = $1 AND p.name = 'Bulk 7'`,
-        [count],
-      );
-      await owner.query("ANALYZE api.messages");
-      const bulk = String(
+    it("counts for each file those before it, when they come together through several replicas", async () => {
+      const crowd = String(
         (
           await owner.query(
-            "SELECT id FROM api.partners WHERE environment_id = $1 AND name = 'Bulk 7'",
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Crowd Retail') RETURNING id",
             [count],
           )
         ).rows[0].id,
       );
-      const day = new Date(Date.now() - 86_400_000);
-      // Without the choice of a scan of the whole table, which a table this small may win: which
-      // index the count can use is the question.
-      const client = await owner.connect();
-      let plan: string;
-      try {
-        await client.query("BEGIN");
-        await client.query("SET LOCAL enable_seqscan = off");
-        plan = JSON.stringify(
-          (
-            await client.query(`EXPLAIN (FORMAT JSON) ${PARTNER_USAGE_SQL}`, [
-              "count",
-              bulk,
-              day,
-              new Date(Date.now() - 60_000),
-            ])
-          ).rows[0],
+      // Each unit of work on a connection of its own, as the api's: it counts, then records.
+      const seen = await Promise.all(
+        Array.from({ length: 24 }, () =>
+          new PgIntakeUnitOfWork(api).run(async ({ messages }) => {
+            await messages.lockPartner?.("count", crowd);
+            const before = await messages.partnerUsage("count", crowd, new Date(), new Date());
+            await messages.insert(message({ environment: "count", partnerId: crowd, size: 10 }));
+            return before;
+          }),
+        ),
+      );
+      const files = seen.map((usage) => usage.files).sort((a, b) => a - b);
+      expect(files).toEqual(Array.from({ length: 24 }, (_, i) => i));
+      for (const usage of seen) expect(usage.bytes).toBe(usage.files * 10);
+    });
+
+    it("reads as few rows for the thousandth file of a day as for the first (#853)", async () => {
+      const bulk = String(
+        (
+          await owner.query(
+            "INSERT INTO api.partners (environment_id, name) VALUES ($1, 'Bulk Retail') RETURNING id",
+            [count],
+          )
+        ).rows[0].id,
+      );
+      let sent = 0;
+      /** Files of the partner, each in its transaction, and nine times as many of others. */
+      const send = async (files: number) => {
+        const [first, last] = [sent + 1, sent + files];
+        await owner.query(
+          `INSERT INTO api.archive_objects (sha256, size)
+            SELECT sha256(('bulk ' || n)::bytea), 10 FROM generate_series($1::int, $2::int) n`,
+          [first, last],
         );
-      } finally {
-        await client.query("ROLLBACK").catch(() => {});
-        client.release();
-      }
-      expect(plan).toContain('"Index Name":"messages_partner_recorded"');
+        await owner.query(
+          `WITH others AS (
+            INSERT INTO api.partners (environment_id, name)
+            SELECT $1, 'Bulk ' || $2 || ' ' || o FROM generate_series(1, 9) o RETURNING id)
+          INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+            SELECT $1, 'inbound', others.id, sha256(('bulk ' || n)::bytea)
+            FROM generate_series($2::int, $3::int) n CROSS JOIN others`,
+          [count, first, last],
+        );
+        await owner.query(
+          `DO $$ BEGIN
+            FOR n IN ${first}..${last} LOOP
+              INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+                VALUES (${count}, 'inbound', ${bulk}, sha256(('bulk ' || n)::bytea));
+              COMMIT;
+            END LOOP;
+          END $$`,
+        );
+        sent = last;
+        await owner.query("ANALYZE api.messages, api.partner_days");
+      };
+      /** The rows that each step of a plan went through, those it left out included. */
+      type Step = Record<string, number | undefined> & { Plans?: Step[] };
+      const rowsOf = (step: Step): number =>
+        ((step["Actual Rows"] ?? 0) + (step["Rows Removed by Filter"] ?? 0)) *
+          (step["Actual Loops"] ?? 1) +
+        (step.Plans ?? []).reduce((sum, inner) => sum + rowsOf(inner), 0);
+      /** As if none was of the last minute: those, as many as its limit, are read one by one. */
+      const soon = () => new Date(Date.now() + 60_000);
+      const read = async () => {
+        const client = await owner.connect();
+        try {
+          await client.query("BEGIN");
+          // Which index the count can use is the question, not whether this table is small.
+          await client.query("SET LOCAL enable_seqscan = off");
+          const { rows } = await client.query(
+            `EXPLAIN (ANALYZE, FORMAT JSON) ${PARTNER_USAGE_SQL}`,
+            ["count", bulk, soon()],
+          );
+          return rowsOf(rows[0]["QUERY PLAN"][0].Plan);
+        } finally {
+          await client.query("ROLLBACK").catch(() => {});
+          client.release();
+        }
+      };
+      // A few, whatever the day, where reading the day gives a row for each file. Not the same few
+      // each time: while another transaction is open (autovacuum's ANALYZE is enough), the versions
+      // of the partner's row are not cleaned up, and its key has an entry for each page of them.
+      await send(100);
+      expect(await read()).toBeLessThan(100);
+      await send(900);
+      expect(await read()).toBeLessThan(100);
       expect(
-        await new PgMessageRepository(api).partnerUsage("count", bulk, day, new Date(0)),
-      ).toMatchObject({ files: 100, bytes: 1000 });
+        await new PgMessageRepository(api).partnerUsage("count", bulk, new Date(), soon()),
+      ).toEqual({ files: 1000, bytes: 10_000, recentFiles: 0 });
     });
   });
 
@@ -935,6 +1257,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           value.id,
           daysAgo(1),
         ]);
+        await owner.query(
+          "UPDATE api.interchanges SET acknowledgement_awaited_since = $2 WHERE message_id = $1 AND acknowledgement_awaited_since IS NOT NULL",
+          [value.id, daysAgo(1)],
+        );
         return value.id;
       };
       try {
@@ -1089,7 +1415,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       }
     });
 
-    it("answers a stored row it cannot read as no saved settings, which can be saved over", async () => {
+    it("answers the defaults for a stored row it cannot read, which can be saved over", async () => {
       const settings = new AlertSettingsService(
         new PgAlertSettingsRepository(api),
         new PgAlertOutbox(api),
@@ -1112,8 +1438,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
             ON CONFLICT (environment_id) DO UPDATE SET settings = EXCLUDED.settings`,
           [environment, JSON.stringify(broken)],
         );
-        // Edited by hand: the worker logs it and alerts from its file; the api says the same.
-        expect(await settings.view("test")).toMatchObject({ savedAt: null });
+        // Edited by hand: the worker logs it and alerts from its file; the api shows the defaults,
+        // and when it was saved, which who saves over it may name.
+        expect(await settings.view("test")).toEqual({
+          settings: defaultSettings("test"),
+          savedAt: expect.any(Date),
+        });
       }
       await settings.save("test", {
         failed: true,
@@ -1188,62 +1518,187 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
     });
   });
 
-  describe("PgEndpointDirectory", () => {
-    it("gives the partner and the kind of an endpoint by name or id, null for the ERP's partner, and nothing for an unknown or disabled one", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      const idOf = async (name: string) =>
-        String(
-          (await owner.query("SELECT id FROM api.endpoints WHERE name = $1", [name])).rows[0].id,
-        );
-      const id = await idOf("partner-drop");
-      expect(await endpoints.endpoint("test", "partner-drop")).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "erp-despatch")).toEqual({
-        id: await idOf("erp-despatch"),
-        partnerId: null,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", id)).toEqual({
-        id,
-        partnerId: partner,
-        kind: "local-folder",
-      });
-      expect(await endpoints.endpoint("test", "nowhere")).toBeUndefined();
-      expect(await endpoints.endpoint("other", "partner-drop")).toBeUndefined();
-      await owner.query("UPDATE api.endpoints SET enabled = false WHERE name = 'erp-despatch'");
-      try {
-        expect(await endpoints.endpoint("test", "erp-despatch")).toBeUndefined();
-      } finally {
-        await owner.query("UPDATE api.endpoints SET enabled = true WHERE name = 'erp-despatch'");
-      }
-    });
-
-    it("gives the largest file an endpoint takes, when its settings say (#398)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      await owner.query(
-        `UPDATE api.endpoints SET settings = '{"maxFileBytes": 2048}' WHERE name = 'partner-drop'`,
+  describe("a replay that would deliver a file twice (#665, #686)", () => {
+    const setup = async () => {
+      const messages = new PgMessageRepository(api);
+      const mapping = String(
+        (
+          await owner.query("INSERT INTO api.mappings (name) VALUES ($1) RETURNING id", [
+            `twice ${made++}`,
+          ])
+        ).rows[0].id,
       );
-      try {
-        expect(await endpoints.endpoint("test", "partner-drop")).toMatchObject({
-          partnerId: partner,
-          maxFileBytes: 2048,
+      const version = (
+        await owner.query(
+          "INSERT INTO api.mapping_versions (mapping_id, version, document, sha256) VALUES ($1, 1, '{}', $2) RETURNING id",
+          [mapping, Buffer.alloc(32)],
+        )
+      ).rows[0].id;
+      const original = message({ endpointId: await endpointId("partner-drop") });
+      await messages.insert(original);
+      const flow = (
+        await owner.query("SELECT flow_id AS id FROM api.messages WHERE id = $1", [original.id])
+      ).rows[0].id;
+      await owner.query("DELETE FROM api.flow_mappings WHERE flow_id = $1", [flow]);
+      await owner.query(
+        "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+        [flow, version],
+      );
+      const moved = (id: string, to: string, error: object | null = null) =>
+        owner.query("UPDATE api.messages SET state = $2, error = $3::jsonb WHERE id = $1", [
+          id,
+          to,
+          error === null ? null : JSON.stringify(error),
+        ]);
+      const replay = (
+        originalId: string,
+        deliverAgain = false,
+        idempotencyKey = `twice-${made++}`,
+      ) =>
+        messages.replay({
+          id: uuidv7(Date.now()),
+          originalId,
+          environment: "test",
+          production: false,
+          versions: [{ mappingId: mapping, version: 1, status: "draft" }],
+          actor: { kind: "token", id: "0123456789abcdef" },
+          reason: null,
+          idempotencyKey,
+          deliverAgain,
+          flowId: null,
+          newOrders: false,
+          at: new Date(),
         });
-      } finally {
-        await owner.query(`UPDATE api.endpoints SET settings = '{}' WHERE name = 'partner-drop'`);
+      await owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
+      // The one that says what a replay is (0041): a constraint asks for it.
+      await owner.query("ALTER TABLE api.messages ENABLE TRIGGER mark_replay");
+      onTestFinished(async () => {
+        await owner.query("ALTER TABLE api.messages ENABLE TRIGGER USER");
+      });
+      return { messages, original, moved, replay };
+    };
+    const refused = { statusCode: 409, problemCode: "WOULD_DELIVER_AGAIN" };
+
+    it("is refused for every message of the file, until it is asked for", async () => {
+      const { messages, original, moved, replay } = await setup();
+      const failure = { code: "INVALID", message: "x" };
+      await moved(original.id, "failed", failure);
+      expect(await messages.takenOver([original.id])).toEqual(new Map());
+      const first = (await replay(original.id)).message;
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      await moved(first.id, "failed", failure);
+      const second = (await replay(first.id)).message;
+      await moved(second.id, "delivered");
+      for (const id of [original.id, first.id, second.id]) {
+        await expect(replay(id), id).rejects.toMatchObject(refused);
       }
-      expect((await endpoints.endpoint("test", "partner-drop"))?.maxFileBytes).toBeUndefined();
+      const other = message();
+      await messages.insert(other);
+      expect(await messages.takenOver([original.id, first.id, second.id, other.id])).toEqual(
+        new Map([
+          [original.id, { id: second.id, state: "delivered" }],
+          [first.id, { id: second.id, state: "delivered" }],
+        ]),
+      );
+      const wanted = (await replay(original.id, true)).message;
+      expect(wanted.replayOf).toBe(original.id);
+      // Another replay of the same file does not go beside it, in whatever state it is.
+      for (const state of ["received", "parsed", "validated", "mapped", "acknowledged"]) {
+        await moved(wanted.id, state);
+        await expect(replay(first.id), state).rejects.toMatchObject({
+          ...refused,
+          message: expect.stringContaining(`Message ${wanted.id}, of the same file, is ${state}`),
+        });
+      }
     });
 
-    it("says whether a partner is one of an environment (#480)", async () => {
-      const endpoints = new PgEndpointDirectory(api);
-      expect(await endpoints.partner("test", partner)).toBe(true);
-      expect(await endpoints.partner("production", partner)).toBe(false);
-      expect(await endpoints.partner("test", "9999999")).toBe(false);
-      expect(await endpoints.partner("test", "p1")).toBe(false);
-      expect(await endpoints.partner("test", "99999999999999999999")).toBe(false);
+    it("is not asked about again when a second delivery that was wanted fails", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "delivered");
+      const wanted = (await replay(original.id, true)).message;
+      await moved(wanted.id, "failed", { code: "PROCESSING_STOPPED", message: "x" });
+      expect((await replay(wanted.id)).message.replayOf).toBe(wanted.id);
+      // On its way now: the one that failed is not sent beside it.
+      await expect(replay(wanted.id)).rejects.toMatchObject(refused);
+    });
+
+    it("is refused once what the message replays was delivered after it", async () => {
+      const { original, moved, replay } = await setup();
+      const failure = { code: "DELIVERY_FAILED", message: "x" };
+      await moved(original.id, "failed", failure);
+      const second = (await replay(original.id)).message;
+      await moved(second.id, "failed", failure);
+      // An operator sends the dead letter of the first again: it arrives.
+      await owner.query(
+        "INSERT INTO api.transitions (message_id, from_state, to_state, component, at) VALUES ($1, 'failed', 'delivered', 'worker', now() + interval '1 second')",
+        [original.id],
+      );
+      await moved(original.id, "delivered");
+      await expect(replay(second.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Message ${original.id}, of the same file, is delivered`),
+      });
+    });
+
+    it("gives back the replay made with the same key, without asking", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const first = await replay(original.id, false, "the-same-key");
+      expect(await replay(original.id, false, "the-same-key")).toEqual({
+        message: first.message,
+        replayed: true,
+      });
+    });
+
+    it("is refused for a message that failed once some of its files were delivered", async () => {
+      const { original, moved, replay } = await setup();
+      const delivered = (id: string) =>
+        owner.query(
+          `WITH file AS (
+              INSERT INTO api.archive_objects VALUES (sha256($1::text::bytea), 1) RETURNING sha256
+            ), output AS (
+              INSERT INTO api.outputs (message_id, version, mapping_version_ids)
+                VALUES ($1::uuid, 1, '{}') RETURNING id
+            )
+            INSERT INTO api.output_files (output_id, sha256, file_name, delivered_at)
+              SELECT output.id, file.sha256, 'a.csv', now() FROM output, file`,
+          [id],
+        );
+      await moved(original.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      const first = (await replay(original.id)).message;
+      await moved(first.id, "failed", { code: "DELIVERY_FAILED", message: "x" });
+      await delivered(first.id);
+      await expect(replay(first.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining("Some of its files were delivered before it failed."),
+      });
+      await expect(replay(original.id)).rejects.toMatchObject({
+        ...refused,
+        message: expect.stringContaining(`Some files of message ${first.id}`),
+      });
+      expect((await replay(first.id, true)).replayed).toBe(false);
+    });
+
+    it("is refused for a file whose interchanges were received in part", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INTERCHANGE_RECEIVED_ALREADY", message: "x" });
+      await expect(replay(original.id)).rejects.toMatchObject(refused);
+      expect((await replay(original.id, true)).replayed).toBe(false);
+    });
+
+    it("is made once by several people at the same moment", async () => {
+      const { original, moved, replay } = await setup();
+      await moved(original.id, "failed", { code: "INVALID", message: "x" });
+      const results = await Promise.allSettled([1, 2, 3, 4].map(() => replay(original.id)));
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+        "rejected",
+        "rejected",
+      ]);
+      for (const result of results) {
+        if (result.status === "rejected") expect(result.reason).toMatchObject(refused);
+      }
     });
   });
 
@@ -1381,6 +1836,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         createdAt: new Date("2026-01-01T00:00:00Z"),
         expiresAt: null,
         revokedAt: null,
+        assistant: false,
         bootstrap: false,
       });
       const first = new PgTokens(api);
@@ -1418,6 +1874,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(active).toHaveLength(1);
       await secondPool.end();
     });
+
+    it("does not take an assistant's token for one: nobody could manage the tokens", async () => {
+      await owner.query("DELETE FROM api.tokens");
+      const service = new TokenService(new PgTokens(api));
+      const admin = { role: "admin", environments: ["test", "production"] } as const;
+      const person = (await service.create({ name: "person", ...admin })).token;
+      const robot = (await service.create({ name: "robot", ...admin, assistant: true })).token;
+      expect(await service.list()).toContainEqual(expect.objectContaining({ assistant: true }));
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
+      expect((await service.revoke(robot.id))?.token.revokedAt).not.toBeNull();
+      await expect(service.revoke(person.id)).rejects.toMatchObject({ statusCode: 409 });
+    });
   });
 
   describe("PgProcessingQueue", () => {
@@ -1428,11 +1896,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         id: uuidv7(Date.now()),
         payload: { messageId: uuidv7(Date.now()) },
       };
-      await new PgProcessingQueue(api).send("messages", job as never);
-      const { rows } = await owner.query<{ message: unknown }>(
-        "SELECT message FROM pgmq.read('messages', 30, 10)",
+      const other = { ...job, version: 2 };
+      await new PgProcessingQueue(api).send("messages", job as never, "test/p1");
+      await new PgProcessingQueue(api).send("messages", other as never);
+      const { rows } = await owner.query<{ message: unknown; headers: unknown }>(
+        "SELECT message, headers FROM pgmq.read('messages', 30, 10)",
       );
-      expect(rows.map((row) => row.message)).toContainEqual(job);
+      // With the group of the job, by which the worker takes turns between partners (#811).
+      expect(rows).toContainEqual({ message: job, headers: { "x-pgmq-group": "test/p1" } });
+      expect(rows).toContainEqual({ message: other, headers: null });
     });
   });
 
@@ -1461,7 +1933,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       const admin = await service.create({ name: "admin", role: "admin" });
       const young = await service.create({ name: "erp", role: "operator" }, admin.token);
       const revoked = await service.revoke(young.token.id, admin.token);
-      expect(revoked?.revokedAt).toEqual(young.token.createdAt);
+      expect(revoked?.token.revokedAt).toEqual(young.token.createdAt);
       expect(await service.verify(young.secret)).toMatchObject({ ok: false, reason: "revoked" });
     });
 
@@ -1530,6 +2002,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       createdAt: new Date("2026-01-01T00:00:00Z"),
       expiresAt: null,
       revokedAt: null,
+      assistant: false,
       bootstrap: false,
     };
     await tokens.insert({ ...base, environments: ["test", "production"] } as never);

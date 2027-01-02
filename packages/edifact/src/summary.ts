@@ -3,7 +3,7 @@ import type { IssueCode, IssueDraft } from "./issues.ts";
 import { MAX_KEPT_TEXT, MAX_PARTS } from "./limits.ts";
 import { DEFAULT_SEPARATORS, type Separators } from "./separators.ts";
 import type { Envelope, Message, MessageInterchange, Segment } from "./tree.ts";
-import type { Position } from "./types.ts";
+import type { InterchangeInfo, Position, Span } from "./types.ts";
 
 /*
  * What a validation found, interchange by interchange and message by message: for the caller that
@@ -54,7 +54,10 @@ export interface InterchangeSummary {
   readonly una: boolean;
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
-  /** UNB marks the interchange as a test: its element 0035 is 1. */
+  /**
+   * UNB says that the interchange is a test, of whatever kind: its element 0035 is 1 to 5, or T. Its
+   * messages are not to be processed as real ones.
+   */
   readonly testIndicator: boolean;
   readonly start: number;
   readonly end: number;
@@ -65,6 +68,13 @@ export interface InterchangeSummary {
   readonly errorCount: number;
   readonly firstError: ErrorNote | null;
 }
+
+/**
+ * What says that an interchange is a test, in element 0035 of UNB: 1, or one of the kinds of syntax
+ * version 4 (2 to 5). A T can only mean one; another letter, such as the P of production that other
+ * standards have, does not.
+ */
+const TEST = /^[1-5T]$/;
 
 interface Counting {
   errorCount: number;
@@ -149,12 +159,19 @@ export class Summaries {
     this.#drain();
   }
 
+  /** An interchange that is only a UNA string: nobody is known to have sent it. */
+  lone(interchange: InterchangeInfo, una: Span): void {
+    this.#unreadable(una.start, una.end, interchange.separators, true);
+  }
+
   /** An issue of the checkers: it belongs to what is being checked, or to what it says. */
   note(draft: IssueDraft): void {
     const note = this.#noteOf(draft);
     // A missing UNT is found when the segment after the message arrives, and a missing UNE, UNZ
-    // or UNB when the interchange is over: they say whom they are about.
-    const about = this.#about(draft);
+    // or UNB when the interchange is over: they say whom they are about. That messages and groups
+    // are mixed is found at a message that has no fault of its own.
+    const about =
+      draft.code === "GROUPS_AND_MESSAGES_MIXED" ? this.#interchange : this.#about(draft);
     this.#count(about ?? this.#target, note);
   }
 
@@ -194,7 +211,12 @@ export class Summaries {
   }
 
   /** An interchange that could not be read at all: it is only known to have been there. */
-  #unreadable(offset: number): InterchangeRecord {
+  #unreadable(
+    start: number,
+    end: number = start,
+    separators: Separators = DEFAULT_SEPARATORS,
+    una = false,
+  ): InterchangeRecord {
     const record: InterchangeRecord = {
       index: (this.#interchange?.index ?? -1) + 1,
       reference: null,
@@ -203,12 +225,12 @@ export class Summaries {
       syntaxIdentifier: null,
       syntaxVersion: null,
       characterSet: null,
-      separators: DEFAULT_SEPARATORS,
-      una: false,
+      separators,
+      una,
       acknowledgementRequest: false,
       testIndicator: false,
-      start: offset,
-      end: offset,
+      start,
+      end,
       closed: false,
       messages: [],
       errorCount: 0,
@@ -237,8 +259,8 @@ export class Summaries {
       characterSet: interchange.characterSet,
       separators: interchange.separators,
       una: interchange.una !== null,
-      acknowledgementRequest: unb?.text(9) === "1",
-      testIndicator: unb?.text(11) === "1",
+      acknowledgementRequest: unb?.excerpt(9, 1, MAX_KEPT_TEXT) === "1",
+      testIndicator: TEST.test(unb?.excerpt(11, 1, MAX_KEPT_TEXT) ?? ""),
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,

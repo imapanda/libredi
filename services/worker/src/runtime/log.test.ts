@@ -1,6 +1,6 @@
 import type { Outcome } from "@libredi/queue";
 import { describe, expect, it } from "vitest";
-import { leveled, outcomeEntries } from "./log.ts";
+import { deferralNotice, leveled, outcomeEntries } from "./log.ts";
 
 // Values of a partner's document, as an engine quotes them in an error (#400).
 const QUOTED = /12\.50|5412345000013|Example Retail/;
@@ -58,6 +58,30 @@ describe("the worker's log lines", () => {
     ]);
   });
 
+  it("say when what a job given up should have recorded was not, by the kind of error only", () => {
+    const entries = outcomeEntries("messages", {
+      ...dead,
+      messageId: "0190c2a4-7b2e-7c3d-8e4f-000000000001",
+      hookFailed: { errorName: "DatabaseError", errorCode: "23514", error: "price 12.50" },
+    });
+    const shown = entries.filter((entry) => entry["level"] !== "debug");
+    expect(shown).toMatchObject([
+      { level: "error", msg: "job", msgId: "7", errorName: "MappingFailed" },
+      {
+        level: "error",
+        msg: "a job given up is not recorded on its message",
+        queue: "messages",
+        msgId: "7",
+        // The message that stays as it was: what a person looks for.
+        messageId: "0190c2a4-7b2e-7c3d-8e4f-000000000001",
+        errorName: "DatabaseError",
+        errorCode: "23514",
+      },
+    ]);
+    expect(JSON.stringify(shown)).not.toMatch(QUOTED);
+    expect(shown[0]).not.toHaveProperty("hookFailed");
+  });
+
   it("are written from the level of LOG_LEVEL up, info by default", () => {
     const lines: Record<string, unknown>[] = [];
     const write = (entry: Record<string, unknown>) => lines.push(entry);
@@ -75,5 +99,40 @@ describe("the worker's log lines", () => {
     lines.length = 0;
     leveled(write, { LOG_LEVEL: "warn" })({ level: "info", msg: "x" });
     expect(lines).toEqual([]);
+  });
+});
+
+describe("the notice of jobs that wait for something that is down", () => {
+  const waiting = (errorName: string): Outcome => ({
+    msgId: "1",
+    result: "deferred",
+    delaySeconds: 300,
+    errorName,
+    error: `${errorName}: quotes 12.50`,
+  });
+
+  it("is given at once, then once a minute for each cause, with how many jobs were put back", () => {
+    let now = 0;
+    const lines: Record<string, unknown>[] = [];
+    const tell = deferralNotice(
+      (entry) => lines.push(entry),
+      () => now,
+    );
+    for (let i = 0; i < 1_000; i++) tell("messages", waiting("TranslatorUnavailable"));
+    tell("messages", waiting("ArchiveUnavailable"));
+    tell("messages", { msgId: "2", result: "done" });
+    expect(lines).toMatchObject([
+      { level: "warn", queue: "messages", errorName: "TranslatorUnavailable", jobs: 1 },
+      { level: "warn", queue: "messages", errorName: "ArchiveUnavailable", jobs: 1 },
+    ]);
+    now = 60_000;
+    tell("messages", waiting("TranslatorUnavailable"));
+    expect(lines).toHaveLength(3);
+    expect(lines[2]).toMatchObject({ errorName: "TranslatorUnavailable", jobs: 1_000 });
+    expect(JSON.stringify(lines)).not.toMatch(QUOTED);
+    // The jobs themselves are told at debug.
+    expect(
+      outcomeEntries("messages", waiting("TranslatorUnavailable")).map((entry) => entry["level"]),
+    ).toEqual(["debug", "debug"]);
   });
 });

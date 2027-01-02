@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -111,6 +112,26 @@ describe("a stored flow", () => {
     expect(flow.mappings.map((m) => m.versionId)).toEqual(["40", "41"]);
   });
 
+  it("refuses mappings that do not meet on one canonical document, which nothing would check (#638)", async () => {
+    const record = await example("csv-to-desadv");
+    const [erp, partner] = record.mappings;
+    expect(refusal({ ...record, mappings: [partner, erp] } as typeof record)).toMatch(
+      /is outbound, and number 1 of an outbound flow gives the canonical document/,
+    );
+    const order = { documentType: "order", schemaVersion: 1 };
+    const document = {
+      ...erp?.document,
+      flow: { ...(erp?.document["flow"] as object), canonical: order },
+    };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document }, partner] } as typeof record),
+    ).toMatch(/is about a canonical order \(version 1\), and mapping ".+" about despatchAdvice/);
+    const { flow: _, ...bare } = { ...erp?.document };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document: bare }, partner] } as typeof record),
+    ).toMatch(/names no canonical document/);
+  });
+
   it("reads a message version written without its dot, as the console proposes it", async () => {
     const flow = flowOfRecord(await example("orders-to-csv", { messageVersion: "D96A" }), []);
     expect(flow.message).toMatchObject({ version: "D", release: "96A" });
@@ -124,6 +145,28 @@ describe("a stored flow", () => {
       [],
     );
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+  });
+
+  it("writes electronic invoices from the partner's mapping of an invoice, and nothing else", async () => {
+    const record = await example("invoic-to-einvoice", { destinationEndpoint: "platform-drop" });
+    expect(flowOfRecord(record, [])).toMatchObject({
+      direction: "inbound",
+      message: { type: "INVOIC" },
+      format: { format: "einvoice", syntax: "ubl", requirements: "france" },
+      endpoint: "platform-drop",
+    });
+    const orders = await example("orders-to-csv");
+    expect(refusal({ ...orders, settings: record.settings })).toContain(
+      "an e-invoice format writes the canonical invoice itself",
+    );
+    // What an ERP mapping gives is not the canonical invoice.
+    const supplier = await example("invoic-to-csv");
+    expect(supplier.mappings).toHaveLength(2);
+    expect(refusal({ ...supplier, settings: record.settings })).toContain("has one mapping");
+    const format = { ...(record.settings["format"] as object), syntax: "pdf" };
+    expect(refusal({ ...record, settings: { format } })).toContain(
+      "its ERP format (settings.format) is not valid: /syntax",
+    );
   });
 
   it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
@@ -225,6 +268,18 @@ describe("a stored flow", () => {
     }
   });
 
+  it("takes what the partner marks as a test only when its settings say true, both ways (#848, #919)", async () => {
+    for (const name of ["orders-to-csv", "csv-to-desadv"]) {
+      const record = await example(name);
+      const read = (acceptTests: unknown) =>
+        flowOfRecord({ ...record, settings: { ...record.settings, acceptTests } }, []);
+      expect(read(true)).toMatchObject({ acceptTests: true });
+      for (const other of [undefined, false, "true", 1]) {
+        expect(read(other)).not.toHaveProperty("acceptTests");
+      }
+    }
+  });
+
   it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
     const record = await example("csv-to-desadv");
     const envelope = { ...(record.settings["envelope"] as object), test: true };
@@ -255,7 +310,7 @@ describe("a stored flow", () => {
       /^Flow 7: its ERP format \(settings\.format\) is not valid: /,
     );
     expect(refusal({ ...record, settings: { format: { format: "pdf" } } })).toContain(
-      "must be csv, fixed-width, json or xml",
+      "must be csv, fixed-width, json, xml or einvoice",
     );
     expect(refusal({ ...record, destinationEndpoint: null })).toBe(
       "Flow 7: it has no destination endpoint to deliver to.",
@@ -669,4 +724,42 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
     expect(refusedByTheWorker.length).toBeGreaterThan(50);
     expect(listed.sort()).toEqual(refusedByTheWorker.sort());
   }, 30_000);
+});
+
+describe("the flows the worker and the console agree on (#734)", () => {
+  // The console says what a flow still needs by the same cases (services/web, features/flows).
+  const { cases } = JSON.parse(
+    readFileSync(
+      new URL("../../../../packages/contracts/src/flow-cases.json", import.meta.url),
+      "utf8",
+    ),
+  ) as {
+    cases: {
+      name: string;
+      example: string;
+      flow?: Partial<FlowRecord>;
+      settings?: Record<string, unknown>;
+      destination: string | null;
+      runs: boolean;
+    }[];
+  };
+  it.each(cases)(
+    "runs what the shared cases say, and refuses the rest: $name",
+    async (flowCase) => {
+      const base = await example(flowCase.example);
+      const settings = Object.fromEntries(
+        Object.entries({ ...base.settings, ...flowCase.settings }).filter(
+          ([, value]) => value !== null,
+        ),
+      );
+      const record = {
+        ...base,
+        ...flowCase.flow,
+        settings,
+        destinationEndpoint: flowCase.destination,
+      };
+      if (flowCase.runs) expect(() => flowOfRecord(record, [])).not.toThrow();
+      else refusal(record);
+    },
+  );
 });

@@ -3,13 +3,15 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditDetails, type AuditLog, audit } from "../audit/log.ts";
-import { roleAllows } from "../auth/roles.ts";
-import { DEFAULT_LIMITS } from "../limits.ts";
+import { roleAllows, TOKEN_ENVIRONMENTS } from "../auth/roles.ts";
+import { DEFAULT_LIMITS, whileReading } from "../limits.ts";
 import { Places } from "../places.ts";
 import { sendProblem } from "../problem.ts";
 import {
   ArchivedFile,
+  DateTimeInput,
   Message,
+  MessageAcknowledgements,
   MessageBulkReplay,
   type MessageBulkReplayItem,
   MessageBulkReplayResult,
@@ -22,14 +24,22 @@ import {
 } from "../schemas.ts";
 import { traceparentOf } from "../tracing.ts";
 import type { ZodTypeProvider } from "../zod.ts";
-import type { IntakeService, OpenFile, ReplayPolicy } from "./intake.ts";
-import { PartnerBusy, PartnerLimitReached } from "./partner-limits.ts";
+import {
+  EmptyFile,
+  INTAKE_LIMIT_BYTES,
+  IntakeClosed,
+  type IntakeService,
+  type OpenFile,
+  type ReplayPolicy,
+} from "./intake.ts";
+import { PartnerBusy, PartnerLimitReached, refusalCounter } from "./partner-limits.ts";
 import {
   type MessageHistory as History,
   type Processing,
   processingOf,
   ReplayRefused,
   type StoredMessage,
+  type TakenOver,
 } from "./repository.ts";
 
 /** The id of a message: a UUID. Another id names none, and is answered without a query (#469). */
@@ -55,17 +65,18 @@ export const CONCURRENT_UPLOADS_PER_TOKEN = 2;
 export const CONCURRENT_DOWNLOADS = 16;
 export const CONCURRENT_DOWNLOADS_PER_TOKEN = 8;
 
-/** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
-export const INTAKE_LIMIT_BYTES = 50 * 1024 * 1024;
-
 /** Without a configuration, a service refuses every replay as an unknown version. */
 const NO_REPLAY: ReplayPolicy = {
   isProduction: () => true,
   version: async () => undefined,
   flowMappings: async () => undefined,
+  flowsFor: async () => [],
 };
 
-export function messageView(message: StoredMessage): z.input<typeof Message> {
+export function messageView(
+  message: StoredMessage,
+  replay: TakenOver | undefined,
+): z.input<typeof Message> {
   return {
     id: message.id,
     environment: message.environment,
@@ -78,6 +89,7 @@ export function messageView(message: StoredMessage): z.input<typeof Message> {
     state: message.state,
     duplicateOf: message.duplicateOf,
     replayOf: message.replayOf,
+    replay: replay === undefined ? null : { ...replay },
     receivedAt: message.receivedAt.toISOString(),
     // Only while it is failed: a message sent on again after a failure has no error left.
     error: message.state === "failed" ? (message.error ?? null) : null,
@@ -111,6 +123,7 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
       files: output.files.map((file) => ({
         ...file,
         deliveredAt: file.deliveredAt?.toISOString() ?? null,
+        receipt: file.receipt ?? null,
       })),
     })),
     replays: history.replays.map((replay) => ({
@@ -123,6 +136,19 @@ export function historyView(history: History): z.input<typeof MessageHistory> {
         : processingOf(history.transitions),
     ),
     replayedWith: history.replayedWith?.map((ref) => ({ ...ref })) ?? null,
+    acknowledgements: {
+      requested: history.acknowledgements.requested,
+      awaitedSince: history.acknowledgements.awaitedSince?.toISOString() ?? null,
+      count: history.acknowledgements.count,
+      items: history.acknowledgements.items.map((item) => ({
+        ...item,
+        at: item.at.toISOString(),
+        file: { ...item.file },
+        deliveredAt: item.deliveredAt?.toISOString() ?? null,
+        failedAt: item.failedAt?.toISOString() ?? null,
+        error: item.error === null ? null : { ...item.error },
+      })),
+    },
   };
 }
 
@@ -166,8 +192,8 @@ const ListQuery = z.strictObject({
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   state: States.optional(),
   partnerId: z.string().min(1).max(64).optional(),
-  receivedFrom: z.iso.datetime().optional(),
-  receivedTo: z.iso.datetime().optional(),
+  receivedFrom: DateTimeInput.optional(),
+  receivedTo: DateTimeInput.optional(),
   q: z.string().min(1).max(200).optional(),
   limit: z
     .string()
@@ -217,65 +243,116 @@ export function fromInside(request: FastifyRequest): boolean {
   return kind !== 0 && PRIVATE.check(peer, kind === 4 ? "ipv4" : "ipv6");
 }
 
-/** How often one partner's refusals for one reason are noted in the log and the audit log. */
+/** How often the refusals of one partner for one limit are noted. */
 const NOTE_EVERY_MS = 60_000;
+/** And those of what is turned off, which an administrator did and may last for days. */
+const NOTE_CLOSED_EVERY_MS = 3_600_000;
+
+/** A refusal as the log and the audit log note it: codes and ids only. */
+interface Refusal {
+  readonly code: string;
+  readonly environment: string;
+  readonly targetType: "partner" | "endpoint";
+  readonly targetId: string;
+  readonly endpointId: string | null;
+}
 
 /**
- * Runs an intake, and answers a file refused by what its partner may send (#398): 413 for a file
- * too large, 429 with Retry-After for a rate or a quota. The first refusal of a partner for a
- * reason in a minute is noted, a warning in the log and an entry in the audit log, with the codes
- * and ids only; the next ones of that minute are not, or a partner at its limit, and the connectors
- * that try its files again, would fill the audit log the limit protects.
+ * What the intake refuses for a reason that is not the file's: what its partner may send (#398), or
+ * an endpoint or a partner that an administrator turned off. Each is a problem with its code. The
+ * first refusal of a partner for a limit in a minute is noted, a warning in the log and an entry in
+ * the audit log, and that of what is turned off in an hour; the next ones are not, or a partner at
+ * its limit, and the connectors that try its files again, would fill the audit log the limit
+ * protects.
  */
-async function limited<T>(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  environment: string,
-  log: AuditLog | undefined,
-  noted: Map<string, number>,
-  work: () => Promise<T>,
-): Promise<T | FastifyReply> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof PartnerBusy) {
-      reply.header("retry-after", String(error.retryAfterSeconds));
-      return sendProblem(request, reply, 503, { detail: error.message });
-    }
-    if (!(error instanceof PartnerLimitReached)) throw error;
-    const key = JSON.stringify([environment, error.partnerId, error.code]);
-    const now = Date.now();
-    const fresh = now - (noted.get(key) ?? Number.NEGATIVE_INFINITY) >= NOTE_EVERY_MS;
-    const fields = {
-      code: error.code,
-      partnerId: error.partnerId,
-      endpointId: error.endpointId ?? null,
-      environment,
-    };
-    if (!fresh) {
-      request.log.debug(fields, "file refused: a limit of its partner");
-    } else {
-      noted.set(key, now);
-      // Forget the old ones now and then: one entry per partner and reason at most.
-      if (noted.size > 10_000) {
-        for (const [old, at] of noted) if (now - at >= NOTE_EVERY_MS) noted.delete(old);
+class Refusals {
+  readonly #log: AuditLog | undefined;
+  readonly #count = refusalCounter(TOKEN_ENVIRONMENTS);
+  /** When each was last noted: one entry per target and reason. */
+  readonly #noted = new Map<string, number>();
+
+  constructor(log: AuditLog | undefined) {
+    this.#log = log;
+  }
+
+  /**
+   * Runs an intake, and answers what it refuses: 413 for a file too large, 429 with Retry-After
+   * for a rate or a quota, 409 for what is turned off. Undefined: refused, and the answer is given.
+   */
+  async answer<T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    environment: string,
+    work: () => Promise<T>,
+  ): Promise<T | undefined> {
+    try {
+      return await work();
+    } catch (error) {
+      // Never return the reply itself: awaited, it is undefined once it is sent.
+      if (error instanceof PartnerBusy) {
+        reply.header("retry-after", String(error.retryAfterSeconds));
+        sendProblem(request, reply, 503, { code: "PARTNER_BUSY", detail: error.message });
+      } else if (error instanceof IntakeClosed) {
+        await this.#note(request, {
+          code: error.problemCode,
+          environment,
+          targetType: error.problemCode === "ENDPOINT_DISABLED" ? "endpoint" : "partner",
+          targetId: error.targetId,
+          endpointId: error.endpointId ?? null,
+        });
+        sendProblem(request, reply, 409, { code: error.problemCode, detail: error.message });
+      } else if (error instanceof PartnerLimitReached) {
+        this.#count(environment, error.code);
+        await this.#note(request, {
+          code: error.code,
+          environment,
+          targetType: "partner",
+          targetId: error.partnerId,
+          endpointId: error.endpointId ?? null,
+        });
+        if (error.retryAfterSeconds !== undefined) {
+          reply.header("retry-after", String(error.retryAfterSeconds));
+        }
+        sendProblem(request, reply, error.statusCode, { code: error.code, detail: error.message });
+      } else {
+        throw error;
       }
-      request.log.warn(fields, "file refused: a limit of its partner");
+      return undefined;
     }
-    if (fresh && log !== undefined) {
-      await audit(log, request, {
-        action: "message.refused",
-        environment,
-        targetType: "partner",
-        targetId: error.partnerId,
-        outcome: "refused",
-        details: { code: error.code, endpointId: error.endpointId ?? null },
-      });
+  }
+
+  async #note(request: FastifyRequest, refusal: Refusal): Promise<void> {
+    const { code, environment, targetType, targetId, endpointId } = refusal;
+    const key = JSON.stringify([environment, targetType, targetId, code]);
+    const now = Date.now();
+    const closed = code === "ENDPOINT_DISABLED" || code === "PARTNER_INACTIVE";
+    const every = closed ? NOTE_CLOSED_EVERY_MS : NOTE_EVERY_MS;
+    if (now - (this.#noted.get(key) ?? Number.NEGATIVE_INFINITY) < every) {
+      request.log.debug(refusal, "file refused");
+      return;
     }
-    if (error.retryAfterSeconds !== undefined) {
-      reply.header("retry-after", String(error.retryAfterSeconds));
+    this.#noted.set(key, now);
+    // Forget the old ones now and then.
+    if (this.#noted.size > 10_000) {
+      for (const [old, at] of this.#noted) {
+        if (now - at >= NOTE_CLOSED_EVERY_MS) this.#noted.delete(old);
+      }
     }
-    return sendProblem(request, reply, error.statusCode, { detail: error.message });
+    request.log.warn(
+      refusal,
+      closed
+        ? "file refused: its endpoint or its partner is turned off"
+        : "file refused: a limit of its partner",
+    );
+    if (this.#log === undefined) return;
+    await audit(this.#log, request, {
+      action: "message.refused",
+      environment,
+      targetType,
+      targetId,
+      outcome: "refused",
+      details: { code, endpointId },
+    });
   }
 }
 
@@ -304,9 +381,16 @@ export function registerMessageRoutes(
   replayPolicy: ReplayPolicy = NO_REPLAY,
   log?: AuditLog,
   downloadTimeoutMs = DEFAULT_LIMITS.downloadTimeoutMs,
+  /** Files this replica sends at once: the places of its class (admission.ts). */
+  downloadsAtOnce = CONCURRENT_DOWNLOADS,
 ): void {
-  // When each partner's refusals for each reason were last noted (#398).
-  const noted = new Map<string, number>();
+  const refusals = new Refusals(log);
+  /** A message, with the one that took it over when it was replayed. */
+  const viewOf = async (message: StoredMessage) =>
+    messageView(message, (await intake.takenOver([message])).get(message.id));
+  /** The answer to a file: one just recorded was replayed by nobody, which needs no query. */
+  const answerOf = async ({ message, replayed }: { message: StoredMessage; replayed: boolean }) =>
+    replayed ? viewOf(message) : messageView(message, undefined);
   // POST /messages: files of a token in a minute, and the uploads this replica is receiving.
   const perToken = app.createRateLimit({
     max: UPLOADS_PER_MINUTE,
@@ -315,11 +399,7 @@ export function registerMessageRoutes(
   });
   // The files this replica is receiving, and those it is sending.
   const uploads = new Places(CONCURRENT_UPLOADS, CONCURRENT_UPLOADS_PER_TOKEN);
-  const downloads = new Places(
-    CONCURRENT_DOWNLOADS,
-    CONCURRENT_DOWNLOADS_PER_TOKEN,
-    downloadTimeoutMs,
-  );
+  const downloads = new Places(downloadsAtOnce, CONCURRENT_DOWNLOADS_PER_TOKEN, downloadTimeoutMs);
   const download = async (request: FastifyRequest, reply: FastifyReply) => {
     if (!downloads.take(request, reply, { replica: "sends", token: "receives" })) return reply;
   };
@@ -380,18 +460,14 @@ export function registerMessageRoutes(
   // Loaded with the application (app.ready or the first request), like any Fastify plugin.
   void app.register((scope, _options, done) => {
     scope.removeAllContentTypeParsers();
-    scope.addContentTypeParser(
-      "*",
-      { parseAs: "buffer", bodyLimit: INTAKE_LIMIT_BYTES },
-      (_request, body, done) => done(null, body),
-    );
+    // Not read here: the intake writes it to the archive as it comes.
+    scope.addContentTypeParser("*", (_request, body, done) => done(null, body));
     const api = scope.withTypeProvider<ZodTypeProvider>();
 
     api.post(
       "/messages",
       {
-        config: { access: "operator" },
-        bodyLimit: INTAKE_LIMIT_BYTES,
+        config: { access: "operator", assistant: true, readsBody: true },
         schema: {
           querystring: IntakeQuery,
           headers: IntakeHeaders,
@@ -404,37 +480,44 @@ export function registerMessageRoutes(
             const refused = mayNamePartner(request, environment);
             if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
           }
-          // Whatever the query, which is checked once the body is read: a file is up to 50 MiB,
-          // read whole, so a replica takes a few at once, a token a part of them, and uploads have
-          // a rate of their own per token (#469).
+          if (Number(request.headers["content-length"] ?? 0) > INTAKE_LIMIT_BYTES) {
+            return sendProblem(request, reply, 413, {
+              code: "FILE_TOO_LARGE",
+              detail: `A file may have ${INTAKE_LIMIT_BYTES} bytes at most.`,
+            });
+          }
+          // A file is up to 50 MiB, written to the archive as it comes: a replica takes a few at
+          // once, a token a part of them, and uploads have a rate of their own per token (#469).
           if (!uploads.take(request, reply, { replica: "receives", token: "sends" })) return reply;
           const rate = await perToken(request);
           if (!rate.isAllowed && rate.isExceeded) {
             reply.header("retry-after", String(rate.ttlInSeconds));
             return sendProblem(request, reply, 429, {
+              code: "RATE_LIMITED",
               detail: `A token may send ${UPLOADS_PER_MINUTE} files a minute to the api. Retry in ${rate.ttlInSeconds} seconds.`,
             });
           }
         },
       },
       async (request, reply) => {
-        const bytes = request.body;
-        if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
-          return sendProblem(request, reply, 400, {
-            detail: "The body must be the file: it is empty.",
-          });
-        }
-        const result = await limited(request, reply, request.query.environment, log, noted, () =>
+        // Fastify gives no body for a request that announces none.
+        if (!(request.body instanceof Readable)) throw new EmptyFile();
+        const body = request.body;
+        const announced = request.headers["content-length"];
+        const receiving = refusals.answer(request, reply, request.query.environment, () =>
           intake.receive({
             environment: request.query.environment,
             partnerId: request.query.partnerId,
             fileName: request.query.fileName,
             idempotencyKey: request.headers["idempotency-key"],
             traceparent: traceparentOf(request.traceContext),
-            bytes,
+            bytes: body,
+            size: announced === undefined ? undefined : Number(announced),
+            whileReading: (read) => whileReading(request, read),
           }),
         );
-        if (!("message" in result)) return result;
+        const result = await uploads.during(request, receiving);
+        if (result === undefined) return reply;
         request.log.info(
           {
             messageId: result.message.id,
@@ -446,7 +529,7 @@ export function registerMessageRoutes(
         );
         await recordReceived(request, result, "upload");
         reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-        return messageView(result.message);
+        return answerOf(result);
       },
     );
     done();
@@ -474,7 +557,7 @@ export function registerMessageRoutes(
         const refused = mayNamePartner(request, file.environment);
         if (refused !== undefined) return sendProblem(request, reply, 403, { detail: refused });
       }
-      const result = await limited(request, reply, file.environment, log, noted, () =>
+      const result = await refusals.answer(request, reply, file.environment, () =>
         intake.receiveArchived({
           environment: file.environment,
           sha256: file.archiveSha256,
@@ -487,14 +570,14 @@ export function registerMessageRoutes(
           traceparent: traceparentOf(request.traceContext),
         }),
       );
-      if (!("message" in result)) return result;
+      if (result === undefined) return reply;
       request.log.info(
         { messageId: result.message.id, state: result.message.state, replayed: result.replayed },
         "archived message recorded",
       );
       await recordReceived(request, result, "archive");
       reply.code(result.replayed ? 200 : 201).header("location", `messages/${result.message.id}`);
-      return messageView(result.message);
+      return answerOf(result);
     },
   );
 
@@ -516,7 +599,11 @@ export function registerMessageRoutes(
         before: query.cursor,
         limit: query.limit === undefined ? 50 : Number(query.limit),
       });
-      return { items: page.items.map(messageView), nextCursor: page.nextCursor };
+      const replays = await intake.takenOver(page.items);
+      return {
+        items: page.items.map((message) => messageView(message, replays.get(message.id))),
+        nextCursor: page.nextCursor,
+      };
     },
   );
 
@@ -604,7 +691,7 @@ export function registerMessageRoutes(
           : await intake.file(message.id, request.params.sha256);
       if (file === undefined) {
         return sendProblem(request, reply, 404, {
-          detail: "This message has no document or output file with this SHA-256.",
+          detail: "This message has no document, output file or acknowledgement with this SHA-256.",
         });
       }
       return sendFile(reply, file.name, file);
@@ -612,13 +699,17 @@ export function registerMessageRoutes(
   );
 
   /**
-   * Who may replay in an environment, decided for #98 on 2026-12-04: operators in test, admins of
-   * production there. The reason of a refusal, or undefined.
+   * Who may replay, or send a CONTRL again, in an environment, decided for #98 on 2026-12-04:
+   * operators in test, admins of production there. The reason of a refusal, or undefined.
    */
-  const roleRefusal = (request: FastifyRequest, environment: string): string | undefined => {
+  const roleRefusal = (
+    request: FastifyRequest,
+    environment: string,
+    what = "A message of production is replayed",
+  ): string | undefined => {
     const role = request.token?.role ?? "viewer";
     return replayPolicy.isProduction(environment) && !roleAllows(role, "admin")
-      ? `A message of production is replayed by an admin of production; the token has the ${role} role.`
+      ? `${what} by an admin of production; the token has the ${role} role.`
       : undefined;
   };
 
@@ -634,7 +725,7 @@ export function registerMessageRoutes(
     request: FastifyRequest,
     order: ReplayOrder,
     outcome: "success" | "refused",
-    details: Record<string, string | null>,
+    details: Record<string, string | boolean | null>,
   ) =>
     log === undefined
       ? undefined
@@ -648,6 +739,9 @@ export function registerMessageRoutes(
             // "flow": the versions of the message's flow, when they could not be read.
             versions: order.mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow",
             reason: order.reason ?? null,
+            ...(order.deliverAgain === true ? { deliverAgain: true } : {}),
+            ...(order.newOrders === true ? { newOrders: true } : {}),
+            ...(order.flowId === undefined ? {} : { flowId: order.flowId }),
             ...details,
           },
         });
@@ -661,7 +755,18 @@ export function registerMessageRoutes(
     asked: ReplayOrder,
   ): Promise<{ message: StoredMessage; replayed: boolean }> => {
     let order = asked;
+    let { flowId } = asked;
     try {
+      // Each is looked at before its orders are delivered: a list of them is not.
+      if (order.amongOthers) {
+        const message = await intake.get(order.id);
+        if (message?.environment === order.environment && message.state === "duplicate") {
+          throw new ReplayRefused(
+            409,
+            "A duplicate is replayed by itself, once its orders are known to be new.",
+          );
+        }
+      }
       if (order.mappings === undefined) {
         // A retry of a replay already made gives it back, whatever the flow runs now.
         const earlier = await intake.earlierReplay(
@@ -670,8 +775,15 @@ export function registerMessageRoutes(
           order.idempotencyKey,
         );
         if (earlier !== undefined) return { message: earlier, replayed: true };
-        const mappings = await intake.flowVersions(order.environment, order.id, replayPolicy);
-        order = { ...order, mappings };
+        const handled = await intake.flowVersions(
+          order.environment,
+          order.id,
+          replayPolicy,
+          order.flowId,
+        );
+        order = { ...order, mappings: handled.mappings };
+        // The one they were read from, whatever is created or disabled meanwhile.
+        flowId = handled.flowId ?? undefined;
       }
       const result = await intake.replay(
         {
@@ -679,6 +791,9 @@ export function registerMessageRoutes(
           messageId: order.id,
           mappings: order.mappings ?? [],
           reason: order.reason,
+          deliverAgain: order.deliverAgain,
+          newOrders: order.newOrders,
+          flowId,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
           traceparent: traceparentOf(request.traceContext),
@@ -700,7 +815,7 @@ export function registerMessageRoutes(
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/:id/replay",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({
           environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
@@ -721,6 +836,9 @@ export function registerMessageRoutes(
         id,
         mappings: request.body.mappings,
         reason: request.body.reason,
+        deliverAgain: request.body.deliverAgain,
+        newOrders: request.body.newOrders,
+        flowId: request.body.flowId,
         idempotencyKey: request.headers["idempotency-key"],
       };
       const refusal = roleRefusal(request, environment);
@@ -730,14 +848,76 @@ export function registerMessageRoutes(
       }
       const { message, replayed } = await replayOne(request, order);
       reply.code(replayed ? 200 : 201);
-      return messageView(message);
+      return viewOf(message);
+    },
+  );
+
+  /** Why a CONTRL is not sent again. */
+  const NOT_SENT_AGAIN = {
+    "not-failed":
+      "The delivery of this acknowledgement was not given up: it is under way, or the partner has it.",
+    "no-job":
+      "The delivery of this acknowledgement is no longer in the dead-letter queue of the connectors: it was sent again, or removed, by hand.",
+  } as const;
+
+  app.withTypeProvider<ZodTypeProvider>().post(
+    "/environments/:environment/messages/:id/acknowledgements/:sha256/resend",
+    {
+      config: { access: "operator" },
+      schema: {
+        params: z.strictObject({
+          environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+          id: z.string(),
+          sha256: z.string().regex(/^[0-9a-f]{64}$/),
+        }),
+        response: { 200: MessageAcknowledgements },
+      },
+    },
+    async (request, reply) => {
+      const { environment, id, sha256 } = request.params;
+      const audited = (outcome: "success" | "refused", details: Record<string, string>) =>
+        log === undefined
+          ? undefined
+          : audit(log, request, {
+              action: "message.resend-acknowledgement",
+              environment,
+              targetType: "message",
+              targetId: id,
+              outcome,
+              details: { sha256, ...details },
+            });
+      const unknown = () =>
+        sendProblem(request, reply, 404, {
+          detail: "This message sent no acknowledgement with this SHA-256.",
+        });
+      if (!MESSAGE_ID.test(id)) return unknown();
+      const refusal = roleRefusal(
+        request,
+        environment,
+        "An acknowledgement of production is sent again",
+      );
+      if (refusal !== undefined) {
+        await audited("refused", { refusal: "role" });
+        return sendProblem(request, reply, 403, { detail: refusal });
+      }
+      const outcome = await intake.resendAcknowledgement(environment, id, sha256);
+      if (outcome === "unknown") return unknown();
+      if (outcome !== "sent") {
+        await audited("refused", { refusal: outcome });
+        return sendProblem(request, reply, 409, { detail: NOT_SENT_AGAIN[outcome] });
+      }
+      await audited("success", {});
+      const history = await intake.history(id);
+      // Removed by retention between the two: there is nothing left to show.
+      if (history === undefined) return unknown();
+      return historyView(history).acknowledgements;
     },
   );
 
   app.withTypeProvider<ZodTypeProvider>().post(
     "/environments/:environment/messages/replays",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: {
         params: z.strictObject({ environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/) }),
         headers: BulkHeaders,
@@ -752,12 +932,13 @@ export function registerMessageRoutes(
       if (!limit.isAllowed && limit.isExceeded) {
         reply.header("retry-after", String(limit.ttlInSeconds));
         return sendProblem(request, reply, 429, {
+          code: "RATE_LIMITED",
           detail: `A token asks for ${BULK_REPLAYS_PER_MINUTE} bulk replays a minute at most. Try again in ${limit.ttlInSeconds} s.`,
         });
       }
       const { environment } = request.params;
       const key = request.headers["idempotency-key"];
-      const { mappings, reason } = request.body;
+      const { mappings, reason, deliverAgain } = request.body;
       // The same message twice in one action is replayed once.
       const ids = [...new Set(request.body.messageIds)];
       const versions = mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow";
@@ -770,7 +951,13 @@ export function registerMessageRoutes(
               targetType: "messages",
               targetId: key,
               outcome,
-              details: { versions, reason: reason ?? null, messageIds: ids, ...details },
+              details: {
+                versions,
+                reason: reason ?? null,
+                ...(deliverAgain === undefined ? {} : { deliverAgain }),
+                messageIds: ids,
+                ...details,
+              },
             });
       const refusal = roleRefusal(request, environment);
       if (refusal !== undefined) {
@@ -788,13 +975,16 @@ export function registerMessageRoutes(
               id,
               mappings,
               reason,
+              deliverAgain: deliverAgain?.includes(id),
               idempotencyKey: `${key}:${id}`,
+              amongOthers: true,
             });
             items.push({
               messageId: id,
               outcome: replayed ? "already-replayed" : "replayed",
               replayId: message.id,
               status: null,
+              code: null,
               detail: null,
             });
           } catch (error) {
@@ -804,6 +994,7 @@ export function registerMessageRoutes(
               outcome: "refused",
               replayId: null,
               status: error.statusCode,
+              code: error.problemCode ?? null,
               detail: error.message,
             });
           }
@@ -848,7 +1039,7 @@ export function registerMessageRoutes(
       if (message === undefined || !visible(request, message.environment)) {
         return sendProblem(request, reply, 404, { detail: "There is no message with this id." });
       }
-      return messageView(message);
+      return viewOf(message);
     },
   );
 }
@@ -867,6 +1058,14 @@ interface ReplayOrder {
     | readonly { readonly mappingId: string; readonly version: number }[]
     | undefined;
   readonly reason: string | undefined;
+  /** Whether the file may be delivered again, when it was already. */
+  readonly deliverAgain: boolean | undefined;
+  /** Whether the orders of a duplicate are new. */
+  readonly newOrders?: boolean | undefined;
+  /** The flow that handles it, for a message that had none. */
+  readonly flowId?: string | undefined;
+  /** One of the messages of a bulk replay. */
+  readonly amongOthers?: true;
   readonly idempotencyKey: string | undefined;
 }
 

@@ -67,7 +67,12 @@ flowchart LR
   ([versions to bump together](development.md#versions-to-bump-together)), then typecheck and tests
   of the shared packages, including the checks of the files in `contracts/`, of the Compose files,
   the scripts and the runbook, of the examples against the sample corpus, and the tokenizer tests
-  against `samples/`. It runs on every pull request too: its tests read nearly the whole tree.
+  against `samples/`. Among them, 400 seeds of the [simulation](../packages/simulation/README.md) of
+  the message pipeline, always the same ones, so that a pull request fails for its own change only.
+  Other seeds are for a longer run, by hand
+  (`node packages/simulation/src/main.ts --from 1000000 --runs 1000000 --seconds 3600`); a nightly one
+  would start from the number of its run, file what it finds, and is not enabled. This job runs on
+  every pull request too: its tests read nearly the whole tree.
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
@@ -159,6 +164,10 @@ for each pull request.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
+
+- **An assistant** (its own job and stack, every night and by hand): `e2e/assistant.sh` puts a partner
+  in place through the tools of the MCP server alone, from its specification to orders in the ERP's
+  folder ([remote MCP server](mcp-remote.md)).
 
 The report, with the transitions of the messages, goes to the summary of the job. Run by hand
 with a number in **measure**, it also measures the chain (`e2e/measure.sh`, see

@@ -80,7 +80,9 @@ cosign is installed, and never that of an image, so check those by hand
   to `.env` (`LIBREDI_DIGEST_API` and the others, and the version they are those of,
   `LIBREDI_DIGESTS_OF`), and every `docker compose` in the folder runs them. So never change
   `LIBREDI_VERSION` by hand: it changes the name and not the images. `--upgrade` checks the new images
-  first. Running the script again for the same release keeps the digests it checked.
+  first. Nor export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`. Running the script again for the
+  same release keeps the digests it checked.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
@@ -141,7 +143,10 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--email <address>` | The address Let's Encrypt writes to before a certificate expires |
 | `--sftp` | Also starts the SFTP gateway for partners |
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
+| `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
 | `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
@@ -333,7 +338,7 @@ none, with a warning at start): a production endpoint is a second entry, with
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
 printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of its
 own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of those
-users every 5 minutes (`interval`); until step 5 makes that folder, the connectors' log says once
+users every minute (`interval`); until step 5 makes that folder, the connectors' log says once
 that the gateway has no in folder of this user (`SFTPGO_NO_IN_FOLDER`). `erp-orders`
 is the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
@@ -363,14 +368,17 @@ rules that hand every file uploaded under `in/`, or renamed into it, to the conn
 move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
 
 ```bash
-scripts/sftp-gateway.sh rules
-scripts/sftp-gateway.sh user retail --key ~/retail.pub     # --address 198.51.100.10/32, when it has one
+scripts/sftp-gateway.sh rules --keep-processed 30          # days a file already taken stays on the gateway
+scripts/sftp-gateway.sh user retail --key ~/retail.pub --quota 5    # --address 198.51.100.10/32, when it has one
 ```
 
 `~/retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only, from its addresses when `--address` gives them
-(once for each), with two sessions at once at most (`--sessions`). It uploads into `in/`, made for
+(once for each), with two sessions at once at most (`--sessions`), and with files of 50 MiB at most
+that hold in 5 GB in all (`--quota`), a bound to what it takes of the disk; the copies of its files
+go after 30 days (`--keep-processed`), which frees its quota
+([the gateway's disk](sftp-gateway.md#the-gateways-disk)). It uploads into `in/`, made for
 it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
 `.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
 file that is still in `in/`: it is there for a fraction of a second, and its client gets an error
@@ -599,7 +607,8 @@ start:
    version needs. The old version keeps running.
 2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
    on the database of the running stack, reading only. When one lists something, it stops there,
-   with what to fix, and the old version keeps running: fix it, then run the same command again.
+   with what to fix, and the old version keeps running: fix it, then run the same command again
+   (`--accept-checks` goes on when all of it is past and cannot be fixed).
 3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
@@ -614,14 +623,14 @@ start:
    the jobs that waited in the queues go on.
 
 An older release than the one installed is refused: its images would run on a database that the
-newer one migrated forward. Going back is a restore of the backup of the older version
-([upgrades](upgrades.md)), then `--allow-downgrade`.
+newer one migrated forward. Going back is a restore of the backup of the older version, which sets
+the newer database aside, then `--allow-downgrade`
+([rolling back](upgrades.md#rolling-back)).
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
-backing up twice. To go back to the earlier version, restore that backup into a fresh database of
-the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
-the new version has run for a while.
+backing up twice. Keep the backup until the new version has run for a while: it is the way back to
+the earlier one ([rolling back](upgrades.md#rolling-back)).
 
 ## Everyday commands
 
@@ -668,11 +677,12 @@ What runs, and how it is protected:
 
 **One installation per machine**, as it comes: `compose.yaml` names its Compose project
 `libredi`, so a second installation in another folder would take over the first one's containers
-and volumes. To run two (a test one beside production, say), give the second its own project
-name and ports in its `.env` before its first start: `COMPOSE_PROJECT_NAME=libredi-test`, and
-another `LIBREDI_PORT` (and `LIBREDI_SFTP_PORT` with `--sftp`; only one of them can answer on 80
-and 443 with `--domain`). The scripts run `docker compose` in their folder, so they follow its
-`.env`, `COMPOSE_PROJECT_NAME` included.
+and volumes, and the script refuses it. To run two (a test one beside production, say), install the
+second with a project name and a port of its own: `--dir ~/libredi-test --project libredi-test
+--port 8081`. For an SFTP gateway of its own, set another `LIBREDI_SFTP_PORT` in its `.env` after that,
+then run the script again with `--sftp`; only one of them can answer on 80 and 443 with `--domain`.
+`.env` keeps the name (`COMPOSE_PROJECT_NAME`), which the scripts follow, since they run
+`docker compose` in their folder. It cannot change afterwards: the volumes, and so the data, go by it.
 
 To run it from a clone instead, for development: `scripts/init-env.sh`, then
 `docker compose up --build --wait` ([development](development.md)); or
