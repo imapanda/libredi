@@ -35,6 +35,8 @@ export const flowsFr: FlowsMessages = {
   "flowForm.need.format": "il n’a pas de format de l’ERP",
   "flowForm.need.formatRead":
     "il lit les fichiers de l’ERP, qui sont en CSV ou à largeur fixe seulement",
+  "flowForm.need.source":
+    "il n’a pas de point d’échange source\u00A0: un fichier de l’ERP trouve son flux par le point d’échange d’où il vient",
   "flowForm.need.destination": "il n’a pas de point d’échange de destination",
   "flowForm.need.destinationName":
     "le nom de son point d’échange de destination n’est pas de ceux que prennent les connecteurs\u00A0: lettres minuscules, chiffres, points, tirets et tirets bas",

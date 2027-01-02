@@ -39,9 +39,19 @@ On every page:
 - **The environment** chosen on a page is the one of the next pages, in this tab.
 - **What was read stays** when it cannot be read again: a list keeps what was loaded and chosen in
   it, and says that it may be out of date.
+- **A long list** of partners, endpoints or flows (more than 10) has a field that finds lines by
+  name, by identifier, by partner or by message, without case nor accents, and shows a hundred
+  lines at a time.
 - **The times** are those of the browser, whose zone the foot of the page gives; the alerts sent by
   email or webhook give theirs in UTC.
-- **Signing out** of a token kept on the device signs out the other tabs that had it.
+- **Signing out** of a token kept on the device signs out the other tabs that had it; of a token of
+  one tab, that tab only.
+- **A form that was changed** (a partner, an endpoint, a flow, the alert settings) asks before it is
+  left for a link, another environment or the sign-out. Only the fields you changed are saved: the
+  others stay as they are now, even when someone changed them while the form was open. The settings
+  of an endpoint or a flow count as one field.
+- **An error of a page** stops that page only: it says so, with a button to load it again, and the
+  navigation goes on working.
 
 An error of the API itself gives the id of the request: the log lines of the API have
 it (`reqId`), so the cause can be found in them.
@@ -167,7 +177,7 @@ Everyone sees it; a token sees only the messages of its environments (#122).
 - **Why it failed**: the error the worker recorded, in plain language, with its code. When the
   file failed validation, *See where in the file* opens the file at its problems. It says what to
   do: fix the cause, then replay the message, since the same file sent again is only recorded as
-  a `duplicate` of it. A file some of whose interchanges were processed before
+  a `duplicate` of it. A file one of whose interchanges was processed before, or is in it twice
   (`INTERCHANGE_RECEIVED_ALREADY`) is the exception: a replay would deliver those again, so the page
   asks the partner for the new ones, and the replay has to be confirmed. A file refused for its
   sender (`SENDER_NOT_PARTNER`) also shows the sender its interchanges name (UNB, with its
@@ -296,9 +306,11 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 - *Change*, on a row, changes all of it but the partner, the direction and the message.
 - **What a flow still needs** is said in the form and in the list: a flow may be saved before it has
   everything, and the worker fails the messages of a flow it cannot run
-  (`FLOW_NOT_CONFIGURED`).
-- *Disable* stops a flow of test, after a question: its messages fail until it is enabled again,
-  then are replayed. The list shows which flows are disabled.
+  (`FLOW_NOT_CONFIGURED`). An outbound flow needs its source endpoint too: a file of the ERP finds
+  its flow by the endpoint it comes through.
+- *Disable* stops a flow of test, after a question: the files received until it is enabled again
+  are recorded without a flow and fail, and cannot be replayed afterwards (#680). The list shows
+  which flows are disabled.
 - **In production, flows are never edited**: they arrive by promotion from test. To stop what a
   partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files received
   through it are refused and set aside, and have to be released once it is enabled again
@@ -309,8 +321,9 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, then what changes in each mapping: its fields, with their confidence, each
-   entry of its lookup tables, its fixtures, its notes and the rest. A flow not yet in
+   and their versions, then what changes in each mapping: its fields, with their confidence
+   and their order (the one of the output), each entry of its lookup tables, its fixtures, its
+   notes and the rest. A flow not yet in
    production is created by the promotion. A version that cannot be loaded is said, and the
    flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
@@ -328,6 +341,7 @@ nothing on the server.
 - *Open a mapping file* (a `.mapping.yaml`) or *Open the example*, then *Download* when it is done.
   While there are changes that were not downloaded, the console asks before another mapping is
   opened, another page is shown or you sign out, and the browser asks before the tab is closed.
+  The text of a fixture that is not valid JSON yet is such a change: it is not in the download.
   The editor does not save to the API: the API stores mappings and their versions (`/mappings`),
   and `libredi flow import` creates them from a flow's folder
   ([partner onboarding](partner-onboarding.md)), so put the downloaded file in the flow's folder

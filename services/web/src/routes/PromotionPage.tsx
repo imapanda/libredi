@@ -2,7 +2,7 @@ import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import { BusyButton } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
@@ -59,10 +59,16 @@ export function PromotionPage() {
     queryFn: () => api.listPartners({ params: { environment: "production" } }),
     enabled: hasProduction,
   });
-  const partnerName = (flow: { partnerId: string }) =>
-    [...(testPartners.data?.items ?? []), ...(productionPartners.data?.items ?? [])].find(
-      (partner) => partner.id === flow.partnerId,
-    )?.name ?? flow.partnerId;
+  const names = useMemo(
+    () =>
+      new Map(
+        [testPartners.data, productionPartners.data].flatMap((data) =>
+          (data?.items ?? []).map(({ id: of, name }) => [of, name] as const),
+        ),
+      ),
+    [testPartners.data, productionPartners.data],
+  );
+  const partnerName = (flow: { partnerId: string }) => names.get(flow.partnerId) ?? flow.partnerId;
   // The gate of the promotion, run by the api without promoting: admins see it at once.
   const check = useQuery({
     queryKey: ["promotion-check", id],
@@ -226,8 +232,8 @@ export function PromotionPage() {
           );
         }
         const changes = compareMappingFields(old, after);
-        // All of a mapping that production does not have is new: its fields are enough to read.
-        const parts = old === undefined ? [] : compareMappingParts(old, after);
+        // All of a mapping that production's flow does not have is new, its tables included.
+        const parts = compareMappingParts(old ?? {}, after);
         return (
           <section key={step.mappingId} aria-label={t("promotion.fieldsOf", { name })}>
             <h3>

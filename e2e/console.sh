@@ -28,6 +28,10 @@ echo "The console in a browser (E2E_CONSOLE)..."
 export LIBREDI_HOSTS="proxy localhost 127.0.0.1"
 export LIBREDI_PORT
 LIBREDI_PORT=$(free_port)
+# A browser run by a program is faster than the people the limit of the proxy is set for
+# (100 requests in 5 s from one address): three specs in five seconds, each signing in, meet it.
+# scripts/check-proxy.sh checks the limit.
+export LIBREDI_PROXY_RATE_EVENTS=1000
 compose build --quiet web mcp proxy
 compose up --detach --wait proxy
 

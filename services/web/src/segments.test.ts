@@ -21,6 +21,25 @@ describe("splitSegments", () => {
     expect(segments.map((segment) => segment.text)).toEqual(["UNA:+.? !", "UNB+A?!B+C!", "UNZ+1!"]);
   });
 
+  it("follows the service characters of each interchange, as the tokenizer does", () => {
+    const file = "UNA:+.? !UNB+A'A!UNZ+1!\r\nUNA:+.# ~UNB+B#~!~UNZ+1~\nUNB+C!C'UNZ+1'";
+    const segments = splitSegments(utf8(file));
+    expect(segments.map((segment) => segment.text)).toEqual([
+      "UNA:+.? !",
+      "UNB+A'A!",
+      "UNZ+1!",
+      "UNA:+.# ~",
+      "UNB+B#~!~",
+      "UNZ+1~",
+      // Without a UNA, the default ones again.
+      "UNB+C!C'",
+      "UNZ+1'",
+    ]);
+    for (const { text, offset } of segments) {
+      expect(file.slice(offset, offset + text.length)).toBe(text);
+    }
+  });
+
   it("counts offsets in bytes, keeps a last segment without terminator, and stops at the limit", () => {
     const segments = splitSegments(utf8("NAD+BY+Été'FTX+AAI+x"), 10);
     expect(segments).toEqual([

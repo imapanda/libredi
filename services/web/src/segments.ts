@@ -51,11 +51,11 @@ const MOST_CHARACTERS = 10_000;
 
 /**
  * Splits an EDIFACT file after each segment terminator, as the UNA service string advice says
- * (default `'`, release character `?`): this is a view, not a parse. Line breaks between segments
- * are dropped. Offsets count the bytes of the file as received, whatever its character set, as the
- * problems of the validator and of the worker do (#588): an accented character is one byte of a
- * Latin-1 file, and two of a UTF-8 one. Only the beginning of a large file is read, as far as the
- * rows asked for go.
+ * (default `'`, release character `?`), which each interchange may have: this is a view, not a
+ * parse. Line breaks between segments are dropped. Offsets count the bytes of the file as received,
+ * whatever its character set, as the problems of the validator and of the worker do (#588): an
+ * accented character is one byte of a Latin-1 file, and two of a UTF-8 one. Only the beginning of a
+ * large file is read, as far as the rows asked for go.
  */
 export function splitSegments(bytes: Uint8Array, limit = 5000): DisplaySegment[] {
   for (let size = FIRST_READ; ; size *= 4) {
@@ -72,10 +72,8 @@ function splitStart(bytes: Uint8Array, more: boolean, limit: number): DisplaySeg
   const { text, utf8 } = decode(bytes.subarray(mark), more);
   const encoder = new TextEncoder();
   const sizeOf = (part: string) => (utf8 ? encoder.encode(part).length : part.length);
-  const first = text.search(/[^\r\n]/);
-  const una = text.startsWith("UNA", first) && text.length >= first + 9 ? first : undefined;
-  const release = una === undefined ? "?" : text[una + 6];
-  const terminator = una === undefined ? "'" : text[una + 8];
+  let release: string | undefined = "?";
+  let terminator: string | undefined = "'";
   const segments: DisplaySegment[] = [];
   let start = 0;
   let offset = mark;
@@ -91,16 +89,37 @@ function splitStart(bytes: Uint8Array, more: boolean, limit: number): DisplaySeg
     }
     offset += skipped + sizeOf(shown);
   };
+  /** Where the segment being read begins, after the line breaks before it; undefined until then. */
+  let begun: number | undefined;
   for (let i = 0; i < text.length && segments.length < limit; i++) {
     const char = text[i];
-    if (una !== undefined && i < una + 8) continue;
-    if (char === release && release !== " " && i !== (una ?? -9) + 8) {
+    if (begun === undefined) {
+      if (char === "\r" || char === "\n") continue;
+      begun = i;
+      // Each interchange of a file may have its own service characters.
+      if (text.startsWith("UNA", i) && text.length >= i + 9) {
+        release = text[i + 6];
+        terminator = text[i + 8];
+        i += 8;
+        push(text.slice(start, i + 1));
+        start = i + 1;
+        begun = undefined;
+        continue;
+      }
+    }
+    if (char === release && release !== " ") {
       i++;
       continue;
     }
-    if (char === terminator || i === (una ?? -9) + 8) {
+    if (char === terminator) {
+      // The next interchange has the default ones again, unless it says others.
+      if (text.startsWith("UNZ", begun)) {
+        release = "?";
+        terminator = "'";
+      }
       push(text.slice(start, i + 1));
       start = i + 1;
+      begun = undefined;
     }
   }
   if (!more && segments.length < limit) push(text.slice(start));

@@ -156,6 +156,9 @@ describe("a flow and its form (#734)", () => {
       "formatRead",
       "envelope",
     ]);
+    // A partner's file finds its flow by the partner; a file of the ERP, by its endpoint only.
+    expect(need(outbound, { sourceEndpointId: null })).toEqual(["source"]);
+    expect(need(inbound, { sourceEndpointId: null })).toEqual([]);
     // What only an inbound flow needs, and the reverse.
     expect(need(outbound, { acknowledgement: "contrl" })).toEqual([]);
   });
@@ -168,6 +171,7 @@ describe("a flow and its form (#734)", () => {
       const settings = Object.fromEntries(
         Object.entries({ ...base.settings, ...patch }).filter(([, value]) => value !== null),
       );
+      // The worker has the file by then: the intake looked at the source, to find the flow.
       const needs = needsOf(
         {
           ...base,
@@ -176,7 +180,7 @@ describe("a flow and its form (#734)", () => {
           destinationEndpointId: destination === null ? null : "3",
         },
         () => destination ?? undefined,
-      );
+      ).filter((need) => need !== "source");
       expect(needs.length === 0, needs.join(", ")).toBe(runs);
     },
   );

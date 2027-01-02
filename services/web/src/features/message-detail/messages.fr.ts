@@ -18,7 +18,7 @@ export const detailFr: DetailMessages = {
   "detail.failure.fileProblem":
     "Le problème est dans le fichier lui-même\u00A0: un rejeu échouerait de la même façon. Demandez au partenaire un fichier corrigé, qui arrivera comme un nouveau message.",
   "detail.failure.partlyReceived":
-    "Le fichier mélange des interchanges déjà traités et de nouveaux. Ne le rejouez pas\u00A0: un rejeu traite tout le fichier, et livre les premiers une seconde fois. Demandez au partenaire les nouveaux interchanges dans un fichier à part, qui arrive comme un nouveau message.",
+    "Un interchange de ce fichier a déjà été traité, ou y figure deux fois. Ne le rejouez pas\u00A0: un rejeu traite tout le fichier, et livre cet interchange une seconde fois. Demandez au partenaire les nouveaux interchanges, une fois chacun, dans un fichier à part, qui arrivera comme un nouveau message.",
   "detail.failure.sendersReading": "Lecture de l’expéditeur dans le fichier…",
   "detail.failure.sendersUnread":
     "L’expéditeur n’a pas pu être lu dans le fichier ici\u00A0: voyez son segment UNB dans le fichier.",

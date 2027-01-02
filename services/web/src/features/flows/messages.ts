@@ -42,6 +42,8 @@ export const flowsEn = {
   "flowForm.need.version": "its message version is not a directory such as D.96A",
   "flowForm.need.format": "it has no ERP format",
   "flowForm.need.formatRead": "it reads the ERP's files, which are CSV or fixed width only",
+  "flowForm.need.source":
+    "it has no source endpoint: a file of the ERP finds its flow by the endpoint it comes through",
   "flowForm.need.destination": "it has no destination endpoint",
   "flowForm.need.destinationName":
     "the name of its destination endpoint is not one the connectors take: lowercase letters, digits, dots, dashes and underscores",

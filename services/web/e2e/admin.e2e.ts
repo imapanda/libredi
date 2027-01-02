@@ -116,6 +116,7 @@ test("a flow is created with what the worker needs, and changed", async ({ page 
   await form.getByLabel("Direction").selectOption({ label: "Outbound" });
   await form.getByLabel("Message type").fill("INVOIC");
   await form.getByLabel("Association code (optional)").fill(RUN.toUpperCase());
+  await form.getByLabel("Source endpoint").selectOption({ label: "erp-despatch" });
   await form.getByLabel("Destination endpoint").selectOption({ label: "partner-in" });
   const mapping = (number: number) =>
     form

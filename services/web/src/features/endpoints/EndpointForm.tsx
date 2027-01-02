@@ -1,11 +1,13 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { changesOf } from "../../changes.ts";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { useSession } from "../../session.tsx";
+import { useFormGuard } from "../../unsaved.ts";
 import { useEndpointsText } from "./messages.ts";
 import {
   draftOf,
@@ -355,6 +357,9 @@ export function EndpointForm({
   const [draft, setDraft] = useState<SettingsDraft>(() => draftOf(kind, endpoint?.settings ?? {}));
   const [problem, setProblem] = useState<SettingsProblem | undefined>(undefined);
 
+  const held = { name, kind, partnerId, enabled, draft };
+  const keep = useFormGuard(held);
+
   const form = useRef<HTMLFormElement>(null);
   const focusNext = useFocusNext();
   // The focus goes to the control of the problem, which is read with it.
@@ -370,22 +375,26 @@ export function EndpointForm({
   }, [added]);
 
   const save = useMutation({
-    mutationFn: (settings: Settings) =>
-      endpoint === undefined
-        ? api.createEndpoint({
-            params: { environment },
-            body: {
-              name: name.trim(),
-              kind,
-              partnerId: partnerId === "" ? null : partnerId,
-              settings,
-            },
-          })
-        : api.updateEndpoint({
-            params: { environment, id: endpoint.id },
-            body: { name: name.trim(), settings, enabled },
-          }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["endpoints", environment] }),
+    mutationFn: async (settings: Settings) => {
+      if (endpoint === undefined) {
+        return api.createEndpoint({
+          params: { environment },
+          body: {
+            name: name.trim(),
+            kind,
+            partnerId: partnerId === "" ? null : partnerId,
+            settings,
+          },
+        });
+      }
+      const body = changesOf(endpoint, { name: name.trim(), settings, enabled });
+      if (body === undefined) return endpoint;
+      return api.updateEndpoint({ params: { environment, id: endpoint.id }, body });
+    },
+    onSuccess: () => {
+      keep(held);
+      return queryClient.invalidateQueries({ queryKey: ["endpoints", environment] });
+    },
   });
   const done = (saved: Endpoint) => {
     // Without the list of the stored secrets, nothing is said about them.

@@ -20,7 +20,7 @@ import {
 import example from "./example.mapping.yaml?raw";
 import { FILTER_ID, FieldPanel, FieldTable, fieldButtonId } from "./FieldTable.tsx";
 import { useMappingsText } from "./messages.ts";
-import { PreviewPanel } from "./PreviewPanel.tsx";
+import { PreviewPanel, type Unfinished } from "./PreviewPanel.tsx";
 import { createPreviewRunner, type PreviewRunner } from "./preview.ts";
 import { localFileStore, type MappingStore } from "./store.ts";
 import "./mappings.css";
@@ -53,8 +53,11 @@ export function MappingEditorPage({
   const [fileError, setFileError] = useState<string | undefined>();
   const [selected, setSelected] = useState<string | undefined>();
   const focusNext = useFocusNext();
+  /** What was typed in the fixtures and is not JSON yet: a change too, which no download has. */
+  const [unfinished, setUnfinished] = useState<Unfinished>(new Map());
   // The only copy of the changes is in this page until they are downloaded (#591).
-  useUnsavedGuard(open?.changed === true ? mt("mappings.file.discard") : undefined);
+  const unsaved = open !== undefined && (open.changed || unfinished.size > 0);
+  useUnsavedGuard(unsaved ? mt("mappings.file.discard") : undefined);
 
   const data = useMemo(() => (open ? mappingData(open.document) : undefined), [open]);
   const problems = useMemo(() => (data ? validateMapping(data) : []), [data]);
@@ -99,6 +102,7 @@ export function MappingEditorPage({
     setFileError(undefined);
     if (!mayDiscard()) return;
     setSelected(undefined);
+    setUnfinished(new Map());
     setOpen({ name, document: parsed.document, changed: false });
   };
   const change = (next: (document: Document) => Document) =>
@@ -158,7 +162,7 @@ export function MappingEditorPage({
         <>
           <p>
             {mt("mappings.file.name", { name: open.name })}
-            {open.changed && (
+            {unsaved && (
               <>
                 {" "}
                 <span className="badge">{mt("mappings.file.unsaved")}</span>
@@ -221,6 +225,8 @@ export function MappingEditorPage({
               fixtures={cases}
               lowConfidence={low}
               runner={runner}
+              unfinished={unfinished}
+              onUnfinished={setUnfinished}
               onChangeFixture={(index, part, value) =>
                 change((document) => changeFixture(document, index, part, value))
               }

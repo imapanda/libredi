@@ -1,19 +1,25 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { Link, lazyRouteComponent } from "@tanstack/react-router";
+import { Suspense, useId, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
   useAllowedEnvironments,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
-import { FirstRunGuide } from "../features/first-run/FirstRunGuide.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { localDay } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
 import { StaleNotice } from "../ProblemMessage.tsx";
-import { useMe, useSession } from "../session.tsx";
+import { usePartners } from "../partners.ts";
+import { roleAllows, useMe, useSession } from "../session.tsx";
+
+// For administrators: it brings the example flows and the reader of their YAML.
+const FirstRunGuide = lazyRouteComponent(
+  () => import("../features/first-run/FirstRunGuide.tsx"),
+  "FirstRunGuide",
+);
 
 export function DashboardPage() {
   const { t, language } = useI18n();
@@ -33,7 +39,11 @@ export function DashboardPage() {
     <section>
       <PageHeading title="dashboard.title" />
       <p>{t("dashboard.signedInAs", { name: me.name, role: t(`role.${me.role}`) })}</p>
-      <FirstRunGuide />
+      {roleAllows(me.role, "admin") && (
+        <Suspense fallback={null}>
+          <FirstRunGuide />
+        </Suspense>
+      )}
       <Waiting />
       <h2>{t("dashboard.service")}</h2>
       <p role="status">
@@ -151,10 +161,7 @@ function Counts() {
     queryFn: () => api.getMessageCounts({ query: { environment } }),
     refetchInterval: 60_000,
   });
-  const partners = useQuery({
-    queryKey: ["partners", environment],
-    queryFn: () => api.listPartners({ params: { environment } }),
-  });
+  const { nameOf: partnerName } = usePartners(environment);
   const numbers = new Intl.NumberFormat(language);
   // The day the counts start, in the time zone of the browser as the filter of the list takes it.
   const since = localDay(counts.data?.since);
@@ -168,11 +175,10 @@ function Counts() {
     byPartner.set(row.partnerId, line);
   }
   const nameOf = (partnerId: string | null) =>
-    partnerId === null
-      ? t("dashboard.counts.noPartner")
-      : (partners.data?.items.find((partner) => partner.id === partnerId)?.name ?? partnerId);
+    partnerId === null ? t("dashboard.counts.noPartner") : partnerName(partnerId);
+  const byName = new Intl.Collator(language);
   const lines = [...byPartner.entries()].sort(([a], [b]) =>
-    a === null ? 1 : b === null ? -1 : nameOf(a).localeCompare(nameOf(b), language),
+    a === null ? 1 : b === null ? -1 : byName.compare(nameOf(a), nameOf(b)),
   );
   const total = (line: Map<State, number>) => [...line.values()].reduce((a, b) => a + b, 0);
 

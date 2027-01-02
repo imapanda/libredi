@@ -1,12 +1,14 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { changesOf } from "../../changes.ts";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { usePartners } from "../../partners.ts";
 import { useSession } from "../../session.tsx";
+import { useFormGuard } from "../../unsaved.ts";
 import {
   type Flow,
   type FlowDraft,
@@ -163,6 +165,7 @@ export function FlowForm({
     queryFn: () => api.listEndpoints({ params: { environment } }),
   });
   const [draft, setDraft] = useState<FlowDraft>(() => flowDraft(flow));
+  const keep = useFormGuard(draft);
   /** Whether the recipient was typed: until then, it is the identifier of the partner chosen. */
   const [addressed, setAddressed] = useState(flow !== undefined);
   const [problem, setProblem] = useState<{ readonly reason: FormatProblem } | undefined>();
@@ -177,25 +180,29 @@ export function FlowForm({
   }, [problem]);
 
   const save = useMutation({
-    mutationFn: (settings: Flow["settings"]) =>
-      flow === undefined
-        ? api.createFlow({
-            params: { environment },
-            body: {
-              ...flowFields(draft),
-              partnerId: draft.partnerId,
-              direction: draft.direction,
-              messageType: draft.messageType.trim(),
-              messageVersion: draft.messageVersion.trim(),
-              associationCode: draft.associationCode.trim(),
-              settings,
-            },
-          })
-        : api.updateFlow({
-            params: { environment, id: flow.id },
-            body: { ...flowFields(draft), settings },
-          }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows", environment] }),
+    mutationFn: async (settings: Flow["settings"]) => {
+      if (flow === undefined) {
+        return api.createFlow({
+          params: { environment },
+          body: {
+            ...flowFields(draft),
+            partnerId: draft.partnerId,
+            direction: draft.direction,
+            messageType: draft.messageType.trim(),
+            messageVersion: draft.messageVersion.trim(),
+            associationCode: draft.associationCode.trim(),
+            settings,
+          },
+        });
+      }
+      const body = changesOf(flow, { ...flowFields(draft), settings });
+      if (body === undefined) return flow;
+      return api.updateFlow({ params: { environment, id: flow.id }, body });
+    },
+    onSuccess: () => {
+      keep(draft);
+      return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
+    },
   });
   const read = flowSettings(draft, flow?.settings ?? {});
   const submit = (event: FormEvent) => {

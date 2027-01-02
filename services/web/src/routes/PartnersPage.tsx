@@ -1,6 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
+import { changesOf } from "../changes.ts";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
@@ -8,9 +9,11 @@ import {
 } from "../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+import { useFormGuard } from "../unsaved.ts";
 
 type Partner = Components["schemas"]["Partner"];
 type Identifier = Components["schemas"]["PartnerIdentifier"];
@@ -22,6 +25,10 @@ const SCHEMES: readonly Identifier["scheme"][] = [
   "x12",
   "other",
 ];
+
+/** What the filter of the list looks in: the name, the id and the identifiers. */
+const partnerText = ({ id, name, identifiers }: Partner) =>
+  [name, id, ...identifiers.map(({ value }) => value)].join(" ");
 
 /** Checks the console can make before the api does: the format of the well-known identifiers. */
 export function identifierProblem(
@@ -54,6 +61,8 @@ export function PartnersPage() {
     setEditing(what);
   };
 
+  const { lines, filter, more, countId } = useListFilter(partners.data?.items, partnerText);
+
   return (
     <section>
       <PageHeading title="partners.title" />
@@ -83,7 +92,8 @@ export function PartnersPage() {
           }}
           onCancel={() => {
             setEditing(undefined);
-            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`, countId);
           }}
         />
       )}
@@ -100,51 +110,59 @@ export function PartnersPage() {
       ) : partners.data.items.length === 0 ? (
         <p>{t("partners.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("partners.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("partners.column.name")}</th>
-              <th scope="col">{t("column.id")}</th>
-              <th scope="col">{t("partners.column.identifiers")}</th>
-              <th scope="col">{t("partners.column.status")}</th>
-              {admin && <th scope="col">{t("partners.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {partners.data.items.map((partner) => (
-              <tr key={partner.id}>
-                <th scope="row">{partner.name}</th>
-                <td>
-                  <code>{partner.id}</code>
-                </td>
-                <td>
-                  <ul className="plain">
-                    {partner.identifiers.map((identifier) => (
-                      <li key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}>
-                        {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
-                        <code>{identifier.value}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </td>
-                <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
-                {admin && (
-                  <td>
-                    <button
-                      type="button"
-                      id={`${id}-${partner.id}`}
-                      aria-label={t("partners.editLabel", { name: partner.name })}
-                      onClick={() => edit(partner)}
-                    >
-                      {t("partners.edit")}
-                    </button>
-                  </td>
-                )}
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("partners.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("partners.column.name")}</th>
+                <th scope="col">{t("column.id")}</th>
+                <th scope="col">{t("partners.column.identifiers")}</th>
+                <th scope="col">{t("partners.column.status")}</th>
+                {admin && <th scope="col">{t("partners.column.actions")}</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {lines.map((partner) => (
+                <tr key={partner.id}>
+                  <th scope="row">{partner.name}</th>
+                  <td>
+                    <code>{partner.id}</code>
+                  </td>
+                  <td>
+                    <ul className="plain">
+                      {partner.identifiers.map((identifier) => (
+                        <li
+                          key={`${identifier.scheme}-${identifier.qualifier}-${identifier.value}`}
+                        >
+                          {t(`partners.scheme.${identifier.scheme}`)} {identifier.qualifier}{" "}
+                          <code>{identifier.value}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  </td>
+                  <td>{t(partner.active ? "partners.active" : "partners.inactive")}</td>
+                  {admin && (
+                    <td>
+                      <button
+                        type="button"
+                        id={`${id}-${partner.id}`}
+                        aria-label={t("partners.editLabel", { name: partner.name })}
+                        // A form being filled is not thrown away by a click in the list.
+                        disabled={editing !== undefined}
+                        onClick={() => edit(partner)}
+                      >
+                        {t("partners.edit")}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
     </section>
   );
@@ -173,15 +191,25 @@ function PartnerForm({
   const [identifiers, setIdentifiers] = useState<Identifier[]>(partner?.identifiers ?? []);
   const [invalid, setInvalid] = useState<ReturnType<typeof identifierProblem>>();
 
+  const held = { name, active, identifiers };
+  const keep = useFormGuard(held);
+
   const save = useMutation({
-    mutationFn: () =>
-      partner === undefined
-        ? api.createPartner({ params: { environment }, body: { name: name.trim(), identifiers } })
-        : api.updatePartner({
-            params: { environment, id: partner.id },
-            body: { name: name.trim(), active, identifiers },
-          }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["partners"] }),
+    mutationFn: async () => {
+      if (partner === undefined) {
+        return api.createPartner({
+          params: { environment },
+          body: { name: name.trim(), identifiers },
+        });
+      }
+      const body = changesOf(partner, { name: name.trim(), active, identifiers });
+      if (body === undefined) return partner;
+      return api.updatePartner({ params: { environment, id: partner.id }, body });
+    },
+    onSuccess: () => {
+      keep(held);
+      return queryClient.invalidateQueries({ queryKey: ["partners"] });
+    },
   });
 
   const change = (index: number, patch: Partial<Identifier>) =>

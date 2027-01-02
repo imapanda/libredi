@@ -1,7 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, lazyRouteComponent, useParams } from "@tanstack/react-router";
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import { saveBytes } from "../download.ts";
 import { checkFile, type UnbParty } from "../features/errors/check.ts";
 import { isFileProblem, isPartlyReceived, plainError } from "../features/errors/plain.ts";
@@ -28,8 +28,9 @@ type History = Components["schemas"]["MessageHistory"];
 type TabId = "timeline" | "raw" | "documents" | "outputs";
 
 // Loaded when a file is shown: it brings the catalogue of the errors, in two languages.
-const ErrorPanel = lazy(() =>
-  import("../features/errors/ErrorPanel.tsx").then(({ ErrorPanel }) => ({ default: ErrorPanel })),
+const ErrorPanel = lazyRouteComponent(
+  () => import("../features/errors/ErrorPanel.tsx"),
+  "ErrorPanel",
 );
 
 /** The states the worker moves a message out of by itself, and how often the page looks again. */

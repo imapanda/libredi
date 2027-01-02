@@ -162,12 +162,6 @@ describe("compareMappingParts (#688)", () => {
       fixtures: [{ ...before.fixtures[0], expected: { b: 2 } }, { name: "two lines" }],
     };
     expect(compareMappingParts(before, after)).toEqual([
-      { part: "lookup", name: "units.PCE", change: "changed", before: "EA", after: "BOX" },
-      { part: "lookup", name: "units.LTR", change: "added", after: "L" },
-      { part: "lookup", name: "customers.A", change: "removed", before: "1" },
-      { part: "fixture", name: "one line", change: "changed" },
-      { part: "fixture", name: "two lines", change: "added" },
-      { part: "fixture", name: "the one that failed", change: "removed" },
       {
         part: "other",
         name: "description",
@@ -175,6 +169,12 @@ describe("compareMappingParts (#688)", () => {
         before: "Orders",
         after: "Orders, revised",
       },
+      { part: "fixture", name: "one line", change: "changed" },
+      { part: "fixture", name: "two lines", change: "added" },
+      { part: "fixture", name: "the one that failed", change: "removed" },
+      { part: "lookup", name: "units.PCE", change: "changed", before: "EA", after: "BOX" },
+      { part: "lookup", name: "units.LTR", change: "added", after: "L" },
+      { part: "lookup", name: "customers.A", change: "removed", before: "1" },
       {
         part: "annotation",
         name: "unit",
@@ -191,14 +191,41 @@ describe("compareMappingParts (#688)", () => {
     expect(compareMappingParts(before, { ...same, version: 9 })).toEqual([]);
   });
 
+  it("says that the fields are in another order, which is the order of the output", () => {
+    const field = { expression: "x" };
+    const line = (...names: string[]) => Object.fromEntries(names.map((name) => [name, field]));
+    const one = { fields: { a: field, b: field, c: field, rows: { fields: line("x", "y", "z") } } };
+    const two = {
+      fields: { a: field, c: field, new: field, b: field, rows: { fields: line("z", "y", "x") } },
+    };
+    expect(compareMappingParts(one, two)).toEqual([
+      { part: "order", name: "fields", change: "changed", before: "b, c", after: "c, b" },
+      {
+        part: "order",
+        name: "rows.fields",
+        change: "changed",
+        before: "x, y, z",
+        after: "z, y, x",
+      },
+    ]);
+    // A field added or removed moves none of the others.
+    expect(compareMappingParts(one, { fields: { b: field, rows: one.fields.rows } })).toEqual([]);
+  });
+
+  it("shows the tables of a mapping that is new", () => {
+    expect(compareMappingParts({}, { lookups: { units: { PCE: "BOX" } } })).toEqual([
+      { part: "lookup", name: "units.PCE", change: "added", after: "BOX" },
+    ]);
+  });
+
   it("keeps apart two fixtures of one name, and two entries that dots would make one", () => {
     const one = { lookups: { "a.b": { c: 1 } }, fixtures: [{ name: "x" }, { name: "x", a: 1 }] };
     const two = { lookups: { a: { "b.c": 1 }, empty: {} }, fixtures: [{ name: "x" }] };
     expect(compareMappingParts(one, two).map(({ name, change }) => [name, change])).toEqual([
+      ["x (2)", "removed"],
       ['a["b.c"]', "added"],
       ["empty", "added"],
       ['a.b["c"]', "removed"],
-      ["x (2)", "removed"],
     ]);
   });
 

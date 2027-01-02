@@ -2,6 +2,7 @@ import { useId, useMemo } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
 import { useMe } from "./session.tsx";
 import { readSetting, writeSetting } from "./storage.ts";
+import { mayDiscard } from "./unsaved.ts";
 
 export const ENVIRONMENTS = ["test", "production"] as const;
 export type EnvironmentKey = (typeof ENVIRONMENTS)[number];
@@ -25,6 +26,8 @@ export function EnvironmentSelect({
         id={id}
         value={value}
         onChange={(event) => {
+          // The form of a page belongs to its environment: it goes with it.
+          if (!mayDiscard()) return;
           const environment = event.target.value as EnvironmentKey;
           rememberEnvironment(environment);
           onChange(environment);

@@ -23,12 +23,16 @@ const ENDPOINT_NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const LINE_BREAKS = [undefined, "none", "lf", "crlf"] as const;
 const FORMATS = ["csv", "fixed-width", "json", "xml"] as const;
 
-/** What the worker needs of a flow and does not find, as `flowOfRecord` says it. */
+/**
+ * What a flow needs and does not have: as the worker's `flowOfRecord` says it, and the source of a
+ * flow of the ERP's files, by which the intake finds their flow.
+ */
 export const FLOW_NEEDS = [
   "mapping",
   "version",
   "format",
   "formatRead",
+  "source",
   "destination",
   "destinationName",
   "envelope",
@@ -46,6 +50,7 @@ export function needsOf(
     | "direction"
     | "messageVersion"
     | "acknowledgement"
+    | "sourceEndpointId"
     | "destinationEndpointId"
     | "settings"
     | "mappings"
@@ -69,6 +74,8 @@ export function needsOf(
     format: !FORMATS.some((format) => format === kind),
     // The worker writes all four to the ERP, and reads the first two from it.
     formatRead: outbound && (kind === "json" || kind === "xml"),
+    // A partner's file finds its flow by the partner; one of the ERP, by its endpoint only.
+    source: outbound && flow.sourceEndpointId === null,
     destination: flow.destinationEndpointId === null,
     destinationName: destination !== undefined && !ENDPOINT_NAME.test(destination),
     envelope:

@@ -119,8 +119,9 @@ export function SessionProvider({
   );
 
   const signOut = useCallback(() => {
-    writeSetting(TOKEN_KEY, undefined, "session");
-    writeSetting(TOKEN_KEY, undefined, "local");
+    // A tab with a token of its own leaves the one of the device to the tabs that have it.
+    const own = readSetting(TOKEN_KEY, "session") !== undefined;
+    writeSetting(TOKEN_KEY, undefined, own ? "session" : "local");
     setToken(undefined);
     setMe(undefined);
   }, []);
@@ -175,9 +176,9 @@ export function SessionProvider({
         ...(fetch === undefined ? {} : { fetch }),
       });
       const record = await probe.getCurrentToken();
-      signOut();
       if (remember) {
         const saved: RememberedToken = { token: candidate, expiresAt: rememberUntil(record) };
+        writeSetting(TOKEN_KEY, undefined, "session");
         writeSetting(TOKEN_KEY, JSON.stringify(saved), "local");
       } else {
         writeSetting(TOKEN_KEY, candidate, "session");
@@ -186,7 +187,7 @@ export function SessionProvider({
       setMe(record);
       setEnded(undefined);
     },
-    [baseUrl, fetch, signOut],
+    [baseUrl, fetch],
   );
 
   const status: SessionStatus =

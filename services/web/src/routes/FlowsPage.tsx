@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
@@ -11,9 +11,13 @@ import { type Flow, needsOf } from "../features/flows/flow.ts";
 import { useFlowsText } from "../features/flows/messages.ts";
 import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
+
+const namesOf = (items: readonly { readonly id: string; readonly name: string }[] | undefined) =>
+  new Map(items?.map(({ id, name }) => [id, name]));
 
 export function FlowsPage() {
   const { t } = useI18n();
@@ -40,7 +44,22 @@ export function FlowsPage() {
     queryKey: ["endpoints", environment],
     queryFn: () => api.listEndpoints({ params: { environment } }),
   });
-  const nameOfEndpoint = (of: string) => endpoints.data?.items.find((e) => e.id === of)?.name;
+  // By id: a list of hundreds of flows looks each of them up in each of these.
+  const partnerNames = useMemo(() => namesOf(partners.data?.items), [partners.data]);
+  const mappingNames = useMemo(() => namesOf(mappings.data?.items), [mappings.data]);
+  const endpointNames = useMemo(() => namesOf(endpoints.data?.items), [endpoints.data]);
+  const textOf = useCallback(
+    (flow: Flow) =>
+      [
+        flow.name,
+        partnerNames.get(flow.partnerId) ?? flow.partnerId,
+        flow.messageType,
+        flow.messageVersion,
+        flow.associationCode,
+      ].join(" "),
+    [partnerNames],
+  );
+  const { lines, filter, more, countId } = useListFilter(flows.data?.items, textOf);
   const editable = admin && environment !== "production";
   const queryClient = useQueryClient();
   const toggle = useMutation({
@@ -91,7 +110,8 @@ export function FlowsPage() {
           }}
           onCancel={() => {
             setEditing(undefined);
-            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`, countId);
           }}
         />
       )}
@@ -110,95 +130,95 @@ export function FlowsPage() {
       ) : flows.data.items.length === 0 ? (
         <p>{t("flows.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("flows.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("flows.column.name")}</th>
-              <th scope="col">{t("flows.column.partner")}</th>
-              <th scope="col">{t("flows.column.message")}</th>
-              <th scope="col">{t("flows.column.mappings")}</th>
-              <th scope="col">{t("flows.column.rules")}</th>
-              <th scope="col">{t("flows.column.status")}</th>
-              {editable && <th scope="col">{t("flows.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {flows.data.items.map((flow) => (
-              <tr key={flow.id}>
-                <th scope="row">{flow.name}</th>
-                <td>
-                  {partners.data?.items.find((p) => p.id === flow.partnerId)?.name ??
-                    flow.partnerId}
-                </td>
-                <td>
-                  {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
-                  {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
-                </td>
-                <td>
-                  <ol className="plain">
-                    {flow.mappings.map((step) => (
-                      <li key={`${step.mappingId}-${step.version}`}>
-                        {t("flows.mappingStep", {
-                          name:
-                            mappings.data?.items.find((m) => m.id === step.mappingId)?.name ??
-                            step.mappingId,
-                          version: String(step.version),
-                        })}
-                      </li>
-                    ))}
-                  </ol>
-                </td>
-                <td>
-                  {t(`flows.validation.${flow.validation}`)},{" "}
-                  {t(`flows.acknowledgement.${flow.acknowledgement}`)}
-                </td>
-                <td>
-                  {t(flow.enabled ? "flows.enabled" : "flows.disabled")}
-                  <FlowNeeds needs={needsOf(flow, nameOfEndpoint)} />
-                </td>
-                {editable && (
-                  <td>
-                    <button
-                      type="button"
-                      id={`${id}-${flow.id}`}
-                      aria-label={ft("flowForm.edit", { name: flow.name })}
-                      // A form being filled is not thrown away by a click in the list.
-                      disabled={editing !== undefined}
-                      onClick={() => {
-                        setSaved(undefined);
-                        setEditing(flow);
-                      }}
-                    >
-                      {ft("flowForm.change")}
-                    </button>{" "}
-                    <BusyButton
-                      busy={toggle.isPending}
-                      aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
-                        name: flow.name,
-                      })}
-                      onClick={() => {
-                        const question = t("flows.disableConfirm", { name: flow.name });
-                        if (flow.enabled && !globalThis.confirm(question)) return;
-                        setSaved(undefined);
-                        toggle.mutate(flow);
-                      }}
-                    >
-                      {t(flow.enabled ? "flows.disable" : "flows.enable")}
-                    </BusyButton>{" "}
-                    <Link
-                      to="/flows/$id/promotion"
-                      params={{ id: flow.id }}
-                      aria-label={t("flows.reviewLabel", { name: flow.name })}
-                    >
-                      {t("flows.review")}
-                    </Link>
-                  </td>
-                )}
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("flows.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("flows.column.name")}</th>
+                <th scope="col">{t("flows.column.partner")}</th>
+                <th scope="col">{t("flows.column.message")}</th>
+                <th scope="col">{t("flows.column.mappings")}</th>
+                <th scope="col">{t("flows.column.rules")}</th>
+                <th scope="col">{t("flows.column.status")}</th>
+                {editable && <th scope="col">{t("flows.column.actions")}</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {lines.map((flow) => (
+                <tr key={flow.id}>
+                  <th scope="row">{flow.name}</th>
+                  <td>{partnerNames.get(flow.partnerId) ?? flow.partnerId}</td>
+                  <td>
+                    {t(`flows.direction.${flow.direction}`)} {flow.messageType}{" "}
+                    {flow.messageVersion}
+                    {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                  </td>
+                  <td>
+                    <ol className="plain">
+                      {flow.mappings.map((step) => (
+                        <li key={`${step.mappingId}-${step.version}`}>
+                          {t("flows.mappingStep", {
+                            name: mappingNames.get(step.mappingId) ?? step.mappingId,
+                            version: String(step.version),
+                          })}
+                        </li>
+                      ))}
+                    </ol>
+                  </td>
+                  <td>
+                    {t(`flows.validation.${flow.validation}`)},{" "}
+                    {t(`flows.acknowledgement.${flow.acknowledgement}`)}
+                  </td>
+                  <td>
+                    {t(flow.enabled ? "flows.enabled" : "flows.disabled")}
+                    <FlowNeeds needs={needsOf(flow, (of) => endpointNames.get(of))} />
+                  </td>
+                  {editable && (
+                    <td>
+                      <button
+                        type="button"
+                        id={`${id}-${flow.id}`}
+                        aria-label={ft("flowForm.edit", { name: flow.name })}
+                        // A form being filled is not thrown away by a click in the list.
+                        disabled={editing !== undefined}
+                        onClick={() => {
+                          setSaved(undefined);
+                          setEditing(flow);
+                        }}
+                      >
+                        {ft("flowForm.change")}
+                      </button>{" "}
+                      <BusyButton
+                        busy={toggle.isPending}
+                        aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
+                          name: flow.name,
+                        })}
+                        onClick={() => {
+                          const question = t("flows.disableConfirm", { name: flow.name });
+                          if (flow.enabled && !globalThis.confirm(question)) return;
+                          setSaved(undefined);
+                          toggle.mutate(flow);
+                        }}
+                      >
+                        {t(flow.enabled ? "flows.disable" : "flows.enable")}
+                      </BusyButton>{" "}
+                      <Link
+                        to="/flows/$id/promotion"
+                        params={{ id: flow.id }}
+                        aria-label={t("flows.reviewLabel", { name: flow.name })}
+                      >
+                        {t("flows.review")}
+                      </Link>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
     </section>
   );

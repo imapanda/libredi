@@ -1,7 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../App.tsx";
 import { fakeApi } from "../../test-api.ts";
 
@@ -35,6 +35,10 @@ const endpoint = (fields: object) => ({
   enabled: true,
   ...stamp,
   ...fields,
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("the form of an endpoint (#587)", () => {
@@ -231,10 +235,12 @@ describe("the form of an endpoint (#587)", () => {
     await user.click(
       await screen.findByRole("button", { name: "Change the endpoint “retailer-sftp”" }),
     );
+    await user.type(screen.getByLabelText("Name"), "-2");
     await user.click(screen.getByRole("button", { name: "Save" }));
     // It would be saved all the same, and nobody told.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("form", { name: "Change the endpoint “retailer-sftp”" })).toBeTruthy();
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
     await user.selectOptions(screen.getByLabelText("Environment"), "production");
     await user.click(screen.getByRole("button", { name: "New endpoint" }));
     await user.type(screen.getByLabelText("Name"), "another");
@@ -242,7 +248,7 @@ describe("the form of an endpoint (#587)", () => {
     await waitFor(() => expect(api.calls.some((call) => call.startsWith("PATCH"))).toBe(true));
     await user.type(screen.getByLabelText("Name"), " one");
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("another one");
-    expect(screen.queryByText("The endpoint “retailer-sftp” is saved.")).toBeNull();
+    expect(screen.queryByText(/is saved\.$/)).toBeNull();
   });
 
   it("names each row added, and moves the focus to it, then back when it is removed", async () => {

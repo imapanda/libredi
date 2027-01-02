@@ -165,7 +165,8 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   await change.getByLabel(/^Fingerprint/).fill(`${fingerprint} (ED25519)`);
   await change.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
-  await panel.getByRole("button", { name: "Close" }).click();
+  // The outcome was that of the settings before: it goes when they change.
+  await expect(panel).toHaveCount(0);
   await run();
   await expect(panel.getByRole("status")).toContainText("Every step passed");
   await expectNoViolation(page, "the endpoints, a connection tested");

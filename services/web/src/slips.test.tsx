@@ -257,6 +257,25 @@ describe("the smaller slips (#689)", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Partners" })).toBeTruthy();
   });
 
+  it("a token of one tab is signed in and out without the one of the device", async () => {
+    // Remembered by someone else since this tab was opened: it has none yet.
+    const other = JSON.stringify({ token: "libredi_other", expiresAt: "2099-01-01T00:00:00.000Z" });
+    const api = fakeApi();
+    const history = createMemoryHistory({ initialEntries: ["/partners"] });
+    render(<App baseUrl="/api" fetch={api.fetch} history={history} language="en" />);
+    localStorage.setItem("libredi.token", other);
+    const user = userEvent.setup();
+    const token = api.add("night desk", "operator");
+    await user.type(screen.getByLabelText("API token"), token);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { level: 1, name: "Partners" });
+    expect(sessionStorage.getItem("libredi.token")).toBe(token);
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByLabelText("API token");
+    expect(sessionStorage.getItem("libredi.token")).toBeNull();
+    expect(localStorage.getItem("libredi.token")).toBe(other);
+  });
+
   it("an expression that YAML takes for an alias is said, not a crash", () => {
     const read = parseMapping("fields:\n  a: { expression: *.quantity }\n");
     expect(read.ok).toBe(false);
@@ -308,4 +327,17 @@ describe("the smaller slips (#689)", () => {
     await user.click(await screen.findByRole("tab", { name: "Documents" }));
     expect(await screen.findByText(/^The first 1,000 documents are listed/)).toBeTruthy();
   }, 20_000);
+
+  it("a page that stops on an error says so, and the rest of the console goes on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { user } = await open("/partners", (api) => {
+      // Nothing the api may answer: a partner without its identifiers.
+      api.config.partners.push({ id: "1", environment: "test", name: "x" } as never);
+    });
+    expect(await screen.findByText(/^This page stopped on an error/)).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Something went wrong" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Load the page again" })).toBeTruthy();
+    await user.click(screen.getByRole("link", { name: "Endpoints" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Endpoints" })).toBeTruthy();
+  });
 });

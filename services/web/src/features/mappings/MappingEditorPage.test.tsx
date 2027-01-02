@@ -253,6 +253,38 @@ describe("unsaved changes (#591)", () => {
     expect(screen.queryByText("Changed since it was opened")).toBeNull();
   });
 
+  it("include the text of a fixture that is not JSON yet, which no other change puts back", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    const { store, saved } = fakeStore({ name: "other.mapping.yaml", text: example });
+    const user = renderPage(store);
+    await openExample(user);
+    const expected = () => screen.getByLabelText("Expected output (JSON)") as HTMLTextAreaElement;
+    const before = expected().value;
+    await user.type(expected(), "{{");
+    expect(expected().value).toBe(`${before}{`);
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+
+    // A change of an expression redraws the fixture, and the text stays.
+    await user.click(screen.getByRole("button", { name: "Edit rows.unit" }));
+    await user.type(expressionOf(), " ");
+    expect(expected().value).toBe(`${before}{`);
+    // The file downloaded has the last JSON that was whole: what was typed since is asked about.
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(screen.getByText("Changed since it was opened")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    expect(confirm.mock.calls).toEqual([[QUESTION]]);
+
+    // Once it is JSON again, it is as the file has it: nothing is left to lose.
+    await user.type(expected(), "{Backspace}");
+    expect(expected().value).toBe(before);
+    confirm.mockReturnValue(true);
+    await user.type(expected(), "{{");
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    expect(await screen.findByText("File: other.mapping.yaml")).toBeTruthy();
+    expect(expected().value).toBe(before);
+  });
+
   it("are asked about no more once downloaded, unless changed again meanwhile", async () => {
     const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
     const { store, saved } = fakeStore();

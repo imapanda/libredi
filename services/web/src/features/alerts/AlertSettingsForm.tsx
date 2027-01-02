@@ -6,6 +6,7 @@ import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
 import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { useSession } from "../../session.tsx";
+import { useFormGuard } from "../../unsaved.ts";
 
 type Settings = Components["schemas"]["AlertSettingsView"];
 type Update = Components["schemas"]["AlertSettingsUpdate"];
@@ -83,11 +84,14 @@ export function AlertSettingsForm({
     ),
   );
 
+  const held = { failed, stuck, acknowledgement, consoleUrl, channels };
+  const keep = useFormGuard(held);
+
   const save = useMutation({
     mutationFn: () =>
       api.saveAlertSettings({
         params: { environment },
-        body: toUpdate({ failed, stuck, acknowledgement, consoleUrl, channels }),
+        body: toUpdate(held),
       }),
     onSuccess: (data) => {
       queryClient.setQueryData(["alert-settings", environment], data);
@@ -128,7 +132,7 @@ export function AlertSettingsForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSaved(false);
-    save.mutate();
+    save.mutate(undefined, { onSuccess: () => keep(held) });
   };
 
   return (

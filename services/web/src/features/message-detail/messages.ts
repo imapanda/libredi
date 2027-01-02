@@ -25,7 +25,7 @@ export const detailEn = {
   "detail.failure.fileProblem":
     "The problem is in the file itself: a replay would fail the same way. Ask the partner for a corrected file, which comes as a new message.",
   "detail.failure.partlyReceived":
-    "The file mixes interchanges that were processed before with new ones. Do not replay it: a replay processes the whole file, and delivers the first ones again. Ask the partner for the new interchanges in a file of their own, which comes as a new message.",
+    "An interchange of this file was processed before, or is in the file twice. Do not replay it: a replay processes the whole file, and delivers that interchange again. Ask the partner for the new interchanges, each once, in a file of their own, which comes as a new message.",
   "detail.failure.sendersReading": "Reading the sender from the file…",
   "detail.failure.sendersUnread":
     "The sender could not be read from the file here: see its UNB segment in the file.",

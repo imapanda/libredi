@@ -1,6 +1,6 @@
 import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
@@ -11,6 +11,7 @@ import { useEndpointsText } from "../features/endpoints/messages.ts";
 import { looksSecret } from "../features/endpoints/settings.ts";
 import { useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
@@ -61,6 +62,8 @@ export function EndpointsPage() {
   };
   const saved = (endpoint: Endpoint, toStore: readonly string[]) => {
     setEditing(undefined);
+    // The outcome of a test is that of the settings it ran with.
+    setTesting((current) => (current === endpoint.id ? undefined : current));
     const [field] = toStore;
     if (field === undefined) {
       setNotice(et("endpointForm.saved", { name: endpoint.name }));
@@ -77,8 +80,18 @@ export function EndpointsPage() {
       }),
     );
   };
-  const partnerName = (id: string | null) =>
-    id === null ? t("endpoints.erp") : (partners.data?.items.find((p) => p.id === id)?.name ?? id);
+
+  const names = useMemo(
+    () => new Map(partners.data?.items.map(({ id: of, name }) => [of, name])),
+    [partners.data],
+  );
+  const erp = t("endpoints.erp");
+  const textOf = useCallback(
+    ({ id: of, name, kind, partnerId }: Endpoint) =>
+      [name, of, kind, partnerId === null ? erp : (names.get(partnerId) ?? partnerId)].join(" "),
+    [names, erp],
+  );
+  const { lines, filter, more, countId } = useListFilter(endpoints.data?.items, textOf);
 
   return (
     <section>
@@ -107,7 +120,8 @@ export function EndpointsPage() {
           onSaved={saved}
           onCancel={() => {
             edit(undefined);
-            focusNext(editing === "new" ? `${id}-new` : `${id}-edit-${editing.id}`);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-edit-${editing.id}`, countId);
           }}
         />
       )}
@@ -127,91 +141,99 @@ export function EndpointsPage() {
       ) : endpoints.data.items.length === 0 ? (
         <p>{t("endpoints.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("endpoints.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("endpoints.column.name")}</th>
-              <th scope="col">{t("column.id")}</th>
-              <th scope="col">{t("endpoints.column.kind")}</th>
-              <th scope="col">{t("endpoints.column.partner")}</th>
-              <th scope="col">{t("endpoints.column.settings")}</th>
-              <th scope="col">{t("endpoints.column.status")}</th>
-              {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
-              <th scope="col">{t("endpoints.column.secrets")}</th>
-              {admin && <th scope="col">{t("partners.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {endpoints.data.items.map((endpoint) => (
-              <tr key={endpoint.id}>
-                <th scope="row">{endpoint.name}</th>
-                <td>
-                  <code>{endpoint.id}</code>
-                </td>
-                <td>{t(`endpoints.kind.${endpoint.kind}`)}</td>
-                <td>{partnerName(endpoint.partnerId)}</td>
-                <td>
-                  <dl className="settings-list">
-                    {Object.entries(endpoint.settings).map(([name, value]) => (
-                      <div key={name}>
-                        <dt>{name}</dt>
-                        <dd>
-                          {looksSecret(name) && typeof value !== "object"
-                            ? t("endpoints.masked")
-                            : typeof value === "object" && value !== null
-                              ? JSON.stringify(value)
-                              : String(value)}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                </td>
-                <td>{t(endpoint.enabled ? "endpoints.enabled" : "endpoints.disabled")}</td>
-                {operator && (
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("endpoints.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("endpoints.column.name")}</th>
+                <th scope="col">{t("column.id")}</th>
+                <th scope="col">{t("endpoints.column.kind")}</th>
+                <th scope="col">{t("endpoints.column.partner")}</th>
+                <th scope="col">{t("endpoints.column.settings")}</th>
+                <th scope="col">{t("endpoints.column.status")}</th>
+                {operator && <th scope="col">{t("endpoints.column.connection")}</th>}
+                <th scope="col">{t("endpoints.column.secrets")}</th>
+                {admin && <th scope="col">{t("partners.column.actions")}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((endpoint) => (
+                <tr key={endpoint.id}>
+                  <th scope="row">{endpoint.name}</th>
                   <td>
-                    {TESTABLE_KINDS.includes(endpoint.kind) ? (
-                      <button
-                        type="button"
-                        id={`${id}-test-${endpoint.id}`}
-                        aria-label={t("endpoints.testLabel", { name: endpoint.name })}
-                        onClick={() => showPanel({ test: endpoint.id })}
-                      >
-                        {t("endpoints.test")}
-                      </button>
-                    ) : (
-                      <span className="hint">{t("endpoints.notTestable")}</span>
-                    )}
+                    <code>{endpoint.id}</code>
                   </td>
-                )}
-                <td>
-                  <button
-                    type="button"
-                    id={`${id}-secrets-${endpoint.id}`}
-                    aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
-                    onClick={() => showPanel({ secrets: endpoint.id })}
-                  >
-                    {t("endpoints.secrets")}
-                  </button>
-                </td>
-                {admin && (
+                  <td>{t(`endpoints.kind.${endpoint.kind}`)}</td>
+                  <td>
+                    {endpoint.partnerId === null
+                      ? erp
+                      : (names.get(endpoint.partnerId) ?? endpoint.partnerId)}
+                  </td>
+                  <td>
+                    <dl className="settings-list">
+                      {Object.entries(endpoint.settings).map(([name, value]) => (
+                        <div key={name}>
+                          <dt>{name}</dt>
+                          <dd>
+                            {looksSecret(name) && typeof value !== "object"
+                              ? t("endpoints.masked")
+                              : typeof value === "object" && value !== null
+                                ? JSON.stringify(value)
+                                : String(value)}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </td>
+                  <td>{t(endpoint.enabled ? "endpoints.enabled" : "endpoints.disabled")}</td>
+                  {operator && (
+                    <td>
+                      {TESTABLE_KINDS.includes(endpoint.kind) ? (
+                        <button
+                          type="button"
+                          id={`${id}-test-${endpoint.id}`}
+                          aria-label={t("endpoints.testLabel", { name: endpoint.name })}
+                          onClick={() => showPanel({ test: endpoint.id })}
+                        >
+                          {t("endpoints.test")}
+                        </button>
+                      ) : (
+                        <span className="hint">{t("endpoints.notTestable")}</span>
+                      )}
+                    </td>
+                  )}
                   <td>
                     <button
                       type="button"
-                      id={`${id}-edit-${endpoint.id}`}
-                      aria-label={et("endpointForm.edit", { name: endpoint.name })}
-                      // A form being filled is not thrown away by a click in the list.
-                      disabled={editing !== undefined}
-                      onClick={() => edit(endpoint)}
+                      id={`${id}-secrets-${endpoint.id}`}
+                      aria-label={t("endpoints.secretsLabel", { name: endpoint.name })}
+                      onClick={() => showPanel({ secrets: endpoint.id })}
                     >
-                      {t("partners.edit")}
+                      {t("endpoints.secrets")}
                     </button>
                   </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                  {admin && (
+                    <td>
+                      <button
+                        type="button"
+                        id={`${id}-edit-${endpoint.id}`}
+                        aria-label={et("endpointForm.edit", { name: endpoint.name })}
+                        // A form being filled is not thrown away by a click in the list.
+                        disabled={editing !== undefined}
+                        onClick={() => edit(endpoint)}
+                      >
+                        {t("partners.edit")}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
       {operator &&
         (() => {
@@ -223,7 +245,7 @@ export function EndpointsPage() {
               endpoint={endpoint}
               onClose={() => {
                 showPanel();
-                focusNext(`${id}-test-${endpoint.id}`);
+                focusNext(`${id}-test-${endpoint.id}`, countId);
               }}
             />
           );
@@ -238,7 +260,7 @@ export function EndpointsPage() {
             firstField={sealing?.field}
             onClose={() => {
               showPanel();
-              focusNext(`${id}-secrets-${endpoint.id}`);
+              focusNext(`${id}-secrets-${endpoint.id}`, countId);
             }}
           />
         );
