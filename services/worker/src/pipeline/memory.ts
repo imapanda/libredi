@@ -185,20 +185,22 @@ export class MemoryMessageStore implements MessageStore {
     return this.identifiers.get(partner) ?? [];
   }
 
-  /** The partners of `identifiers` that could own a sender: one environment, as in the tests. */
+  /** The partners of `identifiers` that could own each sender: one environment, as in the tests. */
   async senderPartners(
     _client: unknown,
     _environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number> {
-    return [...this.identifiers.values()].filter((identifiers) =>
-      identifiers.some(
-        (identifier) =>
-          identifier.value === value &&
-          (identifier.qualifier === "" || identifier.qualifier === qualifier),
-      ),
-    ).length;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]> {
+    return senders.map(
+      ({ value, qualifier }) =>
+        [...this.identifiers.values()].filter((identifiers) =>
+          identifiers.some(
+            (identifier) =>
+              identifier.value === value &&
+              (identifier.qualifier === "" || identifier.qualifier === qualifier),
+          ),
+        ).length,
+    );
   }
 
   /** The mapping versions each output was recorded with. */
