@@ -66,6 +66,11 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 				"endpoint", key, "users", strings.Join(of, ", "))
 			continue
 		}
+		if s.shadow != "" { // in shadow mode nothing reaches anyone: our gateway is where partners look
+			environment, _, _ := strings.Cut(key, "/")
+			s.senders[key] = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, environment, d) }
+			continue
+		}
 		pusher := &remote.Pusher{Dial: api.Outbox(of[0]), Dir: sftpgateway.OutDir, Archive: s.archive,
 			Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 		s.senders[key] = func(ctx context.Context, d Delivery) error {

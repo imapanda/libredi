@@ -156,7 +156,7 @@ INSERT INTO api.reference_counters (environment_id, partner_id, kind, next_value
 -- #546: a second partner and the ERP upload over SFTP too, each through an endpoint of its own.
 INSERT INTO api.partners (environment_id, name) VALUES (1, 'Second Retail');
 INSERT INTO api.partner_identifiers (environment_id, partner_id, scheme, qualifier, value)
-  VALUES (1, 2, 'gln', '14', '9520000000059');
+  VALUES (1, 2, 'gln', '14', '9520000000080');
 INSERT INTO api.endpoints (environment_id, partner_id, name, kind) VALUES
   (1, 2, 'globex-sftp', 'sftp-folder'),
   (1, NULL, 'erp-sftp', 'sftp-folder');
@@ -413,7 +413,7 @@ echo
 echo "globex orders again, and the ERP takes the CSV from its out folder on the gateway..."
 libredi flow import examples/flows/orders-to-csv/flow.yaml --api "http://127.0.0.1:$E2E_API_PORT" \
   --partner 'Second Retail' --source globex-sftp --destination erp-sftp
-sed -e 's/IC000101/IC054602/g' -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000059/' examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/po-0547.edi"
+sed -e 's/IC000101/IC054602/g' -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000080/' examples/flows/orders-to-csv/fixtures/po-0100.edi >"$work/po-0547.edi"
 printf '%s\n' "put $work/po-0547.edi in/po-0547.edi" | user_sftp globex
 out_folder() { printf '%s\n' 'ls -1 out' | user_sftp erp | sed -n 's|^out/||p'; }
 tries=0
@@ -425,7 +425,7 @@ done
 csv=$(out_folder)
 case "$csv" in orders-*.csv) ;; *) echo "in the out folder: $csv" >&2; exit 1 ;; esac
 printf '%s\n' "get out/$csv $work/po-0547.csv" "rm out/$csv" | user_sftp erp
-sed -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000059/' examples/flows/orders-to-csv/fixtures/po-0100.orders.csv | cmp - "$work/po-0547.csv"
+sed -e 's/PO-0100/PO-0547/' -e 's/9520000000011/9520000000080/' examples/flows/orders-to-csv/fixtures/po-0100.orders.csv | cmp - "$work/po-0547.csv"
 [ -z "$(out_folder)" ] || { echo "The ERP could not delete what it took" >&2; exit 1; }
 tries=0
 until [ "$(query "SELECT state FROM api.messages WHERE file_name LIKE '%po-0547.edi'")" = "delivered" ]; do
