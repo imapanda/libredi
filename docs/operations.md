@@ -693,15 +693,16 @@ thirtieth of the archive, so that a month of nights reads all of it:
 30 3 * * * cd /srv/libredi && scripts/check-archive.sh --metrics /var/lib/node_exporter/textfile --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
 ```
 
-With `--metrics`, each part leaves its result to Prometheus: `LibrediArchiveNotSound` tells of files
-that are missing, damaged or unreadable until their part is checked again, and
-`LibrediArchiveNotChecked` of checks that stopped ([runbook](runbook.md#the-archive)). Without
-Prometheus, leave it out: the exit code and the log say the same.
+With `--metrics`, each part leaves its result to Prometheus, and three alerts read it
+([runbook](runbook.md#the-archive)): `LibrediArchiveNotSound` tells of files that are missing, damaged
+or unreadable until their part is checked again, `LibrediArchiveCheckStopped` of a check that did not
+go to its end, and `LibrediArchiveNotChecked` of a part that its night forgot. Without Prometheus,
+leave it out: the exit code and the log say the same.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
-| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it. Also when the check then stopped: it says so |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it, five at most. Also when the check then stopped: it says so |
 | 2 | The check could not be made to its end, and found nothing wrong before: the archive or the database does not answer, a wrong option, an interruption. It gives the command that goes on |
 
 What a line says, and what to do:
@@ -710,7 +711,7 @@ What a line says, and what to do:
 | --- | --- | --- |
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
 | `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
-| `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
+| `UNREADABLE` | The disk gave an error instead of the file, or of the list of a folder (`objects/2c/f2/`): the files of that folder that messages need are then told one by one | Look at the disk and at the rights on the folder first, then as above |
 | `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 

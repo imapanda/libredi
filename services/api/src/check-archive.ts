@@ -22,7 +22,7 @@ import {
   type Finding,
   isAddress,
 } from "@libredi/archive";
-import { ArchiveReferences, type Referrer } from "./storage/archive-references.ts";
+import { ArchiveReferences, REFERRERS, type Referrer } from "./storage/archive-references.ts";
 
 const MIB = 1024 * 1024;
 
@@ -65,11 +65,13 @@ export function readArguments(args: readonly string[]): Arguments {
     throw new UsageError("--rate is a number of MiB per second");
   }
   let range: { after?: string; until?: string } = {};
+  let of = "1/1";
   const part = text("part");
   if (part !== undefined) {
     const [, k, n] = /^(\d+)\/(\d+)$/.exec(part) ?? [];
     try {
       range = addressesOfPart(Number(k), Number(n));
+      of = `${Number(k)}/${Number(n)}`;
     } catch {
       throw new UsageError("--part is k/n, such as 3/30, with n at most 65536");
     }
@@ -83,7 +85,7 @@ export function readArguments(args: readonly string[]): Arguments {
     if (after > (range.after ?? "")) range = { ...range, after };
   }
   return {
-    part: part ?? "1/1",
+    part: of,
     read: values["read"] === true,
     bytesPerSecond: rate === 0 ? undefined : rate * MIB,
     after: range.after,
@@ -94,6 +96,8 @@ export function readArguments(args: readonly string[]): Arguments {
   };
 }
 
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
 const size = (bytes: number) =>
   bytes < MIB ? `${Math.ceil(bytes / 1024)} KiB` : `${(bytes / MIB).toFixed(1)} MiB`;
 
@@ -102,9 +106,10 @@ const size = (bytes: number) =>
  * name that is not of the archive is quoted: it may hold anything.
  */
 export function describeFinding(finding: Finding, referrers?: readonly Referrer[]): string {
-  const who = referrers?.map(
-    ({ message, environment, as }) => `${as} of ${environment} ${message}`,
-  );
+  const who = referrers
+    ?.slice(0, REFERRERS)
+    .map(({ message, environment, as }) => `${as} of ${environment} ${message}`);
+  if (who && referrers && referrers.length > REFERRERS) who.push("and others");
   const needed =
     who === undefined
       ? ": the messages that need it could not be read"
@@ -116,12 +121,20 @@ export function describeFinding(finding: Finding, referrers?: readonly Referrer[
       return `DAMAGED    ${finding.sha256} (${finding.detail})${needed}`;
     case "unreadable":
       return `UNREADABLE ${finding.sha256} (${finding.detail})${needed}`;
+    case "unlisted":
+      return `UNREADABLE ${finding.path}/ (${finding.detail}): a folder; the files that messages need there are told one by one`;
     case "orphan":
       return `orphan     ${finding.sha256} (${size(finding.size)}, stored ${finding.storedAt.toISOString()})`;
     case "stray":
       return `stray      ${JSON.stringify(finding.path)} is not a file of the archive`;
   }
 }
+
+/** The same for a program: the messages, and whether there are more of them. */
+const said = (referrers: readonly Referrer[] | undefined) => ({
+  referrers: referrers?.slice(0, REFERRERS),
+  ...(referrers && referrers.length > REFERRERS ? { moreReferrers: true } : {}),
+});
 
 /** The end of a report: what was checked, what is wrong, and what to do about it. */
 export function summary(
@@ -161,38 +174,44 @@ export function summary(
   return lines.join("\n");
 }
 
+/** What a check found until now, and whether it went to its end. */
+export interface Result {
+  counts: Pick<CheckCounts, "missing" | "damaged" | "unreadable" | "orphans">;
+  finished: boolean;
+}
+
 /**
- * The result for the textfile collector of node_exporter. The first line names the check, for the
- * script to name the file. Without the time when the check did not go to its end: what it found is
- * told, and that it is done is not.
+ * The result for the textfile collector of node_exporter. The first line names it, for the script to
+ * name the file, and the last one says that it is whole. A check that did not go to its end has a
+ * name of its own: what the last whole one found, and when, stays told.
  */
 export function prometheus(
-  counts: Pick<CheckCounts, "missing" | "damaged" | "unreadable" | "orphans">,
+  { counts, finished }: Result,
   { part, read }: Pick<Arguments, "part" | "read">,
-  finishedAt: Date | undefined,
+  now: Date,
 ): string {
   const [k, n] = part.split("/");
-  const name = [n === "1" ? "" : `${k}_of_${n}`, read ? "read" : ""].filter(Boolean).join("_");
+  const name = [n === "1" ? "" : `${k}_of_${n}`, read ? "read" : "", finished ? "" : "unfinished"];
   const labels = `part="${part}",read="${read}"`;
-  const states = {
-    missing: counts.missing,
-    damaged: counts.damaged,
-    unreadable: counts.unreadable,
-  };
+  const { missing, damaged, unreadable, orphans: orphan } = counts;
+  const [time, help] = finished
+    ? ["timestamp_seconds", "When scripts/check-archive.sh last checked each part to its end."]
+    : [
+        "stopped_timestamp_seconds",
+        "When a check of a part stopped before its end, until one goes to its end.",
+      ];
   return [
-    `# check ${name}`,
-    "# HELP libredi_archive_check_files Files of the archive that scripts/check-archive.sh found wrong, or that nothing refers to, at its last check of each part.",
+    `# check ${name.filter(Boolean).join("_")}`,
+    "# HELP libredi_archive_check_files Files of the archive that scripts/check-archive.sh found wrong, or that nothing refers to, in each part.",
     "# TYPE libredi_archive_check_files gauge",
-    ...Object.entries({ ...states, orphan: counts.orphans }).map(
-      ([state, files]) => `libredi_archive_check_files{${labels},state="${state}"} ${files}`,
+    ...Object.entries({ missing, damaged, unreadable, orphan }).map(
+      ([state, files]) =>
+        `libredi_archive_check_files{${labels},finished="${finished}",state="${state}"} ${files}`,
     ),
-    ...(finishedAt === undefined
-      ? []
-      : [
-          "# HELP libredi_archive_check_timestamp_seconds When scripts/check-archive.sh last checked each part to its end.",
-          "# TYPE libredi_archive_check_timestamp_seconds gauge",
-          `libredi_archive_check_timestamp_seconds{${labels}} ${Math.floor(finishedAt.getTime() / 1000)}`,
-        ]),
+    `# HELP libredi_archive_check_${time} ${help}`,
+    `# TYPE libredi_archive_check_${time} gauge`,
+    `libredi_archive_check_${time}{${labels}} ${Math.floor(now.getTime() / 1000)}`,
+    "# end",
     "",
   ].join("\n");
 }
@@ -239,17 +258,45 @@ export async function run(
     );
     return 2;
   }
-  const found = { missing: 0, damaged: 0, unreadable: 0, orphans: 0 };
+  const result: Result = {
+    counts: { missing: 0, damaged: 0, unreadable: 0, orphans: 0 },
+    finished: false,
+  };
+  /** Writes the result so far; false when it could not, which is said. */
+  const tell = async (file: string) => {
+    try {
+      await writeFile(file, prometheus(result, options, new Date()));
+      return true;
+    } catch (error) {
+      err(`check-archive: the result for Prometheus: ${messageOf(error)}`);
+      return false;
+    }
+  };
+  // Not finished until it is: a check that is killed says nothing more.
+  if (metrics && !(await tell(metrics))) return 2;
+  const archive = env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive";
+  const code = await check(args, options, { url, archive }, { out, err }, signal, result);
+  if (metrics && !(await tell(metrics)) && code === 0) return 2;
+  return code;
+}
+
+/** Checks the archive of a folder against the database, and notes in `result` what it finds. */
+async function check(
+  args: readonly string[],
+  options: Arguments,
+  at: { url: string; archive: string },
+  { out, err }: Streams,
+  signal: AbortSignal,
+  result: Result,
+): Promise<0 | 2 | 3> {
   let references: ArchiveReferences | undefined;
   let reached = options.after;
-  let said = 0;
+  let told = 0;
   let bad = 0;
   try {
-    references = await ArchiveReferences.connect(url, options.database);
+    references = await ArchiveReferences.connect(at.url, options.database);
     const database = references;
-    const archive = await FilesystemArchive.existing(
-      env["LIBREDI_ARCHIVE_DIR"] || "/var/lib/libredi/archive",
-    );
+    const archive = await FilesystemArchive.existing(at.archive);
     const counts = await checkArchive(archive, {
       references: database.list(options.after, options.until),
       standing: (sha256) => database.standing(sha256),
@@ -260,16 +307,17 @@ export async function run(
       signal,
       onProgress: (address, { objects }) => {
         reached = address;
-        if (objects - said < 100_000) return;
-        said = objects;
+        if (objects - told < 100_000) return;
+        told = objects;
         err(`${objects} files checked, up to ${address}`);
       },
       onFinding: async (finding) => {
         if (finding.kind === "orphan" && !options.orphans) return;
-        const needed = finding.kind !== "orphan" && finding.kind !== "stray";
-        if (needed) {
+        const needed =
+          finding.kind === "missing" || finding.kind === "damaged" || finding.kind === "unreadable";
+        if (needed || finding.kind === "unlisted") {
           bad++;
-          found[finding.kind]++;
+          result.counts[finding.kind === "unlisted" ? "unreadable" : finding.kind]++;
         }
         // A finding is told whatever happens to what is said of it.
         const referrers = needed
@@ -277,7 +325,7 @@ export async function run(
           : [];
         await out(
           options.json
-            ? JSON.stringify({ ...finding, ...(needed ? { referrers } : {}) })
+            ? JSON.stringify({ ...finding, ...(needed ? said(referrers) : {}) })
             : describeFinding(finding, referrers),
         );
       },
@@ -285,24 +333,28 @@ export async function run(
     await out(
       options.json ? JSON.stringify({ kind: "summary", ...counts }) : summary(counts, options),
     );
-    const whole = options.after === undefined && options.until === undefined;
-    if (whole && counts.references === 0 && counts.orphans > 0) {
-      err("check-archive: the database refers to no file at all: is it the one of this archive?");
-      return 2;
+    // Recent files too: a copy of the archive made by hand may have given all of them the date of
+    // the copy. And for one part: no reference in it is not none at all.
+    const unknown = counts.orphans + counts.recent;
+    if (counts.references === 0 && unknown > 0 && !(await database.any())) {
+      err(
+        "check-archive: the database refers to no file at all: is it the one of this archive? (A new installation has none before its first message.)",
+      );
+      return bad > 0 ? 3 : 2;
     }
-    if (metrics) await writeFile(metrics, prometheus(counts, options, new Date()));
+    result.counts = counts;
+    result.finished = true;
     return bad > 0 ? 3 : 0;
   } catch (error) {
     if (signal.aborted) err("check-archive: stopped");
     else {
       const what = error instanceof ArchiveError ? "the archive" : "the database";
-      err(`check-archive: ${what}: ${error instanceof Error ? error.message : String(error)}`);
+      err(`check-archive: ${what}: ${messageOf(error)}`);
     }
     err("Not checked to the end.");
     if (reached !== undefined) err(`To go on: ${toGoOn(args, reached)}`);
     if (bad === 0) return 2;
     err(`${bad} files missing or damaged so far, listed above.`);
-    if (metrics) await writeFile(metrics, prometheus(found, options, undefined));
     return 3;
   } finally {
     await references?.close();

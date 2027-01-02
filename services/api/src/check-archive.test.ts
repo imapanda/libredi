@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { FilesystemArchive } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -88,24 +88,35 @@ describe("the command line of the check of the archive", () => {
     const missing = { kind: "missing", sha256: "0".repeat(64), size: 10 } as const;
     expect(describeFinding(missing)).toContain("the messages that need it could not be read");
     expect(describeFinding(missing, [])).toContain("no message needs it");
+    const referrer = { message: "m", environment: "test", as: "document" } as const;
+    expect(describeFinding(missing, Array(5).fill(referrer))).toMatch(/document of test m$/);
+    expect(describeFinding(missing, Array(6).fill(referrer))).toMatch(
+      /: (document of test m, ){5}and others$/,
+    );
   });
 
-  it("gives its result to Prometheus, by part, without a time when it did not end", () => {
+  it("gives its result to Prometheus, by part, with a name of its own when it did not end", () => {
     const counts = { missing: 1, damaged: 2, unreadable: 0, orphans: 7 };
-    const whole = prometheus(counts, { part: "1/1", read: false }, new Date(1_900_000_000_500));
+    const now = new Date(1_900_000_000_500);
+    const whole = prometheus({ counts, finished: true }, readArguments([]), now);
     expect(whole.split("\n").filter((line) => !/^# (HELP|TYPE)/.test(line))).toEqual([
       "# check ",
-      'libredi_archive_check_files{part="1/1",read="false",state="missing"} 1',
-      'libredi_archive_check_files{part="1/1",read="false",state="damaged"} 2',
-      'libredi_archive_check_files{part="1/1",read="false",state="unreadable"} 0',
-      'libredi_archive_check_files{part="1/1",read="false",state="orphan"} 7',
+      'libredi_archive_check_files{part="1/1",read="false",finished="true",state="missing"} 1',
+      'libredi_archive_check_files{part="1/1",read="false",finished="true",state="damaged"} 2',
+      'libredi_archive_check_files{part="1/1",read="false",finished="true",state="unreadable"} 0',
+      'libredi_archive_check_files{part="1/1",read="false",finished="true",state="orphan"} 7',
       'libredi_archive_check_timestamp_seconds{part="1/1",read="false"} 1900000000',
+      "# end",
       "",
     ]);
-    const part = prometheus(counts, { part: "3/30", read: true }, undefined);
-    expect(part).toContain("# check 3_of_30_read\n");
-    expect(part).toContain('{part="3/30",read="true",state="damaged"} 2');
-    expect(part).not.toContain("timestamp");
+    const args = readArguments(["--read", "--part", "03/30"]); // the same part as 3/30
+    const part = prometheus({ counts, finished: false }, args, now);
+    expect(part).toContain("# check 3_of_30_read_unfinished\n");
+    expect(part).toContain('{part="3/30",read="true",finished="false",state="damaged"} 2');
+    expect(part).not.toContain("check_timestamp_seconds");
+    expect(part).toContain(
+      'libredi_archive_check_stopped_timestamp_seconds{part="3/30",read="true"} 1900000000',
+    );
   });
 
   it("says plainly whether the archive is sound", () => {
@@ -229,26 +240,110 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     expect((await check("--read", "--rate", "0")).code).toBe(0);
   });
 
-  it("writes its result where it is told, and nothing when it could not check", async () => {
+  it("writes its result where it is told, and whether it went to its end", async () => {
     const file = join(root, "metrics");
     const env = {
       LIBREDI_DATABASE_URL: database.url,
       LIBREDI_ARCHIVE_DIR: root,
       CHECK_ARCHIVE_METRICS: file,
     };
+    const said: string[] = [];
+    const streams = { out: () => {}, err: (line: string) => void said.push(line) };
     const lost = await store("a file lost for the metrics");
     await archive.remove(lost.sha256);
-    const quiet = { out: () => {}, err: () => {} };
-    expect(await run([], env, quiet)).toBe(3);
+    expect(await run([], env, streams)).toBe(3);
     const written = await readFile(file, "utf8");
-    expect(written).toContain('{part="1/1",read="false",state="missing"} 1');
-    expect(written).toContain("libredi_archive_check_timestamp_seconds{");
-    await archive.put(Buffer.from("a file lost for the metrics"));
+    expect(written).toMatch(/^# check \n/);
+    expect(written).toContain('{part="1/1",read="false",finished="true",state="missing"} 1');
+
+    // Stopped after it: the archive goes, as it is told of.
+    const path = join(root, "objects");
+    const gone = {
+      out: (line: string) =>
+        line.startsWith("MISSING") ? rename(path, `${path}.gone`) : undefined,
+      err: () => {},
+    };
+    for (let i = 0; i < 300; i++) await archive.put(Buffer.from(`a file after it ${i}`));
+    expect(await run([], env, gone)).toBe(3);
+    await rename(`${path}.gone`, path);
+    const stopped = await readFile(file, "utf8");
+    expect(stopped).toMatch(/^# check unfinished\n/);
+    expect(stopped).toContain('{part="1/1",read="false",finished="false",state="missing"} 1');
+
+    // A check that could not begin, and one that is not finished for having found nothing to refer to.
+    expect(await run([], { ...env, LIBREDI_ARCHIVE_DIR: join(root, "gone") }, streams)).toBe(2);
+    expect(await readFile(file, "utf8")).toMatch(/^# check unfinished\n/);
 
     await rm(file);
-    expect(await run(["--after", "5".repeat(64)], env, quiet)).toBe(2);
-    expect(await run([], { ...env, LIBREDI_ARCHIVE_DIR: join(root, "gone") }, quiet)).toBe(2);
+    expect(await run(["--after", "5".repeat(64)], env, streams)).toBe(2);
+    expect(await run(["--database", "another"], env, streams)).toBe(2);
     await expect(readFile(file)).rejects.toThrow("ENOENT");
+
+    // Nowhere to write: it says so, and does not check for hours to say it at the end.
+    said.length = 0;
+    expect(await run([], { ...env, CHECK_ARCHIVE_METRICS: join(root, "no/where") }, streams)).toBe(
+      2,
+    );
+    expect(said).toEqual([
+      expect.stringContaining("check-archive: the result for Prometheus: ENOENT"),
+    ]);
+
+    await archive.put(Buffer.from("a file lost for the metrics"));
+    for (let i = 0; i < 300; i++) {
+      await archive.remove(createHash("sha256").update(`a file after it ${i}`).digest("hex"));
+    }
+  });
+
+  it("says that a file is that of more messages than it names", async () => {
+    const { sha256, id } = await store("an order that came many times", { message: true });
+    const again = () =>
+      owner.query(
+        `INSERT INTO api.messages (environment_id, direction, file_sha256, state, duplicate_of)
+          VALUES ($1, 'inbound', decode($2, 'hex'), 'duplicate', $3)`,
+        [environment, sha256, id],
+      );
+    for (let i = 0; i < 4; i++) await again();
+    await archive.remove(sha256);
+    expect((await check()).out.match(/received file of test/g)).toHaveLength(5);
+    expect((await check()).out).not.toContain("and others");
+    expect(JSON.parse((await check("--json")).out.split("\n")[0] as string)).not.toHaveProperty(
+      "moreReferrers",
+    );
+    await again();
+    const { out } = await check();
+    expect(out.match(/received file of test/g)).toHaveLength(5);
+    expect(out).toMatch(/, and others$/m);
+    const found = JSON.parse((await check("--json")).out.split("\n")[0] as string);
+    expect(found.referrers).toHaveLength(5);
+    expect(found.moreReferrers).toBe(true);
+    await archive.put(Buffer.from("an order that came many times"));
+  });
+
+  // Nothing is forbidden to root.
+  it.skipIf(process.getuid?.() === 0)("goes on past a folder it cannot open", async () => {
+    const closed = await store("an order in a folder that cannot be opened", { message: true });
+    const unknown = await archive.put(Buffer.from("a file that nothing refers to"));
+    const folders = [closed.sha256, unknown.sha256].map((a) => dirname(archive.pathOf(a)));
+    for (const folder of folders) await chmod(folder, 0o000);
+    try {
+      const { code, out, err } = await check();
+      expect(code).toBe(3);
+      expect(err).toBe("");
+      expect(out).toMatch(
+        new RegExp(
+          `^UNREADABLE ${closed.sha256} .*EACCES.*received file of test ${closed.id}$`,
+          "m",
+        ),
+      );
+      for (const folder of folders) {
+        expect(out).toContain(`UNREADABLE ${relative(root, folder)}/ (`);
+      }
+      expect(out).toContain("NOT SOUND: 0 missing, 0 damaged, 3 unreadable.");
+    } finally {
+      for (const folder of folders) await chmod(folder, 0o750);
+    }
+    expect((await check()).code).toBe(0);
+    await archive.remove(unknown.sha256);
   });
 
   it("counts what nothing refers to, and removes nothing", async () => {
@@ -321,6 +416,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
       expect(before.code).toBe(2);
       expect(before.err).toContain("has not the tables of this version of Libredi");
       await migrate({ connection: empty.url });
+      // Whatever the dates: a copy made by hand may have given every file that of the copy.
+      for (const args of [[], ["--part", "1/2"], ["--part", "2/2"]]) {
+        const copied = await check("--database", name, ...args);
+        expect(copied.code, args.join(" ")).toBe(2);
+        expect(copied.err).toContain("refers to no file at all");
+        expect(copied.out).toContain("files stored in the last day that nothing refers to yet.");
+      }
       // Every file is old enough to have been recorded.
       const old = new Date(Date.now() - 3 * 86_400_000);
       for await (const { sha256 } of archive.list()) await utimes(archive.pathOf(sha256), old, old);

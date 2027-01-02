@@ -31,6 +31,11 @@ export type Finding =
   | { readonly kind: "damaged"; readonly sha256: Sha256; readonly detail: string }
   /** The archive has it and could not give its bytes: nothing is known of them. */
   | { readonly kind: "unreadable"; readonly sha256: Sha256; readonly detail: string }
+  /**
+   * A folder that could not be listed, or not whole: what the references do not name in it is not
+   * known. What they name is asked for one by one all the same.
+   */
+  | { readonly kind: "unlisted"; readonly path: string; readonly detail: string }
   /** Nothing refers to it, and it is not new. */
   | {
       readonly kind: "orphan";
@@ -51,6 +56,7 @@ export interface CheckCounts {
   read: number;
   missing: number;
   damaged: number;
+  /** Objects that could not be read, and folders that could not be listed. */
   unreadable: number;
   orphans: number;
   orphanBytes: number;
@@ -85,7 +91,10 @@ export interface CheckOptions {
 }
 
 const DAY = 24 * 60 * 60 * 1000;
-/** Objects in a row that cannot be read: past this, it is the archive that fails, not them. */
+/**
+ * Objects in a row that cannot be read, or folders that cannot be listed: past this, it is the
+ * archive that fails, not them.
+ */
 const UNREADABLE_IN_A_ROW = 20;
 /** Progress is told every so many addresses. */
 const PROGRESS = 1_000;
@@ -162,8 +171,13 @@ export async function checkArchive(
     throw new RangeError("no address is after the first bound and up to the last");
   }
   const pace = pacer(options.bytesPerSecond, signal);
+  /** What the listing told of since its last object. */
   const strays: string[] = [];
+  const unlisted: { path: string; detail: string }[] = [];
+  /** How the addresses of the folders that could not be listed start. */
+  const failing = new Set<string>();
   let unreadable = 0;
+  let foldersInARow = 0;
 
   const damaged = async (sha256: Sha256, detail: string) => {
     counts.damaged++;
@@ -179,6 +193,8 @@ export async function checkArchive(
     } else {
       counts.unreadable++;
       await onFinding({ kind: "unreadable", sha256, detail: message(error) });
+      // The objects of a folder that fails are as many as they are: it was counted as one.
+      if (failing.has(sha256.slice(0, 2)) || failing.has(sha256.slice(0, 4))) return;
       if (++unreadable >= UNREADABLE_IN_A_ROW) throw error;
     }
   };
@@ -246,18 +262,33 @@ export async function checkArchive(
   const listing = archive.list({
     ...(options.after === undefined ? {} : { after: options.after }),
     stray: (path) => strays.push(path),
+    unlisted: (path, error) => {
+      const start = path.replace(/^objects/, "").replaceAll("/", "");
+      if (start > until.slice(0, start.length)) return; // of another part
+      failing.add(start);
+      unlisted.push({ path, detail: message(error) });
+      if (++foldersInARow >= UNREADABLE_IN_A_ROW) throw error;
+    },
   });
   const objects = listing[Symbol.asyncIterator]();
   const references = options.references[Symbol.asyncIterator]();
   let reached = options.after;
   try {
     const nextObject = async () => {
-      const { value, done } = await objects.next();
-      for (const path of strays.splice(0)) {
-        counts.strays++;
-        await onFinding({ kind: "stray", path });
+      try {
+        const { value, done } = await objects.next();
+        foldersInARow = 0;
+        return done || value.sha256 > until ? undefined : value;
+      } finally {
+        for (const path of strays.splice(0)) {
+          counts.strays++;
+          await onFinding({ kind: "stray", path });
+        }
+        for (const folder of unlisted.splice(0)) {
+          counts.unreadable++;
+          await onFinding({ kind: "unlisted", ...folder });
+        }
       }
-      return done || value.sha256 > until ? undefined : value;
     };
     const nextReference = async () => {
       const { value, done } = await references.next();

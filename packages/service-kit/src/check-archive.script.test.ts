@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -140,34 +141,108 @@ exit "\${STUB_STATUS:-0}"
       );
     });
 
+    /** A result as the check writes it. */
+    const result = (name: string) => `# check ${name}\nmetric 1\n# end`;
+    const made = (args: string[], name: string, status = "0") =>
+      check([...args, "--metrics", folder_], { STUB_METRICS: result(name), STUB_STATUS: status });
+
     it("keeps a file for each part, readable by node_exporter, and passes the other options on", () => {
       const args = ["--read", "--metrics", folder_, "--part", "3/30"];
-      expect(check(args, { STUB_METRICS: "# check 3_of_30_read\nmetric 1" }).status).toBe(0);
+      expect(check(args, { STUB_METRICS: result("3_of_30_read") }).status).toBe(0);
       expect(files()).toEqual(["libredi_archive_check_3_of_30_read.prom"]);
       const file = join(folder_, files()[0] as string);
-      expect(readFileSync(file, "utf8")).toBe("# check 3_of_30_read\nmetric 1\n");
+      expect(readFileSync(file, "utf8")).toBe(`${result("3_of_30_read")}\n`);
       expect(statSync(file).mode & 0o777).toBe(0o644);
       const passed = readFileSync(called, "utf8").trimEnd().split("\n");
       expect(passed.slice(-4)).toEqual(["dist/check-archive.js", "--read", "--part", "3/30"]);
       expect(passed).toContain("CHECK_ARCHIVE_METRICS=/tmp/check-archive.prom");
 
       // Found wrong: told all the same. And a quick check has a file of its own.
-      check(["--metrics", folder_], { STUB_METRICS: "# check \nmetric 2", STUB_STATUS: "3" });
+      expect(made([], "", "3").status).toBe(1);
       expect(files()).toEqual([
         "libredi_archive_check.prom",
         "libredi_archive_check_3_of_30_read.prom",
       ]);
-      // Once every file was read, what a part had found is no longer to tell.
-      check(["--read", "--metrics", folder_], { STUB_METRICS: "# check read\nmetric 3" });
-      expect(files()).toEqual(["libredi_archive_check.prom", "libredi_archive_check_read.prom"]);
+      // Once every file was read, what the others had found is no longer to tell.
+      expect(made(["--read"], "read", "3").status).toBe(1);
+      expect(files()).toEqual(["libredi_archive_check_read.prom"]);
     });
 
-    it("leaves the last result when there is no new one, and nothing of its own", () => {
-      writeFileSync(join(folder_, "libredi_archive_check.prom"), "metric 1\n");
-      expect(check(["--metrics", folder_], { STUB_STATUS: "2" }).status).toBe(2);
+    it("keeps the last whole result beside that of a check that stopped, until the next whole one", () => {
+      const [whole, stopped] = ["3_of_30_read", "3_of_30_read_unfinished"];
+      made([], "");
+      made([], whole);
+      for (const status of ["2", "3"]) {
+        expect(made([], stopped, status).status).toBe(status === "3" ? 1 : 2);
+        expect(files()).toEqual([
+          "libredi_archive_check.prom",
+          `libredi_archive_check_${whole}.prom`,
+          `libredi_archive_check_${stopped}.prom`,
+        ]);
+      }
+      // Reading every file, and not to the end, stands for nothing.
+      made([], "read_unfinished", "3");
+      expect(files()).toHaveLength(4);
+      made([], whole);
+      expect(files()).toEqual([
+        "libredi_archive_check.prom",
+        `libredi_archive_check_${whole}.prom`,
+        "libredi_archive_check_read_unfinished.prom",
+      ]);
+      made([], "read");
+      expect(files()).toEqual(["libredi_archive_check_read.prom"]);
+    });
+
+    it("never says that all is well without a result, and leaves the last one", () => {
+      const last = join(folder_, "libredi_archive_check.prom");
+      writeFileSync(last, "metric 0\n");
+      // None: an image that is older than the script, or Docker that fails; and half of one.
+      for (const written of ["", "# check \nmetric 1\nmetr"]) {
+        for (const [status, code] of [
+          ["0", 2],
+          ["2", 2],
+          ["125", 2],
+          ["3", 1],
+        ] as const) {
+          const env = { STUB_STATUS: status, STUB_METRICS: written };
+          const said = check(["--metrics", folder_], env);
+          expect(said.status, `${status} with ${JSON.stringify(written)}`).toBe(code);
+          expect(said.stderr).toContain(`its result is not in ${folder_}`);
+        }
+      }
       expect(files()).toEqual(["libredi_archive_check.prom"]);
+      expect(readFileSync(last, "utf8")).toBe("metric 0\n");
+
       expect(check(["--metrics", join(folder, "nowhere")]).stderr).toContain("cannot write");
-      expect(check(["--metrics"]).status).toBe(2);
+      for (const args of [["--metrics"], ["--metrics", ""]]) expect(check(args).status).toBe(2);
+    });
+
+    it("tells what was found when it is stopped with the check", async () => {
+      // As `timeout`, or Ctrl-C: the signal is for the script and for docker, which passes it on.
+      writeFileSync(
+        join(folder, "bin/docker"),
+        `#!/bin/sh
+written=$(printf '%s\\n' "$@" | sed -n 's|:/tmp/check-archive.prom$||p')
+trap 'kill "$!"; printf "# check unfinished\\n# end\\n" >"$written"; exit 2' TERM
+sleep 30 &
+echo started
+wait
+`,
+      );
+      const running = spawn(
+        "sh",
+        [join(install, "scripts/check-archive.sh"), "--metrics", folder_],
+        {
+          detached: true,
+          env: { PATH: `${join(folder, "bin")}:${process.env["PATH"]}` },
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
+      const ended = once(running, "exit");
+      await once(running.stdout, "data");
+      process.kill(-(running.pid as number), "SIGTERM");
+      expect(await ended).toEqual([2, null]);
+      expect(files()).toEqual(["libredi_archive_check_unfinished.prom"]);
     });
   });
 
