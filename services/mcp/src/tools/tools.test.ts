@@ -1,3 +1,4 @@
+import { testCertificate } from "@libredi/api/testing";
 import { createApiClient } from "@libredi/api-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { promote } from "../onboarding.ts";
@@ -158,6 +159,34 @@ describe("partners and endpoints", () => {
       // Its name changes, whatever its settings say.
       await ok(admin, "update_endpoint", { id, enabled: true });
     }
+  });
+
+  it("lists the certificates of AS2, to read and no more", async () => {
+    const api = createApiClient({
+      baseUrl: instance.api.base,
+      token: await instance.api.token("admin"),
+    });
+    const day = 86_400_000;
+    const { certificate } = testCertificate({
+      name: "ACME TEST ONLY",
+      from: new Date(Date.now() - day),
+      to: new Date(Date.now() + 10.5 * day),
+    });
+    for (const as2Id of ["ACME", "OTHER"]) {
+      await api.addAs2Certificate({
+        params: { environment: "test" },
+        body: { as2Id, certificate },
+      });
+    }
+    const all = await ok(operator, "list_as2_certificates", { environment: "test" });
+    expect(dataOf(all)).toHaveLength(2);
+    const wanted = { environment: "test", as2Id: "ACME" };
+    const listed = await ok(operator, "list_as2_certificates", wanted);
+    expect(dataOf(listed)).toMatchObject([
+      { as2Id: "ACME", ours: false, state: "current", daysLeft: 10 },
+    ]);
+    expect(listed).toContain("ACME TEST ONLY");
+    expect(listed).not.toContain("BEGIN CERTIFICATE");
   });
 
   it("creates, reads, changes and tests an endpoint, never a secret", async () => {

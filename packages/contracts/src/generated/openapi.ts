@@ -1044,6 +1044,217 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/as2-certificates": {
+      "get": {
+        "operationId": "listAs2Certificates",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "The certificates of the AS2 gateway",
+        "description": "The certificates of our AS2 identifiers and of the partners', by identifier (#169). One\nidentifier has two at most: the `current` one signs and encrypts, and another is understood\nas well, before (`next`) or after (`previous`) it was the current one. Never a private key.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificates of the environment, without their PEM.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Add a certificate to an AS2 identifier",
+        "description": "With its private key, the identifier is one of ours; without, a partner's. The first\ncertificate of an identifier is its current one, a second one its next one, which the\ngateway understands at once: make it the current one when the partner has it\n(`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two\nalready, or the same one, or the environment has 2,000 (409).\n\nThe private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept\nnowhere else: no answer, log or audit entry ever contains it, and only the connectors can\nopen it. 503 when the api has no public sealing key.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.add",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAs2Certificate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The certificate, as it was read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/as2-certificates/{id}": {
+      "get": {
+        "operationId": "getAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "One certificate, with its PEM",
+        "description": "Ours is what a partner needs to verify what we send and to encrypt what it sends.",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Remove a certificate, and its private key",
+        "description": "The gateway no longer understands it. Refused (409) for the current certificate of an\nidentifier that has another one, or that an enabled endpoint uses: make another one current\nfirst.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.delete",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/as2-certificates/{id}/promotion": {
+      "post": {
+        "operationId": "promoteAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Make a certificate the current one of its identifier",
+        "description": "The one that was current becomes the previous one, still understood: a rotation needs no\nmoment agreed with the partner, and goes back the same way. 409 when it is the current one\nalready, has expired or is not valid yet.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.promote",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificate, now the current one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints/{id}/test": {
       "post": {
         "operationId": "testEndpoint",
@@ -3785,6 +3996,221 @@ export const openapi: { readonly [key: string]: unknown } = {
           }
         }
       },
+      "As2Certificate": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment",
+          "as2Id",
+          "ours",
+          "state",
+          "fingerprint",
+          "subject",
+          "issuer",
+          "serialNumber",
+          "notBefore",
+          "notAfter",
+          "keyId",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "as2Id": {
+            "type": "string",
+            "description": "The AS2 identifier it is for."
+          },
+          "ours": {
+            "type": "boolean",
+            "description": "One of our identifiers; its private key is stored, sealed."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "next",
+              "current",
+              "previous"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the certificate, to compare with the partner by another way."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notAfter": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "keyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sealing key the private key is sealed to; null for a partner's."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "As2CertificateList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/As2Certificate"
+            }
+          }
+        }
+      },
+      "As2CertificateDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment",
+          "as2Id",
+          "ours",
+          "state",
+          "fingerprint",
+          "subject",
+          "issuer",
+          "serialNumber",
+          "notBefore",
+          "notAfter",
+          "keyId",
+          "createdAt",
+          "updatedAt",
+          "certificate"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "as2Id": {
+            "type": "string",
+            "description": "The AS2 identifier it is for."
+          },
+          "ours": {
+            "type": "boolean",
+            "description": "One of our identifiers; its private key is stored, sealed."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "next",
+              "current",
+              "previous"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the certificate, to compare with the partner by another way."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notAfter": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "keyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sealing key the private key is sealed to; null for a partner's."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "certificate": {
+            "type": "string",
+            "description": "The certificate, in PEM."
+          }
+        }
+      },
+      "NewAs2Certificate": {
+        "type": "object",
+        "required": [
+          "as2Id",
+          "certificate"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "as2Id": {
+            "type": "string",
+            "pattern": "^[!-~]([ -~]{0,126}[!-~])?$",
+            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at\neither end. Quotes, backslashes, `$` and `%` are refused (400).\n"
+          },
+          "certificate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64."
+          },
+          "privateKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "Its private key in PEM, for one of our identifiers."
+          },
+          "passphrase": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The passphrase of the private key, when it has one. It is not kept."
+          }
+        }
+      },
       "EndpointSecret": {
         "type": "object",
         "required": [
@@ -4950,7 +5376,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "fileName",
           "sha256",
           "size",
-          "deliveredAt"
+          "deliveredAt",
+          "receipt"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4972,6 +5399,53 @@ export const openapi: { readonly [key: string]: unknown } = {
             ],
             "format": "date-time",
             "description": "When the connectors said it was delivered."
+          },
+          "receipt": {
+            "description": "What the partner answered when its transport has receipts; null otherwise.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "MessageReceipt": {
+        "type": "object",
+        "description": "The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway\nchecked its signature, and its MIC against the one of what was sent.\n",
+        "required": [
+          "kind",
+          "messageId",
+          "disposition",
+          "mic",
+          "at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "as2-mdn"
+            ]
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The Message-ID of the AS2 message, which the partner has in its log."
+          },
+          "disposition": {
+            "type": "string",
+            "description": "As the partner wrote it; a warning is a message taken."
+          },
+          "mic": {
+            "type": "string",
+            "description": "The digest of the content the partner received, and its algorithm."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -6131,6 +6605,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "endpoint.test",
           "endpoint-secret.set",
           "endpoint-secret.delete",
+          "certificate.add",
+          "certificate.promote",
+          "certificate.delete",
           "mapping.create",
           "mapping.run",
           "mapping-version.create",
