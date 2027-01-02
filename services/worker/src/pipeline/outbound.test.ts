@@ -89,15 +89,16 @@ async function run(
   at: Date,
   input: Uint8Array,
   fileName: string,
+  environment: "test" | "production" = "production",
 ) {
   const id = randomUUID();
   const fileSha256 = await archive.put(input);
-  store.add({ id, environment: "test", flowId: flow.id, state: "received", fileSha256, fileName });
+  store.add({ id, environment, flowId: flow.id, state: "received", fileSha256, fileName });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
     version: 1,
     messageId: id,
-    environment: "test",
+    environment,
     enqueuedAt: new Date().toISOString(),
     payload: { fileSha256 },
   });
@@ -213,7 +214,7 @@ describe("the outbound pipeline of the worker", () => {
       type: "message.render",
       version: 1,
       messageId: first.id,
-      environment: "test",
+      environment: "production",
       enqueuedAt: new Date().toISOString(),
       payload: { outputs: [store.messages.get(first.id)?.fileSha256 as string] },
     });
@@ -285,6 +286,94 @@ describe("the outbound pipeline of the worker", () => {
       "order-confirmation.csv",
     );
     expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000001.edi"]);
+  });
+});
+
+describe("the test indicator of what leaves (UNB 0035, #604)", () => {
+  const at = new Date("2030-10-20T08:30:00Z");
+  const unbOf = async (job: Job | undefined) =>
+    new TextDecoder()
+      .decode(await archive.get(job?.payload["archiveSha256"] as string))
+      .split("\n")
+      .find((line) => line.startsWith("UNB"));
+  const despatch = async () =>
+    new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv"));
+  const references = () => new MemoryReferences({ first: 901 });
+
+  it("marks every interchange of the test environment, which its flow does not say", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    await run(flow, references(), at, await despatch(), "despatch.csv", "test");
+    const [job] = await deliveries();
+    expect(await unbOf(job)).toMatch(/\+IC000901\+\+\+\+\+\+1'$/);
+  });
+
+  it("marks none of production, whatever the flow's envelope says", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    const marked = { ...flow, envelope: { ...flow.envelope, test: true } };
+    await run(marked, references(), at, await despatch(), "despatch.csv", "production");
+    const [job] = await deliveries();
+    expect(await unbOf(job)).toMatch(/\+IC000901'$/);
+  });
+});
+
+describe("the names of what leaves (#608)", () => {
+  const at = new Date("2030-10-20T08:30:00Z");
+  const names = async () => (await deliveries()).map((job) => job.payload["fileName"]);
+  const despatch = async () =>
+    new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv"));
+
+  it("gives two partners that share a folder two names for one number", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    const ids: string[] = [];
+    for (const partner of ["one", "two"]) {
+      const shared = { ...flow, id: partner, endpoint: "van-sftp", fileNames: "per-message" };
+      const references = new MemoryReferences({ prefix: "", width: 0 });
+      const { id } = await run(
+        shared as OutboundFlow,
+        references,
+        at,
+        await despatch(),
+        "despatch.csv",
+      );
+      ids.push(id);
+    }
+    expect(await names()).toEqual(ids.map((id) => `1-${id}.edi`));
+  });
+
+  it("names a test and a production interchange of the same number differently", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    for (const environment of ["test", "production"] as const) {
+      const references = new MemoryReferences({ first: 901 });
+      await run(flow, references, at, await despatch(), "despatch.csv", environment);
+    }
+    expect(await names()).toEqual(["IC000901.test.edi", "IC000901.edi"]);
+  });
+});
+
+describe("the partner's rules, outbound (#711)", () => {
+  it("refuses, before it leaves, an interchange the partner would refuse", async () => {
+    const flow = await referenceFlow("csv-to-desadv", "DESADV");
+    const input = new Uint8Array(await read("examples/flows/csv-to-desadv/fixtures/des-0001.csv"));
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const strict = {
+      ...flow,
+      overrides: [{ directory, dataElements: { "1004": { maxLength: 4 } } }],
+    };
+    const references = new MemoryReferences({ first: 901 });
+    const { id } = await run(strict, references, new Date(), input, "despatch.csv");
+    const last = store.transitions.get(id)?.at(-1);
+    expect([last?.from, last?.to, last?.error?.code]).toEqual([
+      "mapped",
+      "failed",
+      "VALUE_TOO_LONG",
+    ]);
+    expect(await deliveries()).toEqual([]);
+    const tolerant = {
+      ...strict,
+      overrides: [...strict.overrides, { directory, severity: { VALUE_TOO_LONG: "off" as const } }],
+    };
+    await run(tolerant, references, new Date(), input, "despatch.csv");
+    expect((await deliveries()).map((job) => job.payload["fileName"])).toEqual(["IC000901.edi"]);
   });
 });
 

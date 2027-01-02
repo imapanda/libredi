@@ -1,4 +1,5 @@
 import { bigintId, type SqlClient } from "./client.ts";
+import { recordableError } from "./errors.ts";
 
 /*
  * The message store of the worker (services/worker, src/pipeline/ports.ts: MessageStore) on the
@@ -100,6 +101,8 @@ export interface WorkerMessage {
   readonly since?: Date;
   readonly sent?: SentInterchangeRecord;
   readonly partner?: string;
+  /** The code of the error of a failed message, when what gives the message reads it (sentTo). */
+  readonly errorCode?: string;
   /** For a replay (a message of its own, migration 0008): the message it repeats. */
   readonly replayOf?: string;
   /** For a replay: the mapping versions chosen, to run instead of those of the flow. */
@@ -203,7 +206,11 @@ export class PgMessageStore {
       ).rows;
       return row?.moved === true;
     }
-    const { flowId, mappingVersionIds, detail } = configuration(transition);
+    const error = transition.error === undefined ? undefined : recordableError(transition.error);
+    const { flowId, mappingVersionIds, detail } = configuration({
+      ...transition,
+      ...(error === undefined ? {} : { error }),
+    });
     const [row] = (
       await client.query<{ moved: boolean }>(
         "SELECT api.try_transition($1, $2, $3, $4, $5::jsonb, $6::bigint, $7::bigint[], $8::jsonb) AS moved",
@@ -215,7 +222,7 @@ export class PgMessageStore {
           JSON.stringify(detail),
           flowId,
           mappingVersionIds,
-          transition.error === undefined ? null : JSON.stringify(transition.error),
+          error === undefined ? null : JSON.stringify(error),
         ],
       )
     ).rows;
@@ -324,9 +331,9 @@ export class PgMessageStore {
   }
 
   /**
-   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
-   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
-   * interchange they sent.
+   * The outbound messages sent to `partner` in an environment whose interchange has one of
+   * `references` (what a CONTRL of that partner names), in one query (#426), with the interchange
+   * they sent, whatever their state (#607), which is locked until the transaction ends.
    */
   async sentTo(
     client: SqlClient,
@@ -339,6 +346,8 @@ export class PgMessageStore {
         id: string;
         flow_id: string | null;
         partner_id: string | null;
+        state: MessageState;
+        error_code: string | null;
         file_sha256: string;
         file_name: string | null;
         since: Date;
@@ -347,7 +356,7 @@ export class PgMessageStore {
         recipient_id: string;
         recipient_qualifier: string;
         control_reference: string;
-      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+      }>("SELECT * FROM api.worker_sent_interchanges($1, $2, $3)", [
         environment,
         bigintId(partner, "partner"),
         [...new Set(references)],
@@ -357,7 +366,8 @@ export class PgMessageStore {
       id: row.id,
       environment,
       flowId: row.flow_id === null ? "" : String(row.flow_id),
-      state: "delivered",
+      state: row.state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
       fileSha256: row.file_sha256,
       since: new Date(row.since),
       ...(row.file_name === null ? {} : { fileName: row.file_name }),
@@ -369,6 +379,25 @@ export class PgMessageStore {
         ...(row.sender_qualifier === "" ? {} : { senderQualifier: row.sender_qualifier }),
         ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
       },
+    }));
+  }
+
+  /**
+   * For a replay: how the other messages of the same file left `received` (the messages it repeats
+   * and their other replays), with the code of those that failed there (#606). Of two replays read
+   * at the same moment, the second waits for the first.
+   */
+  async earlierReadings(
+    client: SqlClient,
+    id: string,
+  ): Promise<{ to: MessageState; errorCode?: string }[]> {
+    const { rows } = await client.query<{ to_state: MessageState; error_code: string | null }>(
+      "SELECT * FROM api.worker_earlier_readings($1)",
+      [id],
+    );
+    return rows.map((row) => ({
+      to: row.to_state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
     }));
   }
 
@@ -386,22 +415,23 @@ export class PgMessageStore {
   }
 
   /**
-   * How many partners of an environment could own a sender (api.worker_sender_partners, 0034): an
-   * identifier of the same value whose qualifier is the same or empty. A count, never who they are.
+   * How many partners of an environment could own each of these senders, in their order
+   * (api.worker_sender_partners, 0034): an identifier of the same value whose qualifier is the same
+   * or empty. Counts, never who they are. One query, which reads the index on the values once per
+   * sender: the worker bounds how many it asks about (MOST_SENDERS_PER_FILE).
    */
   async senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number> {
-    const [row] = (
-      await client.query<{ count: number }>(
-        "SELECT api.worker_sender_partners($1, $2, $3) AS count",
-        [environment, value, qualifier],
-      )
-    ).rows;
-    return Number(row?.count ?? 0);
+    senders: readonly { readonly value: string; readonly qualifier: string }[],
+  ): Promise<number[]> {
+    const { rows } = await client.query<{ count: number }>(
+      `SELECT api.worker_sender_partners($1, s.value, s.qualifier) AS count
+        FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS s(value, qualifier, position)
+        ORDER BY s.position`,
+      [environment, senders.map((s) => s.value), senders.map((s) => s.qualifier)],
+    );
+    return rows.map((row) => Number(row.count));
   }
 
   /** The delivered outbound messages of an environment, with the interchange they sent. */
