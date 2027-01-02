@@ -183,6 +183,9 @@ tests:
         values: '0x4319'
       - series: 'libredi_connector_intake_refusals_total{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
         values: '0x4319'
+      # Refused the day before, while its token was renewed; the restart on Friday forgets it.
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{job="libredi", service="connectors", instance="10.0.0.7:9464", endpoint="partner-a", environment="production"}'
+        values: '-86400x719 _x3599'
       - series: 'libredi_sftp_gateway_unswept_users{job="libredi", service="connectors", instance="10.0.0.7:9464"}'
         values: '0x4319'
       - series: 'libredi_sftp_gateway_swept_total{job="libredi", service="connectors", instance="10.0.0.7:9464", outcome="recorded"}'
