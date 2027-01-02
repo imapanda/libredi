@@ -54,9 +54,10 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 
 The worker counts its jobs on the same `libredi_jobs_total`, `libredi_job_wait_seconds` and
 `libredi_job_duration_seconds`, and reads `libredi_queue_depth` and
-`libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages` and
-`worker_events`; the connectors, in Go, for theirs. A job dead-lettered before its handler ran
-(unreadable, or read too often) is counted with `type="unknown"`.
+`libredi_queue_oldest_message_age_seconds` every 30 seconds, for its queues `messages`,
+`worker_events`, `worker_schedules` and `worker_retention`; the connectors, in Go, for theirs. A
+job dead-lettered before its handler ran (unreadable, or read too often) is counted with
+`type="unknown"`.
 
 From the api, counted in the database every minute while `METRICS_PORT` is set
 (`services/api/src/metrics.ts`). Every replica of the api tells the same figures: take their `max`
@@ -75,10 +76,12 @@ by environment, never their `sum`.
 files come in: the files refused because of what their partner may send
 ([limits](operations.md#what-a-partner-may-send)). Take its `sum` over the replicas.
 
-These are the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
+These are close to the conditions of the in-app alerts of `@libredi/alerts` (failed, stuck, not
 acknowledged), told to Prometheus as well: they reach the operator through Alertmanager when the
-worker or the connectors, which send the in-app alerts, are down. Without `METRICS_PORT` on the api,
-none of them is counted, and the alerts that read them stay silent.
+worker or the connectors, which send the in-app alerts, are down. One differs: the acknowledgements
+awaited also count the interchanges that did not ask for one, which the in-app alert leaves out
+(#653). Without `METRICS_PORT` on the api, none of them is counted, and the alerts that read them
+stay silent.
 
 From the worker, about the in-app alerts it sends (#457):
 
@@ -130,5 +133,5 @@ fails the test until it moves to the tables of live metrics.
 [runbook](runbook.md) (`runbook_url`).
 
 Not checked yet: the import into a real Grafana, and the alerts of the services against real
-series. The stack has no
-Prometheus or Grafana add-on; running them is a choice of the deployment.
+series. Prometheus and Alertmanager are an optional overlay, `compose.monitoring.yaml`
+([monitoring](monitoring.md)); Grafana is a choice of the deployment.
