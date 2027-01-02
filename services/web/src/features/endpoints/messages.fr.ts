@@ -4,7 +4,8 @@ export const endpointsFr: EndpointsMessages = {
   "endpointForm.edit": "Modifier le point d’échange «\u00A0{name}\u00A0»",
   "endpointForm.fixed":
     "{kind}, {partner}. Ni l’un ni l’autre ne change\u00A0: créez un autre point d’échange pour un autre type ou un autre partenaire.",
-  "endpointForm.enabled": "Activé (sinon, les fichiers reçus par lui sont refusés et mis de côté)",
+  "endpointForm.enabled":
+    "Activé (sinon, les fichiers qui arrivent par lui attendent là où ils sont, et entrent dès qu’il l’est à nouveau)",
   "endpointForm.settingsHint":
     "Les connecteurs transfèrent les fichiers avec leur propre configuration (connectors.json), qui désigne le point d’échange par son nom. Ce qui est enregistré ici sert au test de connexion et, pour la taille maximale d’un fichier, à l’API\u00A0: changez les deux.",
   "endpointForm.missing": "Pour tester la connexion, il manque encore\u00A0: {settings}.",
@@ -61,6 +62,8 @@ export const endpointsFr: EndpointsMessages = {
   "endpointForm.no": "Non",
   "endpointForm.problem.secret":
     "Le paramètre «\u00A0{name}\u00A0» contient la valeur d’un secret\u00A0: retirez cette valeur et donnez plutôt le nom du secret.",
+  "endpointForm.problem.address":
+    "Le paramètre «\u00A0{name}\u00A0» est une adresse qui contient un mot de passe ou un utilisateur\u00A0: retirez-les, et donnez le nom du secret dans un paramètre à part.",
   "endpointForm.problem.secretName": "Donnez le nom du secret du paramètre «\u00A0{name}\u00A0».",
   "endpointForm.problem.number": "Le paramètre «\u00A0{name}\u00A0» attend un nombre.",
   "endpointForm.problem.json": "Le paramètre «\u00A0{name}\u00A0» n’est pas du JSON valide.",
