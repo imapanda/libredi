@@ -165,6 +165,7 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 | `LIBREDI_PROXY_API_MAX_BODY` | `50MiB` | A body for `/api` (413 beyond); `/mcp` takes 1.5 MiB (a sample of 1 MiB as base64), the console 64 KiB |
 | `LIBREDI_API_REQUESTS_PER_MINUTE` | `1200` | Requests to the api per client address, failed ones included. The address is the one the proxy or the MCP server forwards (`X-Forwarded-For`), believed only from them: `LIBREDI_TRUSTED_FORWARDERS` of the api, `proxy,proxy-tls,mcp` in `compose.yaml` |
 | `LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN` | `1200` | Requests per API token, whichever addresses they come from |
+| `LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE` | `12000` | In place of the two above, the files the connectors hand over (`POST /messages/archived`, from the private network): those of every partner together, with one token |
 | `LIBREDI_API_HEADERS_TIMEOUT_MS` | `10000` | Sending the headers to the api |
 | `LIBREDI_API_REQUEST_TIMEOUT_MS` | `30000` | Sending the whole request to the api: raise with the proxy's body timeout |
 | `LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS` | `5000` | An idle connection to the api; keep it above 3 s, the proxy's own |
@@ -250,8 +251,10 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
-  While it waits it holds a connection to the database: a replica receives 4 files at once through
-  `POST /messages`, 2 of them from one token, and the connectors' files as many as they send. A
+  In one replica of the api the files of a partner wait without a connection to the database
+  ([fairness](scaling.md#one-partner-does-not-hold-back-the-others)); a replica receives 4 files at
+  once through `POST /messages`, 2 of them from one token, and the connectors' files as many as they
+  send. A
   file already in the archive is checked against its size and its partner's limits before the
   archive is read. Limits of one partner other than the default wait for a column of their own,
   and an alert when a limit is reached for a kind of its own.

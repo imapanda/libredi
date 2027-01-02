@@ -41,6 +41,7 @@ memory is **per replica: N replicas let N times as much pass**.
 | Service | Kept in memory | With N replicas |
 | --- | --- | --- |
 | `api` | Requests a minute, per address and per token (`LIBREDI_API_REQUESTS_PER_MINUTE`, `…_PER_TOKEN`, 1,200 each) | N × 1,200. The reverse proxy, which there is one of, counts each address first, for all of them (`LIBREDI_PROXY_RATE_EVENTS`): that limit does not move |
+| `api` | The files the connectors hand over: 12,000 a minute, for all the partners (`LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE`) | N × 12,000 |
 | `api` | `POST /messages`: 60 files a minute per token, 4 uploads at once, 2 per token | N × each. What a **partner** may send is counted in the database and does not move |
 | `api` | Mapping and sample runs (10 a minute per token each), bulk replays (30), calls through the MCP server (300) | N × each |
 | `api` | The results of sample and mapping runs, by `Idempotency-Key`, for 24 hours | A retry that reaches another replica runs again: these routes change nothing |
@@ -113,12 +114,12 @@ workers × (LIBREDI_WORKER_CONCURRENCY + 8)
 
 By default a worker takes 12, an api 10, a replica of the connectors 11:
 
-| `M` | api | connectors | Workers that fit |
-| ---: | ---: | ---: | ---: |
-| 100 | 1 | 1 | 5 |
-| 200 | 1 | 1 | 13 |
-| 200 | 2 | 2 | 12 |
-| 300 | 2 | 2 | 20 |
+| `M` | api | connectors | Workers that fit | Under the alert, at 80 % |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 1 | 1 | 5 | 3 |
+| 200 | 1 | 1 | 13 | 10 |
+| 200 | 2 | 2 | 12 | 8 |
+| 300 | 2 | 2 | 20 | 15 |
 
 The services check it when they start:
 

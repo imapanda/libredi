@@ -9,6 +9,12 @@ declare module "fastify" {
      * gets 503; receiving the request is bounded by `requestTimeoutMs` instead.
      */
     timeoutMs?: number;
+    /**
+     * The route of a service of the deployment, which speaks for every partner with one address and
+     * one token: from the private network, `ApiLimits.serviceRequestsPerMinute` counts its requests,
+     * not the limits of one client.
+     */
+    service?: boolean;
   }
 }
 
@@ -24,6 +30,12 @@ export interface ApiLimits {
   readonly requestsPerMinute: number;
   /** Requests of one token per minute, whichever addresses they come from. */
   readonly requestsPerMinutePerToken: number;
+  /**
+   * Requests a minute of a service of the deployment to its route (`config.service`), by its
+   * address and by its token: the files of all the partners. What one partner may send is counted
+   * apart, in the database.
+   */
+  readonly serviceRequestsPerMinute: number;
   /** Receiving the headers of a request. */
   readonly headersTimeoutMs: number;
   /** Receiving the whole request, body included. */
@@ -49,6 +61,7 @@ export const DEFAULT_LIMITS: ApiLimits = {
   bodyBytes: 1024 * 1024,
   requestsPerMinute: 1200,
   requestsPerMinutePerToken: 1200,
+  serviceRequestsPerMinute: 12_000,
   headersTimeoutMs: 10_000,
   requestTimeoutMs: 30_000,
   keepAliveTimeoutMs: 5_000,
@@ -74,6 +87,7 @@ export function idleInTransactionTimeoutMs(limits: ApiLimits): number {
 export const LIMIT_VARIABLES = {
   LIBREDI_API_REQUESTS_PER_MINUTE: "requestsPerMinute",
   LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "requestsPerMinutePerToken",
+  LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE: "serviceRequestsPerMinute",
   LIBREDI_API_HEADERS_TIMEOUT_MS: "headersTimeoutMs",
   LIBREDI_API_REQUEST_TIMEOUT_MS: "requestTimeoutMs",
   LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: "keepAliveTimeoutMs",
@@ -166,10 +180,13 @@ function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): voi
  * from many places cannot flood the api. Keyed on the token the authentication found, never on a
  * header: a made-up token is refused before it can count. Registered after the authentication.
  */
-export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number): void {
+export function registerTokenRateLimit(
+  scope: FastifyInstance,
+  perMinute: (request: FastifyRequest) => number,
+): void {
   // A limiter of its own: the plugin's hooks run one limiter per request, the per-address one.
   const limit = scope.createRateLimit({
-    max: perMinute,
+    max: (request) => perMinute(request),
     timeWindow: 60_000,
     keyGenerator: (request) => `token:${request.token?.id ?? ""}`,
   });
@@ -179,7 +196,7 @@ export function registerTokenRateLimit(scope: FastifyInstance, perMinute: number
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
-      detail: `A token may make ${perMinute} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
+      detail: `A token may make ${perMinute(request)} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });
 }
