@@ -247,7 +247,7 @@ function storyOf(
         ]),
       () => as(`earlier ${id}`, async (client) => store.earlierReadings(client, id)),
       () => {
-        const first = { sha256: content, size: 1, name: "a", reference: "A1" };
+        const first = { sha256: sha256("v"), size: 1, name: "a", reference: "A1" };
         const answers = [
           { ...first, position: 1, interchange: "R1", outcome: "accepted" as const },
           {
@@ -258,15 +258,15 @@ function storyOf(
             outcome: "rejected" as const,
           },
         ].slice(0, pick("answers", [1, 2]));
-        return as(`answers ${id} ${content} ${answers.length}`, (client) =>
+        return as(`answers ${id} ${answers.length}`, (client) =>
           store.recordAcknowledgementsSent(client, id, answers),
         );
       },
       () => {
         const error = pick("refused", [undefined, { code: "X", message: "x" }]);
-        return as(`answered ${id} ${content} ${error?.code}`, (client) =>
+        return as(`answered ${id} ${error?.code}`, (client) =>
           store.acknowledgementResult(client, id, {
-            sha256: content,
+            sha256: sha256("v"),
             at: new Date(1_900_000_000_000),
             ...(error === undefined ? {} : { error }),
           }),
@@ -312,7 +312,9 @@ function storyOf(
             idempotencyKey,
             at: new Date(1_700_000_000_000),
           });
-          return [message.state, message.replayOf, message.direction, replayed];
+          // What became of the one it repeats: the worker asks for it by the id of the replay.
+          const earlier = await store.earlierReadings(client, message.id);
+          return [message.state, message.replayOf, message.direction, replayed, earlier];
         });
       },
       () =>
@@ -435,10 +437,10 @@ interface Side {
   tables(): Promise<string[]>;
 }
 
-/** The steps that answer nothing. */
+/** The steps that answer nothing; `earlier` does for a replay, whose id no other step has. */
 const SILENT = new Set([
   ...["BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"],
-  ...["insert", "documents", "sent", "send", "deliver", "answers", "received"],
+  ...["insert", "documents", "sent", "send", "deliver", "answers", "received", "earlier"],
 ]);
 /** How many answers each kind of step gave, and how many held something. */
 const answered = new Map<string, { all: number; full: number }>();
