@@ -5,8 +5,9 @@ considered compromised), Libredi comes back on a new one from what was kept off 
 page says what to keep, the steps on the new machine, what is lost, and how long it takes: the
 [drill](#the-drill) does it end to end and times it.
 
-For a database or an archive lost on a machine that still works, the [restore](backup.md#restore)
-alone is enough.
+For a database or an archive lost on a machine that still works, the [restore](backup.md#restore) is
+enough. What it does to the numbering of interchanges is the same as here (step 4): it asks what to
+do about it.
 
 ## What to keep off the machine
 
@@ -122,7 +123,9 @@ address, and nothing reaches a database that is not restored yet.
    name resolves to it. Tell the partners who allow your address only.
 8. **Afterwards**: make a new signing key, since the old one was on the lost machine, and replace
    the old public key wherever backups are checked; take a backup at once; put the cron lines
-   back. The bootstrap admin token of `.env` stays revoked: the backup recorded it so.
+   back. The bootstrap admin token of `.env` stays revoked: the backup recorded it so. What you
+   revoked or changed after the backup is back as well: `restore.sh` lists all that gives access
+   at its end ([restore](backup.md#restore)).
 
 **If the old machine may have been compromised**, not just lost, everything it held must be taken
 as known: before the partners send again, rotate the sealing keys of the secrets and give every

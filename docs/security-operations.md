@@ -47,38 +47,112 @@ cannot open what it stores (#509).
 | What | When | How |
 | --- | --- | --- |
 | API tokens | Before they expire (90 days by default); at once when a holder leaves or a secret may have leaked | Rotation with a grace period, or revocation ([API tokens](operations.md#api-tokens)) |
-| Sealing keys | Once a year; at once when someone who had `.env` leaves, or the private key may have leaked | New private key first, the api's public key to match, restart, `rewrap-secrets`, then remove the old key ([the sealing keys of the secrets](operations.md#the-sealing-keys-of-the-secrets)) |
-| Backup private key | When a holder leaves; once a year | Add the new public key to `backup-recipients.txt`, keep the old private key while backups made with it are kept ([backup](backup.md#the-keys)) |
-| Backup signing key | When the server is rebuilt or may be compromised | Below |
-| `CONNECTORS_API_SECRET`, database passwords | When someone who had `.env` leaves | Below (the owner's and the gateway's in the database first) |
+| The connectors' token | Before it expires (`scripts/diagnose.sh` warns 30 days before): an expired one stops the intake | `scripts/rotate.sh connectors-token` |
+| Sealing keys | Once a year; at once when someone who had `.env` leaves, or the private key may have leaked | `scripts/rotate.sh sealing-keys` |
+| Backup private key | When a holder leaves; once a year | `scripts/rotate.sh backup-key`, with the new public key |
+| Backup signing key | When the server is rebuilt or may be compromised | [Below](#rotations) |
+| `CONNECTORS_API_SECRET` | When someone who had `.env` leaves | `scripts/rotate.sh service-secret` |
+| Database passwords | When someone who had `.env` leaves | `scripts/rotate.sh database-passwords` |
 | Partners' SSH keys | When the partner renews its key | `scripts/sftp-gateway.sh user <username> --key <file>`, with the gateway's administrator ([install](install.md#first-partner-over-sftp), steps 2 and 5) |
 | The sweeper's API key | At once when someone who could read `config/secrets/` leaves, or it may have leaked: it reads the files of every partner's `in/` | `scripts/sftp-gateway.sh sweeper --new-key`, then `docker compose restart connectors`: every earlier key of the account is deleted |
-| Gateway host keys | Only when they may be compromised | New keys, and the new fingerprint to every partner first |
+| Gateway host keys | Only when they may be compromised | `scripts/rotate.sh sftp-host-keys`, the new fingerprints to every partner first ([below](#new-host-keys-for-the-sftp-gateway)) |
 
 Every week, list the tokens that expire within 30 days ([API tokens](operations.md#api-tokens) has
 the command) and rotate them.
 
-**The service secret and the database passwords.** Set a new value in `.env` and restart: the
-`migrate` service sets the services' login passwords again at every start, and the api and the
-connectors read `CONNECTORS_API_SECRET` together.
+## Rotations
 
 ```bash
 cd /srv/libredi
-umask 077
-new=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-# Edit .env with your editor and put $new in CONNECTORS_API_SECRET (or LIBREDI_API_DB_PASSWORD…).
-docker compose up --detach --wait
+scripts/rotate.sh database-passwords
 ```
 
-The owner's `POSTGRES_PASSWORD` and the gateway's `SFTPGO_DB_PASSWORD` are set in the database
-when it is created, not at each start: change each in the database first, then in `.env`.
+`scripts/rotate.sh` changes one secret at a time, and ends by checking that the new one works. It can
+be stopped anywhere, a lost connection or a reboot included: what is under way is kept in
+`.rotation/`, readable by you only, and **the same command run again goes on from there**.
+`scripts/diagnose.sh` warns when one did not end. It prints no secret, and puts none on a command
+line. Run it as the owner of `.env`.
 
-```bash
-docker compose exec postgres psql -U libredi -d libredi -c '\password libredi'
-docker compose exec postgres psql -U libredi -d libredi -c '\password sftpgo'
-# then the same values in POSTGRES_PASSWORD and SFTPGO_DB_PASSWORD of .env, and:
-docker compose up --detach --wait
-```
+One moment cannot be stopped without harm. PostgreSQL has one password for each role, so between
+its new passwords and the restart of the services, some seconds later, these open no new
+connection. Neither Ctrl-C nor a closed terminal stops `database-passwords` there; if the machine
+itself does, run it again at once. `docker compose up` does not take its place: until the rotation
+has ended, `.env` and PostgreSQL can each have another password. So an upgrade and a restore
+refuse to start before, and the backup of the night, which is made all the same, says it in its
+mail.
+
+Each rotation ends by trying the old secret once, and fails if it is still taken.
+
+| Command | What it does | Meanwhile |
+| --- | --- | --- |
+| `database-passwords` | New passwords for the owner, the api, the worker, the connectors and the SFTP gateway: in `.env`, then in PostgreSQL in one transaction, then the services start again, and each role logs in | The services restart: about half a minute without service. Files wait at the partners', or in the gateway's `in/` folders |
+| `service-secret` | A new `CONNECTORS_API_SECRET`, with which the api and the connectors start again | Both restart |
+| `connectors-token` | A new api token like the one in use (name, role, environments, duration), given to the connectors; once the api takes it from them, the old one is revoked | The connectors restart. It needs `jq`, and an admin token in a file (`--token-file`, `first-admin-token` by default) |
+| `sealing-keys` | A new key pair before the one in use, every stored secret sealed again to it | The api and the connectors restart. Both keys open what is stored until `--finish` |
+| `sealing-keys --finish --old-keys-kept` | Removes the old private keys from `.env`, once no stored secret needs them | The connectors restart |
+| `backup-key --recipients <file> --add <file>` | One more public key for the next backups, tried before it is written | Nothing stops |
+| `backup-key --recipients <file> --remove <key> --backups <folder>` | Stops encrypting to the old one, once the newest backup is encrypted to a key that stays | Nothing stops |
+| `sftp-host-keys --prepare`, then `--switch` | New host keys, prepared days before they are used | The gateway restarts at the switch, and partners must take the new keys |
+| `sftp-host-keys --forget-previous` | Removes the host keys before the last switch, which `--back` needs: once every partner has taken the new ones, or at once when the old ones leaked | Nothing stops |
+
+After each, copy `.env` to your password manager again: the copy you have no longer opens the
+installation.
+
+**Old sealing keys and old backups.** A backup holds the stored secrets as they were sealed on its day.
+Keep the old private sealing keys, in the password manager, for as long as you keep the backups made
+before the rotation: without them, a restore of one brings back secrets that nothing opens.
+`--finish` asks you to say that you did (`--old-keys-kept`).
+
+**A new backup key**, from the start: make the key pair on another machine than the server
+([backup](backup.md#the-keys)), copy its public key to the server, `--add` it, make a backup, check
+that backup with the new private key where that key is (`verify-backup.sh --identity`), and only then
+`--remove` the old one. Keep the old private key as long as the backups made with it.
+
+**An api token of a program** has its own rotation, with a grace period in which both work
+([API tokens](operations.md#api-tokens)). Its answer is shown once: if it is lost on the way, the old
+token still works until the end of the grace period and cannot be rotated again. Create a new one
+with the same role before then, and revoke the one whose secret was lost.
+
+### A rotation that cannot end
+
+A rotation that was under way when the database was lost has nothing to go on from, and a restore does
+not start before it ends. Its file in `.rotation/` holds the old and the new secret: move it to a place
+that only you read, [restore](backup.md#restore), and then:
+
+| Its file | After the restore |
+| --- | --- |
+| `database-passwords` | Nothing to do, on a new volume: PostgreSQL starts with the passwords of `.env` |
+| `connectors-token` | A backup made before the rotation does not know the new token. Put the old one, after `# old SECRET=`, back in the file of the connectors' token (`intake.token.file` of `connectors.json`), and restart the connectors. `scripts/diagnose.sh` says whether the api takes it: if not, the backup was made during the rotation, and knows the new one, after `SECRET=` |
+| `sftp-host-keys` | When the gateway's volume was restored too, nothing is prepared in it any more: begin again with `--prepare`. Otherwise, as the others |
+| `sealing-keys-finish` | What is stored is sealed to the old keys again. Put those you kept back in `LIBREDI_SEAL_PRIVATE_KEYS`, after the one in use, before you start the services |
+| The others | Move the file back, and run the same command again: it goes on |
+
+Delete the file once the services run.
+
+### New host keys for the SFTP gateway
+
+Every partner has pinned the fingerprint of the gateway's host key: on the day it changes, their
+programs refuse to connect until they take the new one. So it is done on a date they know:
+
+1. **Prepare**: `scripts/rotate.sh sftp-host-keys --prepare` makes the new keys and prints their
+   fingerprints. The gateway still presents the old ones.
+2. **Write to every partner**, by another way than SFTP (an email from the address they know, and a
+   call for those who ask), two weeks before:
+
+   > On 12 March at 10:00 (Paris time), the SFTP server edi.example.org, port 2022, changes its host
+   > keys. Nothing else changes: same address, same user, same key of yours. From that time, your
+   > program will say that the host key changed. Check that it shows one of these fingerprints, and
+   > accept it: `SHA256:…` (ED25519), `SHA256:…` (ECDSA), `SHA256:…` (RSA). If it shows another one,
+   > do not connect, and call us.
+
+   If the old keys may have leaked, do not wait: say so, switch at once, and ask them not to connect
+   before they have the new fingerprint.
+3. **Switch**, on that date: `scripts/rotate.sh sftp-host-keys --switch`. It records the new
+   fingerprints in `config/sftp-host-keys`, which `scripts/diagnose.sh` compares with what the gateway
+   presents. If it does not end, the same command goes on with it, and `--back` undoes it.
+4. **Watch who does not come back**: for a week, the partners whose last file is older than usual
+   (the console, *Messages*, by partner). `--back` returns to the keys before the switch, for a partner
+   that cannot change in time and is worth it.
 
 **The backup signing key.** Make a new one on the server, give its public part to where you
 restore and check backups, and make a backup at once: [backup](backup.md#the-keys).

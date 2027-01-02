@@ -192,7 +192,19 @@ func (s *Sender) build(ctx context.Context, m Mail) ([]byte, string, error) {
 	return buf.Bytes(), id, nil
 }
 
-func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
+// loginRefused is an error of the login itself, its text unchanged: errors.Is(err, ErrLogin) tells
+// it from a server that refuses the session before or after it.
+type loginRefused struct{ error }
+
+func (e loginRefused) Unwrap() error      { return e.error }
+func (loginRefused) Is(target error) bool { return target == ErrLogin }
+
+// ErrLogin marks a submission server that does not take the credentials, or any credentials.
+var ErrLogin = errors.New("smtp: the login was refused")
+
+// connect opens a session as a submission needs it: TLS as configured, and logged in when the
+// endpoint has a user. release ends it, and with ctx so does the connection under it.
+func (s *Sender) connect(ctx context.Context) (client *smtp.Client, release func(), err error) {
 	c := s.Config
 	port := c.Port
 	if port == 0 {
@@ -200,17 +212,16 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 	}
 	conn, err := dialIdle(ctx, net.JoinHostPort(c.Host, strconv.Itoa(port)), c.timeout())
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	conn = replies.Limit(conn, replies.Reply) // one mail: a few replies
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
+	release = func() { stop(); _ = conn.Close() }
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
-		_ = conn.Close()
-		return retry.Permanent(err)
+		release()
+		return nil, nil, retry.Permanent(err)
 	}
-	var client *smtp.Client
 	switch c.TLS {
 	case TLSImplicit:
 		client = smtp.NewClient(tls.Client(conn, tlsConfig))
@@ -218,17 +229,49 @@ func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
 		client = smtp.NewClient(conn)
 	default:
 		if client, err = smtp.NewClientStartTLS(conn, tlsConfig); err != nil {
-			_ = conn.Close()
-			return err
+			release()
+			return nil, nil, err
 		}
 	}
-	defer func() { _ = client.Close() }()
+	release = func() { stop(); _ = client.Close() }
 	if c.User != "" {
+		// The greeting and the TLS handshake run on the first command: apart from the login, so that a
+		// server that refuses the session is not taken for one that refuses the password.
+		if err := client.Hello("localhost"); err != nil {
+			release()
+			return nil, nil, err
+		}
 		if err := client.Auth(sasl.NewPlainClient("", c.User, s.password)); err != nil {
-			return err
+			release()
+			return nil, nil, loginRefused{err}
 		}
 	}
-	from, _ := mail.ParseAddress(c.From)
+	return client, release, nil
+}
+
+// Check opens a session as Send does, TLS and login included, and leaves without sending a mail.
+func (s *Sender) Check(ctx context.Context) error {
+	client, release, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// Without a login, nothing was asked of the server yet: the greeting and the TLS handshake
+	// run on the first command.
+	if err := client.Noop(); err != nil {
+		return err
+	}
+	_ = client.Quit()
+	return nil
+}
+
+func (s *Sender) submit(ctx context.Context, to []string, msg []byte) error {
+	client, release, err := s.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	from, _ := mail.ParseAddress(s.Config.From)
 	if err := client.SendMail(from.Address, addresses(to), bytes.NewReader(msg)); err != nil {
 		return err
 	}

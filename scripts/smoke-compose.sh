@@ -82,6 +82,32 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# The diagnosis of an installation finds nothing wrong with this one but the backup it never had, and
+# perhaps the disk of the machine that runs this test, which is not what it tests.
+# Before the ban below, which would refuse its own look at the gateway's host keys.
+scripts/diagnose.sh --json >"$run/diagnosis.json" || true
+wrong=$(jq -r '.checks[] | select(.status == "fail" and .check != "backups" and .check != "storage") | "\(.check): \(.message)"' \
+  "$run/diagnosis.json") || fail "scripts/diagnose.sh --json did not write its document"
+[ -z "$wrong" ] || fail "scripts/diagnose.sh found: $wrong"
+for check in images settings networks migrations "role api" "role worker" "role connectors" \
+  "role sftp-gateway" proxy; do
+  jq -e --arg check "$check" 'any(.checks[]; .check == $check and .status == "pass")' \
+    "$run/diagnosis.json" >/dev/null || fail "scripts/diagnose.sh did not pass the check $check"
+done
+
+# The support bundle, which the image of the api of this build redacts: it is made, it holds the logs of
+# each service, and no password of this run is in it.
+scripts/support-bundle.sh --out "$run" --skip-endpoints >/dev/null || fail "scripts/support-bundle.sh made no bundle"
+mkdir "$run/bundle"
+tar -xzf "$run"/libredi-support-*.tar.gz --strip-components=1 -C "$run/bundle"
+for file in diagnosis.txt config/connectors.json logs/api.log logs/postgres.log logs/sftp-gateway.log; do
+  [ -s "$run/bundle/$file" ] || fail "the support bundle has no $file"
+done
+printf '%s\n' "$POSTGRES_PASSWORD" "$SFTPGO_DB_PASSWORD" "$LIBREDI_API_DB_PASSWORD" \
+  "$LIBREDI_WORKER_DB_PASSWORD" "$LIBREDI_CONNECTORS_DB_PASSWORD" >"$run/passwords"
+held=$(grep -rlF -f "$run/passwords" "$run/bundle" || true)
+[ -z "$held" ] || fail "the support bundle holds a password, in $held"
+
 # It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
 # its next connection is refused before any login. Nothing below connects to it over SFTP, which
 # the ban would stop.
@@ -228,14 +254,31 @@ scripts/verify-backup.sh "$saved/backup" --signer "$saved/key/sign.pub" \
   fail "scripts/verify-backup.sh failed"
 psql_smoke --command="drop table smoke_backup;"
 rm "$object"
+# What an upgrade to a newer version leaves in the database (docs/upgrades.md, "Rolling back").
+psql_smoke --command="create table api.smoke_newer (note text);
+  insert into libredi_migrations.applied (version, name, checksum, duration_ms) values (9999, 'smoke', 'smoke', 0);"
 # As docs/backup.md says: the services that write stop during a restore.
 docker compose stop api worker connectors sftp-gateway >/dev/null 2>&1
 scripts/restore.sh "$saved/backup" --signer "$saved/key/sign.pub" \
-  --identity "$saved/key/identity.txt" --archive "$saved/archive" --yes >/dev/null ||
+  --identity "$saved/key/identity.txt" --archive "$saved/archive" --keep-numbering --yes >/dev/null ||
   fail "scripts/restore.sh failed"
 [ "$(psql_smoke --command='select note from smoke_backup;')" = kept ] ||
   fail "the restored database lacks the row it was backed up with"
 [ "$(cat "$object")" = 'UNB+UNOA:3' ] || fail "the restored archive lacks its object"
 chmod -R u+w "$saved" && rm -r "$saved"
+[ "$(psql_smoke --command="select to_regclass('api.smoke_newer') is null
+    and not exists (select from libredi_migrations.applied where version = 9999)")" = t ] ||
+  fail "the restored database keeps what a newer version added"
+aside=$(psql_smoke --command="select datname from pg_database where datname ~ '^libredi_before_[0-9]{14}$'")
+[ -n "$aside" ] && [ "$(docker compose exec -T postgres psql --username=libredi --dbname="$aside" \
+  --tuples-only --no-align --command="select to_regclass('api.smoke_newer') is not null")" = t ] ||
+  fail "the database in use before the restore was not set aside whole"
+# The stack starts on the restored database: its migrations, login roles and rights are those of
+# before.
+docker compose up --detach --scale "worker=$workers" --wait --wait-timeout 180 ||
+  fail "the stack does not start on the restored database"
+code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 \
+  --header "Authorization: Bearer $unknown_token" "$base/api/messages")
+[ "$code" = 401 ] || fail "the api answered $code on the restored database, expected 401"
 
 echo "OK: $workers workers healthy, no service port on the host, routes, isolation, pgmq, login roles, encrypted backup checked and restored"

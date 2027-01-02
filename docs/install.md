@@ -21,7 +21,8 @@ relies on ([pilot exit criteria](pilot-exit-criteria.md)). Version 1.0 comes aft
 | A certificate from Let's Encrypt | [DNS and HTTPS](#dns-and-https) |
 | Sign in, and API tokens for people and programs | [Sign in](#sign-in) |
 | A partner over SFTP, then email and webhooks | [First partner](#first-partner-over-sftp), [other transports](#email-and-webhooks) |
-| Backups, upgrades, everyday commands | [Backups](#backups), [Upgrades](#upgrades), [Everyday](#everyday-commands) |
+| Backups, then the check of the whole installation | [Backups](#backups), [Check](#check-the-installation) |
+| Upgrades, everyday commands | [Upgrades](#upgrades), [Everyday](#everyday-commands) |
 | When something is wrong | [Troubleshooting](#troubleshooting) |
 
 ## Requirements
@@ -75,7 +76,9 @@ The script also checks **who made** what it runs, and installs nothing when a ch
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
   version. The tag of an image can move; its digest cannot: the script writes the digests it checked
   to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
-  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first.
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Nor
+  export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.
@@ -136,7 +139,10 @@ installed with them, without a new admin token: that is how a lost machine is re
 | `--email <address>` | The address Let's Encrypt writes to before a certificate expires |
 | `--sftp` | Also starts the SFTP gateway for partners |
 | `--port <port>` | The port of the plain proxy, on `127.0.0.1` only: `8080` |
+| `--project <name>` | The name of its Compose project, for a second installation on the same machine: `libredi` |
 | `--upgrade` | Moves the installation to another `--version`, after a backup ([Upgrades](#upgrades)) |
+| `--accept-checks` | With `--upgrade`, goes on although the checks before an upgrade list something, once you have read it |
+| `--allow-downgrade` | With `--upgrade`, to an older version, once its backup is restored ([rolling back](upgrades.md#rolling-back)) |
 | `--skip-signatures` | Installs without checking the [signatures](#signatures), when you checked them yourself |
 | `--check`, `--dry-run` | Only check the prerequisites; say what would be done and change nothing |
 | `--source <checkout> --build` | Installs a checkout of the repository, building its images |
@@ -225,8 +231,13 @@ machine (or `0.0.0.0`) in `.env`, then `docker compose up --detach --wait sftp-g
 port in the cloud's security group to your partners' addresses only, when you know them: as for
 HTTPS, the host firewall does not filter it. The gateway takes keys only and bans an address whose
 logins keep failing ([details](sftp-gateway.md#against-password-guessing-and-floods)). Give
-partners the fingerprint of its host key, which they pin:
-`ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf -` (your port).
+partners the fingerprint of its host key, which they pin, and keep what you gave them in the
+configuration folder, so that [the diagnosis](#check-the-installation) tells you when the gateway
+presents another one:
+
+```bash
+ssh-keyscan -p 2022 127.0.0.1 2>/dev/null | ssh-keygen -lf - | tee config/sftp-host-keys   # your port
+```
 
 **2. Its administrator.** SFTPGo is configured through its REST API, which stays on the machine
 (here on its port `8090`: take another free one if `8090` is used, in the block below and for
@@ -283,12 +294,13 @@ head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >config/secrets/sftpgo-hook-
 scripts/sftp-gateway.sh sweeper
 ```
 
-The intake token expires in a year: note the date, and rotate it before
-([operations](operations.md#api-tokens)). The connectors record each file in the environment of
-its endpoint, with this one token: once endpoints serve production too, the token must be allowed
-both, `"environments":["test","production"]` (a new token, then the old one revoked). The sweeper's
-key does not expire, and reads the files of every partner's `in/`: keep it with the connectors'
-secrets and change it with them ([security operations](security-operations.md#when-to-change-what)).
+The intake token expires in a year: note the date, and rotate it before (`scripts/rotate.sh
+connectors-token`, [rotations](security-operations.md#rotations)). The connectors record each file
+in the environment of its endpoint, with this one token: once endpoints serve production too, the
+token must be allowed both, `"environments":["test","production"]` (a new token, then the old one
+revoked). The sweeper's key does not expire, and reads the files of every partner's `in/`: keep it
+with the connectors' secrets and change it with them ([security
+operations](security-operations.md#when-to-change-what)).
 
 Then `config/connectors/connectors.json` says which partner each SFTPGo user is, and where the
 results go ([connectors](connectors.md)):
@@ -575,6 +587,22 @@ proves that a backup restores; `scripts/restore.sh` restores it, checking every 
 night from cron, and keep the backups off the machine: [backup and restore](backup.md) has the keys,
 the crontab and the alerts.
 
+## Check the installation
+
+Last, and after each upgrade or restore, in the folder of the installation:
+
+```bash
+scripts/diagnose.sh --backups /backups        # the folder of the backups
+```
+
+It checks the images, the settings, the networks, the migrations, the database with the role of each
+service, the clocks, the certificate, the SFTP gateway's host keys, every endpoint of the connectors
+(a connection, no transfer), the alerts, the disks and the last backup, and prints one line for each,
+with what to do for a `warn` or a `fail` ([what each one
+means](operations.md#diagnose-an-installation)). The installation is ready when nothing fails: on a
+new machine, `backups` fails until the first one is made. Before real partner traffic, go through the
+[go-live checklist](go-live-checklist.md) too.
+
 ## Upgrades
 
 Read the release notes of every version between yours and the new one, then take `install.sh` from
@@ -597,7 +625,8 @@ start:
    version needs. The old version keeps running.
 2. **The checks before an upgrade** of the new release ([upgrades](upgrades.md#checks-before-an-upgrade)),
    on the database of the running stack, reading only. When one lists something, it stops there,
-   with what to fix, and the old version keeps running: fix it, then run the same command again.
+   with what to fix, and the old version keeps running: fix it, then run the same command again
+   (`--accept-checks` goes on when all of it is past and cannot be fixed).
 3. **Its images**: their [signatures](#signatures) checked, then pulled, while the old version runs.
 4. **The backup**: the services that take files stop (`api`, `worker`, `connectors`, and the SFTP
    gateway), and `scripts/backup.sh` of the new release backs up the database and the archive,
@@ -612,14 +641,14 @@ start:
    the jobs that waited in the queues go on.
 
 An older release than the one installed is refused: its images would run on a database that the
-newer one migrated forward. Going back is a restore of the backup of the older version
-([upgrades](upgrades.md)), then `--allow-downgrade`.
+newer one migrated forward. Going back is a restore of the backup of the older version, which sets
+the newer database aside, then `--allow-downgrade`
+([rolling back](upgrades.md#rolling-back)).
 
 If the backup fails, the services that were stopped start again and nothing is migrated: fix the
 cause and run the same command again. A run stopped after the backup takes up where it was, without
-backing up twice. To go back to the earlier version, restore that backup into a fresh database of
-the earlier version ([upgrades](upgrades.md)): migrations never run backwards. Keep the backup until
-the new version has run for a while.
+backing up twice. Keep the backup until the new version has run for a while: it is the way back to
+the earlier one ([rolling back](upgrades.md#rolling-back)).
 
 ## Everyday commands
 
@@ -638,12 +667,15 @@ dashboards and alerts, storage, tokens, certificates and host keys.
 
 ## Troubleshooting
 
+- You do not know where to look: `scripts/diagnose.sh` ([what it
+  checks](operations.md#diagnose-an-installation)).
 - The install script, Docker, HTTPS: [troubleshooting](troubleshooting.md#installing).
 - A service that is not healthy, a 421, a port in use: [the Compose
   stack](troubleshooting.md#the-compose-stack). `docker compose logs <service>` says why, in JSON
   lines; `migrate` first, when the services do not start.
 - A message that failed, a queue that does not drain: [operations](operations.md).
-- Still stuck: [support](../SUPPORT.md).
+- Still stuck: [support](../SUPPORT.md), with the archive that `scripts/support-bundle.sh` makes, without
+  your secrets or your partners' names ([a support bundle](operations.md#a-support-bundle)).
 
 ## The stack with Docker Compose
 
@@ -666,11 +698,12 @@ What runs, and how it is protected:
 
 **One installation per machine**, as it comes: `compose.yaml` names its Compose project
 `libredi`, so a second installation in another folder would take over the first one's containers
-and volumes. To run two (a test one beside production, say), give the second its own project
-name and ports in its `.env` before its first start: `COMPOSE_PROJECT_NAME=libredi-test`, and
-another `LIBREDI_PORT` (and `LIBREDI_SFTP_PORT` with `--sftp`; only one of them can answer on 80
-and 443 with `--domain`). The scripts run `docker compose` in their folder, so they follow its
-`.env`, `COMPOSE_PROJECT_NAME` included.
+and volumes, and the script refuses it. To run two (a test one beside production, say), install the
+second with a project name and a port of its own: `--dir ~/libredi-test --project libredi-test
+--port 8081`. For an SFTP gateway of its own, set another `LIBREDI_SFTP_PORT` in its `.env` after that,
+then run the script again with `--sftp`; only one of them can answer on 80 and 443 with `--domain`.
+`.env` keeps the name (`COMPOSE_PROJECT_NAME`), which the scripts follow, since they run
+`docker compose` in their folder. It cannot change afterwards: the volumes, and so the data, go by it.
 
 To run it from a clone instead, for development: `scripts/init-env.sh`, then
 `docker compose up --build --wait` ([development](development.md)); or

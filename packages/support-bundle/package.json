@@ -1,0 +1,21 @@
+{
+  "name": "@libredi/support-bundle",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What scripts/support-bundle.sh runs on everything it puts in a support bundle: it removes the secrets, the names and the data of partners, and refuses a bundle where something is left",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "exports": {
+    ".": "./src/redact.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

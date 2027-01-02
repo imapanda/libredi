@@ -7,6 +7,7 @@
 # (its COMPOSE_FILE included). See docs/operations.md#is-my-install-healthy.
 #
 #   scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]
+#                          [--write-metrics <folder>]
 #
 # --quiet    print only what needs a person, and nothing when all is well: for cron, which mails
 #            what a job prints (*/10 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet).
@@ -16,8 +17,11 @@
 # --backups  a folder of backups of scripts/backup.sh: the newest one's date is read there too.
 # --services the services to check, separated by spaces; default every service of the stack (its
 #            profiles included). For a stack that runs only some of them on purpose.
+# --write-metrics  a folder read by the textfile collector of node_exporter: whether each service
+#            runs is written there, for the alerts on those that Prometheus does not ask itself (the
+#            SFTP gateway, the proxy, the console).
 #
-# Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing, and
+# Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing else, and
 # prints counts, states and names of queues: never a document value.
 set -eu
 
@@ -26,9 +30,10 @@ quiet=""
 metrics=""
 backups=""
 only=""
+write=""
 
 usage() {
-  echo "Usage: scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]" >&2
+  echo "Usage: scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>] [--write-metrics <folder>]" >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -37,10 +42,16 @@ while [ $# -gt 0 ]; do
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
     --services) [ $# -ge 2 ] || usage; only=$2; shift 2 ;;
-    -h | --help) usage ;;
+    --write-metrics) [ $# -ge 2 ] || usage; write=$2; shift 2 ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-stack: unknown argument $1" >&2; usage ;;
   esac
 done
+
+if [ -n "$write" ]; then
+  [ -d "$write" ] && [ -w "$write" ] || { echo "check-stack: cannot write in $write" >&2; exit 2; }
+  write=$(cd "$write" && pwd)
+fi
 
 cd "$repo"
 problems=0
@@ -94,10 +105,33 @@ services=$(compose config --services 2>/dev/null) || {
   problem "docker compose cannot read the stack of $repo (its .env, COMPOSE_FILE)"
   services=""
 }
+# One line per container: service|state|health|exit code (health is empty without a health check).
+# Without that list, each service would pass for one that is not started.
+if ! states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null); then
+  problem "Docker does not list the containers, or not within ${limit} s: the services are not checked"
+  states=""
+  services=""
+  only=""
+elif [ -z "$services" ] && [ "$problems" -eq 0 ]; then
+  problem "Compose names no service in $repo: nothing is checked"
+fi
+# A service started with a profile that .env does not name is checked like the others: Compose lists
+# its container, and not its service.
+for service in $(printf '%s\n' "$states" | cut -d'|' -f1 | sort -u); do
+  ! printf '%s\n' "$services" | grep -qxF -e "$service" || continue
+  case "$service" in sftp-gateway) profile=sftp ;; proxy-tls) profile=tls ;; *) profile="" ;; esac
+  if [ -n "$profile" ]; then
+    problem "$service was started with the profile $profile, which .env does not name: \`docker compose up\` and an upgrade leave it as it is. Set COMPOSE_PROFILES in .env"
+    services="$services
+$service"
+  else
+    note "$service has a container and is not in the stack of .env any more: docker compose up --detach --remove-orphans removes it"
+  fi
+done
 checked=$services
 [ -z "$only" ] || checked=$only
-# One line per container: service|state|health|exit code (health is empty without a health check).
-states=$(compose ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' 2>/dev/null || true)
+# `service 1` when all its containers run and are healthy, `service 0` otherwise.
+states_of_services=""
 for service in $checked; do
   line=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | head -n 1)
   replicas=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | grep -c . || true)
@@ -115,6 +149,10 @@ for service in $checked; do
     awk -F'|' -v s="$service" '$1 == s && !($2 == "running" && ($3 == "healthy" || $3 == ""))')
   bad=$(printf '%s\n' "$unwell" | grep -c . || true)
   first=$(printf '%s\n' "$unwell" | head -n 1 | cut -d'|' -f2,3 | sed -e 's/|$//' -e 's/|/, /')
+  well=1
+  if [ "$replicas" -eq 0 ] || [ "$bad" -gt 0 ]; then well=0; fi
+  states_of_services="$states_of_services$service $well
+"
   if [ "$replicas" -eq 0 ]; then
     problem "$service: not started: docker compose up --detach --wait"
   elif [ "$bad" -gt 0 ]; then
@@ -128,7 +166,9 @@ done
 section "Database"
 # A query, on its argument or, without one, on its input (for \gexec).
 psql() {
-  if [ $# -gt 0 ]; then set -- --command="$1"; fi
+  # PostgreSQL ends it too: the client that gives up leaves it running.
+  bound="SET statement_timeout = '${limit}s';"
+  if [ $# -gt 0 ]; then set -- --command="$bound" --command="$1"; else set -- --command="$bound" --file=-; fi
   compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
     --quiet --tuples-only --no-align --field-separator=' ' "$@" 2>/dev/null
 }
@@ -252,13 +292,19 @@ if printf '%s\n' "$services" | grep -qx alertmanager; then
   fi
   if firing=$(compose exec -T alertmanager amtool alert query --alertmanager.url=http://127.0.0.1:9093 \
     --output=simple 2>/dev/null); then
-    firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e LibrediWatchdog || true)
+    # It always fires, so that its absence shows: no rule is loaded, or none reaches Alertmanager.
+    watchdog=1
+    printf '%s\n' "$firing" | grep -q '^LibrediWatchdog[[:space:]]' || {
+      watchdog=""
+      problem "the watchdog, which always fires, is not there (a minute after a start, it is): Prometheus loads no rule, or cannot reach Alertmanager, so no alert can fire: docker compose logs prometheus"
+    }
+    firing=$(printf '%s\n' "$firing" | sed 1d | grep -v -e '^[[:space:]]*$' -e '^LibrediWatchdog[[:space:]]' || true)
     if [ -n "$firing" ]; then
       printf '%s\n' "$firing" | while read -r alert rest; do
         printf '  PROBLEM  %s\n' "alert $alert fires since ${rest%% *}"
       done
       problems=$((problems + $(printf '%s\n' "$firing" | grep -c .)))
-    else
+    elif [ -n "$watchdog" ]; then
       ok "no alert fires"
     fi
   else
@@ -283,7 +329,9 @@ figure() {
 last=$(figure libredi_backup_last_success_timestamp_seconds)
 if [ -n "$backups" ]; then
   newest=$(find "$backups" -mindepth 2 -maxdepth 2 -name backup.txt 2>/dev/null | while read -r file; do
-    date -d "$(sed -n 's/^created: //p' "$file")" +%s 2>/dev/null || true
+    # Without a date, `date` would say today.
+    made=$(sed -n 's/^created: //p' "$file" | head -n 1)
+    [ -z "$made" ] || date -d "$made" +%s 2>/dev/null || true
   done | sort -n | tail -n 1)
   if [ -n "$newest" ] && { [ -z "$last" ] || [ "$newest" -gt "$last" ]; }; then last=$newest; fi
 fi
@@ -301,6 +349,28 @@ elif [ $((now - verified)) -gt $((8 * 24 * 3600)) ]; then
   problem "the last check of a backup is $(duration $((now - verified))) old: run scripts/verify-backup.sh"
 else
   ok "a backup was restored and checked $(duration $((now - verified))) ago"
+fi
+# The check of every week takes the newest backup it finds: an old one means that none arrives there.
+checked_made=$(figure libredi_backup_last_verified_created_timestamp_seconds)
+if [ -n "$checked_made" ] && [ $((now - checked_made)) -gt $((9 * 24 * 3600)) ]; then
+  problem "the last backup that was checked was made $(duration $((now - checked_made))) ago: do newer ones still arrive where it is checked? (docs/backup.md#verify)"
+fi
+
+# When no service was looked at, the file of the last time stays, and the time in it grows old.
+if [ -n "$write" ] && [ -n "$states_of_services" ]; then
+  temporary=$(mktemp "$write/.libredi_stack.prom.XXXXXX")
+  {
+    echo "# HELP libredi_stack_service_up 1 when every container of a service runs and is healthy, as scripts/check-stack.sh saw it."
+    echo "# TYPE libredi_stack_service_up gauge"
+    printf '%s' "$states_of_services" | while read -r service well; do
+      echo "libredi_stack_service_up{service=\"$service\"} $well"
+    done
+    echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
+    echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
+    echo "libredi_stack_check_timestamp_seconds $now"
+  } >"$temporary"
+  chmod 0644 "$temporary"
+  mv "$temporary" "$write/libredi_stack.prom"
 fi
 
 if [ "$problems" -gt 0 ]; then

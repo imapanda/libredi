@@ -11,9 +11,11 @@
 # --verbose  also prints the figures when all is well.
 #
 # The queries run inside the container of PostgreSQL, as its superuser over the local socket: no
-# role, password or port to add. Exits 1 when a figure is past its threshold (below), 2 when
-# PostgreSQL does not answer (then the metrics say libredi_postgres_up 0) or a query fails.
-# COMPOSE_PROJECT_NAME selects another project.
+# role, password or port to add. Each has a time limit (10 s, or CHECK_POSTGRES_TIMEOUT), on this side
+# and in PostgreSQL. Exits 1 when a figure is past its threshold (below), 2 when PostgreSQL does not
+# answer (then the metrics say libredi_postgres_up 0) or a query fails: the time of the check is then
+# not written to --metrics, so that the alert LibrediPostgresNotChecked says that some figure is not
+# watched. COMPOSE_PROJECT_NAME selects another project.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,7 +30,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --verbose) verbose=1; shift ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-postgres: unknown argument $1" >&2; usage ;;
   esac
 done
@@ -45,17 +47,26 @@ queue_seconds=600           # the oldest job of a queue, as LibrediQueueStuck
 
 work=$(mktemp)
 trap 'rm -f "$work" "$work".*' EXIT
+limit=${CHECK_POSTGRES_TIMEOUT:-10}
+case "$limit" in '' | *[!0-9]* | 0*) echo "check-postgres: CHECK_POSTGRES_TIMEOUT must be a number of seconds" >&2; exit 2 ;; esac
 
 # Runs SQL inside the container of PostgreSQL; what it prints goes to $1, its errors to $1.err.
 # From the folder of the stack, as its operator runs Compose (.env gives it its files and project).
+# A query that waits must not pile up with those of the next minutes: PostgreSQL ends it, and the
+# client does not wait for a PostgreSQL that cannot.
 psql_into() {
-  (cd "$repo" && docker compose exec -T postgres psql --username=libredi \
-    --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align) >"$1" 2>"$1.err"
+  { echo "SET statement_timeout = '${limit}s';" && cat; } |
+    (cd "$repo" && timeout -k 5 "$((limit + 2))" docker compose exec -T postgres psql --username=libredi \
+      --dbname=libredi --set=ON_ERROR_STOP=1 --quiet --tuples-only --no-align) >"$1" 2>"$1.err"
+}
+because() {
+  reason=$(tail -n 1 "$1.err")
+  echo "${reason:-no answer in $((limit + 2)) s}"
 }
 up=1
 status=0
 if ! echo "SELECT 1;" | psql_into "$work.ping"; then
-  echo "check-postgres: PostgreSQL does not answer: $(tail -n 1 "$work.ping.err")" >&2
+  echo "check-postgres: PostgreSQL does not answer: $(because "$work.ping")" >&2
   up=0
   status=2
 fi
@@ -91,7 +102,7 @@ SELECT format('deadlocks_total{database="%s"} %s', translate(datname, '"\', ''),
 SELECT 'wal_bytes ' || coalesce(sum(size), 0) FROM pg_ls_waldir();
 SELECT 'replication_slots_inactive ' || count(*) FILTER (WHERE NOT active) FROM pg_replication_slots;
 SQL
-  echo "check-postgres: cannot read the figures of PostgreSQL: $(tail -n 1 "$work.server.err")" >&2
+  echo "check-postgres: cannot read the figures of PostgreSQL: $(because "$work.server")" >&2
   status=2
 fi
 # The queues, apart: before the first migration there is no pgmq to read. Their age is how long the
@@ -106,7 +117,7 @@ SELECT format('queue_oldest_message_age_seconds{queue="%s"} %s', queue_name,
         FROM pgmq.%I WHERE vt <= clock_timestamp()', 'q_' || queue_name), false, true, '')))[1])
   FROM pgmq.list_queues();
 SQL
-  echo "check-postgres: cannot read the queues: $(tail -n 1 "$work.queues.err")" >&2
+  echo "check-postgres: cannot read the queues: $(because "$work.queues")" >&2
   status=2
 fi
 # The interchanges the worker recorded as received already in the last hour, by environment
@@ -124,9 +135,12 @@ SELECT format('duplicate_interchanges_last_hour{environment="%s"} %s', translate
   ) d ON d.environment_id = e.id
   GROUP BY e.key;
 SQL
-  echo "check-postgres: cannot count the interchanges received again: $(tail -n 1 "$work.messages.err")" >&2
+  echo "check-postgres: cannot count the interchanges received again: $(because "$work.messages")" >&2
   status=2
 fi
+# Whether every figure was read, before the thresholds below change the status.
+complete=1
+[ "$status" -eq 0 ] || [ "$up" -eq 0 ] || complete=""
 # Only lines shaped like a figure: a warning of docker compose must not reach the metrics.
 cat "$work.server" "$work.queues" "$work.messages" 2>/dev/null |
   grep -E '^[a-z_]+(\{[a-z_]+="[^"\\]*"\})? -?[0-9]+(\.[0-9]+)?$' >"$work" || true
@@ -191,9 +205,11 @@ if [ -n "$metrics" ]; then
     echo "# HELP libredi_postgres_up 1 when scripts/check-postgres.sh could query PostgreSQL."
     echo "# TYPE libredi_postgres_up gauge"
     echo "libredi_postgres_up $up"
-    echo "# HELP libredi_postgres_check_timestamp_seconds When scripts/check-postgres.sh last ran."
-    echo "# TYPE libredi_postgres_check_timestamp_seconds gauge"
-    echo "libredi_postgres_check_timestamp_seconds $(date +%s)"
+    if [ -n "$complete" ]; then
+      echo "# HELP libredi_postgres_check_timestamp_seconds When scripts/check-postgres.sh last read every figure, or found PostgreSQL down."
+      echo "# TYPE libredi_postgres_check_timestamp_seconds gauge"
+      echo "libredi_postgres_check_timestamp_seconds $(date +%s)"
+    fi
   } >"$temporary"
   chmod 0644 "$temporary"
   mv "$temporary" "$metrics/libredi_postgres.prom"

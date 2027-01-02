@@ -317,5 +317,37 @@ describe("libredi flow import", () => {
     ).toBe(3);
     expect(await flowCommand([...args, "--environment", "production"], context, client)).toBe(1);
     expect(err.join("")).toContain("the api refused it: There is no environment.");
+
+    // The token goes over https, or to this machine; nothing was asked of that address.
+    const before = given.length;
+    const elsewhere = args.with(3, "http://edi.example.com/api");
+    expect(await flowCommand(elsewhere, context, client)).toBe(2);
+    expect(err.join("")).toContain("--api must be https");
+    expect(given).toHaveLength(before);
+    expect(await flowCommand([...elsewhere, "--allow-http"], context, client)).toBe(0);
+  });
+
+  it("shows nothing of what the api answers that could act on the terminal", async () => {
+    const { api } = memoryApi();
+    const out: string[] = [];
+    const context = {
+      env: { LIBREDI_API_TOKEN: "libredi_test_token" },
+      stdout: (text: string) => {
+        out.push(text);
+      },
+      stderr: (text: string) => {
+        out.push(text);
+      },
+    };
+    const hostile = "\u001b[2J\u202egnp";
+    const args = ["import", example("orders-to-csv"), "--api", "http://localhost:8080"];
+    const named = { ...api, listPartners: async () => Promise.reject(new Error(hostile)) };
+    expect(
+      await flowCommand([...args, "--partner", "x", "--destination", "y"], context, () => named),
+    ).not.toBe(0);
+    await flowCommand([`${hostile}`], context);
+    await flowCommand([...args, `--${hostile}`], context);
+    for (const acts of ["\u001b", "\u202e"]) expect(out.join("")).not.toContain(acts);
+    expect(out.join("")).toContain("?[2J?gnp");
   });
 });

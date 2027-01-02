@@ -495,6 +495,32 @@ tests:
 
   # Every minute, as a scrape would: a series not sampled for 5 minutes is gone.
 
+  # Checked every week, on a backup that was made a day before time 0 and is never followed by another.
+  - name: a check that goes on, of a backup that grows old
+    interval: 1m
+    input_series:
+      - series: 'libredi_backup_last_verified_timestamp_seconds'
+        values: '0x10000 600000x6000'
+      - series: 'libredi_backup_last_verified_created_timestamp_seconds'
+        values: '-86400x16000'
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x16000'
+    alert_rule_test:
+      - eval_time: 7d
+        alertname: LibrediVerifiedBackupOld
+        exp_alerts: []
+      - eval_time: 10d
+        alertname: LibrediBackupNotVerified
+        exp_alerts: []
+      - eval_time: 10d
+        alertname: LibrediVerifiedBackupOld
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediverifiedbackupold"
+              summary: "The last backup that was checked was made 11d 0h 0m 0s ago"
+              description: "The newer ones are not checked, or no longer arrive where scripts/verify-backup.sh runs. See docs/backup.md#verify."
+
   - name: no backup at all, while node_exporter is scraped
     interval: 1m
     input_series:
@@ -1127,8 +1153,8 @@ tests:
           - exp_labels: { severity: warning }
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresnotchecked"
-              summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
-              description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
+              summary: "scripts/check-postgres.sh has not read all its figures for more than 5 minutes"
+              description: "One of its queries fails or takes too long, its cron job stopped, or it cannot write in the folder of the textfile collector: a part of PostgreSQL or of the queues is not watched. Run it by hand: it says which."
       - eval_time: 32m
         alertname: LibrediHostMetricsDown
         exp_alerts: []
@@ -1181,3 +1207,39 @@ tests:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresdeadlocks"
               summary: "PostgreSQL broke 17 deadlocks in the last hour"
               description: "Each rolled a transaction back (its job is tried again). Read the PostgreSQL log for the statements. See docs/operations.md#postgresql."
+
+  - name: a stopped SFTP gateway, a restart of the proxy, and a check that stops
+    interval: 1m
+    input_series:
+      - series: 'libredi_stack_service_up{service="sftp-gateway", instance="host:9100"}'
+        values: '1x9 0x90'
+      - series: 'libredi_stack_service_up{service="proxy", instance="host:9100"}'
+        values: '1x9 0x9 1x80'
+      # Prometheus asks the api itself: LibrediServiceDown.
+      - series: 'libredi_stack_service_up{service="api", instance="host:9100"}'
+        values: '0x100'
+      - series: 'libredi_stack_check_timestamp_seconds{instance="host:9100"}'
+        values: '0+60x40 2400x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LibrediServiceNotRunning
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: LibrediServiceNotRunning
+        exp_alerts:
+          - exp_labels: { severity: critical, service: sftp-gateway }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicenotrunning"
+              summary: "sftp-gateway is stopped or not healthy"
+              description: "Partners cannot send files (sftp-gateway), or nobody reaches the API and the console (proxy, proxy-tls, web). See docs/operations.md#health-of-the-services-and-their-logs."
+      - eval_time: 70m
+        alertname: LibrediStackNotChecked
+        exp_alerts: []
+      - eval_time: 76m
+        alertname: LibrediStackNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistacknotchecked"
+              summary: "scripts/check-stack.sh has not looked at the services for more than 30 minutes"
+              description: "Its cron job stopped, Docker does not answer it, or it cannot write in the folder of the textfile collector: the SFTP gateway and the proxy are not watched."

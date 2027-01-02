@@ -158,14 +158,19 @@ sh install.sh --upgrade --version v<version> --dir ~/libredi \
   --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
 ```
 
-It gets and checks the files of the new version and puts them in place, keeping `.env`,
-`config/`, `data/` and `compose.override.yaml`. Then it runs the
-[checks before an upgrade](#checks-before-an-upgrade) of the new version on the running stack:
-when one lists something, it stops there and the old version keeps running; fix it, then run the
-same command again. It does not recheck the mappings: do it first, from a checkout of the new
-version (step 2 of a git checkout). Then it pulls the new images while the old version runs,
-stops the services that take files, backs up and checks the backup, and starts the new version,
-whose `migrate` runs first ([the steps, in install](install.md#upgrades)).
+It gets and checks the files of the new version and puts them in place, keeping `.env`, `config/`,
+`data/` and `compose.override.yaml`. It stops there, while the old version runs, when Docker Compose
+refuses the result (an override that names what the new version no longer has), and says why. Then
+it runs the [checks before an upgrade](#checks-before-an-upgrade) of the new version on the running
+stack: when one lists something, it stops there and the old version keeps running; fix it, then run
+the same command again. When all that is listed is past and cannot be fixed (a test file received
+from no partner stays in the list for 90 days), `--accept-checks` goes on all the same. It does not
+recheck the mappings: do it first, from a checkout of the new version (step 2 of a git checkout).
+Then it pulls the new images while the old version runs, asks them how long their migrations would
+hold the large tables, and stops there when that is over the limit
+(`LIBREDI_MIGRATE_MAX_WAIT_SECONDS` in `.env` raises it), stops the services that take files, backs
+up and checks the backup, and starts the new version, whose `migrate` runs first ([the steps, in
+install](install.md#upgrades)).
 
 Then check: `docker compose ps`, `docker compose logs migrate`, the health routes, and a test
 message through a test flow.
@@ -263,36 +268,74 @@ The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@
 it). Their own durations, which add to the time a table stays locked, are in the output of
 `migrate`.
 
+Once the services have started, `scripts/diagnose.sh` says whether the new version runs as it should:
+its images and its migrations in place, each service's role logging in, every endpoint answering
+([diagnose an installation](operations.md#diagnose-an-installation)).
+
 ## Rolling back
 
 Migrations never run backwards: going back to the earlier version is a restore of the backup taken
-before the upgrade, into a **fresh** database of the earlier version. Restoring over the upgraded
-database would remove only what the backup holds: a table that a newer migration added would stay,
-and the next upgrade would fail on it.
+before the upgrade, with the scripts of the newer version, then the files and images of the earlier
+one. The restore goes into an empty database and sets the upgraded one aside
+([backup](backup.md#restore)): nothing of the newer version stays in it, and nothing is deleted. The
+private key of the backups must be there for the time of the restore, unless the backup is not
+encrypted.
 
-First prove that the backup restores (`scripts/verify-backup.sh`, where the private key is): the
-next steps remove the database volume, which holds the SFTP gateway's database too.
+**1. Restore the backup**, in the folder of the stack, with the newer version's files still there:
 
 ```bash
-docker compose down                          # keeps the volumes
+docker compose stop api worker connectors sftp-gateway
+scripts/restore.sh backups/before-v<newer>-<time> --signer ~/backup-signing.key.pub \
+  --identity /dev/shm/libredi-backup.key --no-config --keep-numbering --yes
+```
+
+`--keep-numbering` goes on from the numbers used since the upgrade: without it, the next interchanges
+would repeat references that partners have seen, and be dropped as duplicates. `--no-config` leaves
+the configuration folder as it is; leave it out to take back the one of before the upgrade too. Do
+not start the services yet: the newer version would migrate the restored database forward again.
+
+**2. Start the earlier version.** An installation of `install.sh`, with the `install.sh` of the
+newer version:
+
+```bash
+sh install.sh --upgrade --allow-downgrade --version v<earlier> --dir ~/libredi \
+  --backup-recipients /etc/libredi/backup-recipients.txt --backup-sign-key /etc/libredi/backup-signing.key
+```
+
+It refuses while the database has a migration that the earlier version does not know: the restore
+of step 1 comes first. It puts the files of the earlier version in place, pulls its images, backs up
+the restored database, and starts it. When a step fails, the services stay stopped.
+
+A git checkout:
+
+```bash
 git checkout v<earlier version>
 docker compose build
-docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
-docker volume rm libredi_postgres-data        # the database only: the backup holds it
-docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
-docker compose run --rm migrate               # the schema and roles of the earlier version
-scripts/restore.sh /backups/libredi-before-v<version> --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive ./data/archive --yes
 docker compose up --wait
 ```
 
-- **What is lost**: the messages received and the changes made since the upgrade. Their files stay
-  in the archive (a restore never removes an object), but the database no longer knows them: ask
-  the partners to send them again, or take them again from the ERP.
-- **To which versions**: back to a version whose PostgreSQL image has age, that is one with these
-  scripts (1.0.0-rc.1 and later).
+- **What is lost**: the messages received and the changes made since the upgrade, until you take them
+  back by hand. They can be read in the database set aside, and their files stay in the archive (a
+  restore never removes an object). **Ask again only for what the newer version did not finish**: a
+  message that it delivered would be delivered twice, an order twice in the ERP, an invoice to the
+  partner under a new reference, and the restored database cannot know. These are to be sent again,
+  by the partner or from the ERP (give the name that `restore.sh` printed, and the time of the
+  backup):
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d libredi_before_<time> -c "SELECT m.received_at, e.key AS environment, p.name AS partner, m.direction, m.file_name, m.state FROM api.messages m JOIN api.environments e ON e.id = m.environment_id LEFT JOIN api.partners p ON p.id = m.partner_id WHERE m.received_at > '<time of the backup>' AND m.state NOT IN ('delivered', 'acknowledged', 'duplicate') ORDER BY 1"
+  ```
+
+  Partners, endpoints and tokens made since the upgrade are to be made again; the script names the
+  counters of partners that the backup does not have.
+- **What runs again**: the jobs that waited when the backup was made. The upgrade stops the services
+  before its backup, so few do; a message delivered since, from a job of the backup, is delivered
+  again.
+- **To which versions**: back to 1.0.0-rc.1 and later.
 - The SFTP gateway's host keys and folders are in volumes of their own, kept; its database is
   restored with the rest.
+- **Once the earlier version has run for a while**, drop the databases set aside, with the commands
+  that `restore.sh` printed.
 
 ## The upgrade drill
 
@@ -319,7 +362,11 @@ fictitious data:
    the server's banner, which names its version); that the order that waited is delivered by the
    new worker; and that the queues end empty, with no dead letter more than before.
 
-It takes about 20 minutes (two versions are built). CI runs it every week and on every pull
+The way back is tried by `scripts/test-install.sh --upgrade-from v<earlier>`, on a fresh machine with
+the published images: it installs the earlier release, upgrades it, refuses to go back without a
+restore, then [rolls back](#rolling-back) as above and looks for what came before and after.
+
+The drill takes about 20 minutes (two versions are built). CI runs it every week and on every pull
 request that adds a migration ([CI](ci-cd.md#upgrade-drill)).
 
 ## Checks before an upgrade
@@ -436,6 +483,29 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### The command line and plain http (#828)
+
+`libredi flow import` and `libredi recheck` send their token over https, or over http to this
+machine only (`localhost`, `127.0.0.1`, `::1`). A job that calls an api of another machine over
+http stops with a message that says so: put https in front of that api, or, on a network that is
+yours from end to end, add `--allow-http`. In the scripts, `scripts/new-admin-token.sh` refuses an
+argument, and a shell where `LIBREDI_ADMIN_TOKEN` is set, which would win over the one it writes.
+
+`scripts/backup.sh` refuses two things that it took before, each of which made backups that were not
+worth their name. Look at its line in cron before the upgrade, or the backups stop there, and cron
+mails why:
+
+- an `--out` inside what it backs up (`objects/` of the archive, or the configuration folder): each
+  backup held all those before it;
+- a `--sign-key` with a passphrase, which nobody is there to give at night.
+
+### The check of a backup (#746)
+
+`scripts/verify-backup.sh` now fails on a backup that does not have the objects its database refers
+to. When your archive is kept another way (an S3 bucket), add `--no-archive` to its line in cron, or
+it mails you every week. Add `--max-age 8` to it in any case ([schedule](backup.md#schedule)): a
+check that finds the same old backup every week then fails.
 
 ### PostgreSQL itself
 

@@ -4,10 +4,14 @@
 # the backup has it and, when given, the folder of a filesystem archive. The databases and the host
 # keys are REPLACED by those of the backup; the files of the configuration that the backup has
 # replace those of the folder, and the others (its secrets/, kept apart) are left as they are.
+# Each database is restored into an empty one, then takes the place of the one in use, which is set
+# aside under the name <database>_before_<time>: what came in since the backup can still be read
+# there, and a backup of an earlier version restores as well (docs/upgrades.md, "Rolling back").
 #
 #   scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>]
 #                      [--archive <archive folder>] [--config <folder> | --no-config]
-#                      [--advance-numbering <n> | --no-advance] --yes
+#                      (--keep-numbering | --advance-numbering <n> | --no-advance)
+#                      [--skip-room-check] --yes
 #
 # --signer    the SSH public key of the machine that made the backup (backup.sh --sign-key), default
 #             $LIBREDI_BACKUP_SIGNER: a backup it did not sign is refused. A restore runs the SQL of
@@ -19,14 +23,21 @@
 #             .env), or ./config, beside compose.yaml, which scripts/init-env.sh creates. Restored
 #             as root, its files are given to the owner of the folder (LIBREDI_UID).
 # --no-config leave the configuration folder as it is.
-# --advance-numbering  moves every counter of interchange and message references (UNB 0020, UNH
-#             0062) <n> past where the backup left it, before any service numbers again: what was
-#             sent to partners after the backup is never numbered twice (docs/disaster-recovery.md).
-#             An installation waiting for the restore of a lost machine needs it, or --no-advance.
 #
-# Everything is checked, decrypted and unpacked before anything changes. The stack must be running
-# (docker compose up); stop the services that write first (api, worker, connectors, sftp-gateway).
-# See docs/backup.md.
+# The backup takes the numbering of the interchanges and messages (UNB 0020, UNH 0062) back to when
+# it was made: what partners were sent since would be numbered again, and a partner takes a reference
+# used twice for a duplicate. So one of these is asked for, and applied before any service numbers:
+# --keep-numbering  each counter goes on from the database in use, when that is the one that numbered
+#             what was sent since the backup: a rollback, or data deleted by mistake.
+# --advance-numbering  moves every counter <n> past where the backup left it, when that database is
+#             lost: <n> is more than any partner was sent since (docs/disaster-recovery.md).
+# --no-advance  nothing was sent to a partner since the backup.
+#
+# --skip-room-check  go on although the disk of the database seems too small for the restored
+#             databases beside those in use (an estimate, from their size and the dumps').
+#
+# Everything is checked, decrypted and unpacked before anything changes. PostgreSQL must be running;
+# stop the services that use it first (api, worker, connectors, sftp-gateway). See docs/backup.md.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,13 +51,19 @@ unsigned=""
 yes=""
 advance=""
 no_advance=""
+keep_numbering=""
+skip_room=""
 
 usage() {
-  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] [--advance-numbering <n> | --no-advance] --yes" >&2
+  echo "Usage: scripts/restore.sh <backup folder> (--signer <file> | --unsigned) [--identity <file>] [--archive <archive folder>] [--config <folder> | --no-config] (--keep-numbering | --advance-numbering <n> | --no-advance) [--skip-room-check] --yes" >&2
   exit 2
 }
+aside=""
 fail() {
   echo "restore: $*" >&2
+  # Once the restored databases are in place, nobody must lose sight of the ones they replaced.
+  [ -z "$aside" ] ||
+    echo "restore: what was in use before, with what came in since the backup, is in:$aside. The same command again goes on after the databases." >&2
   exit 1
 }
 
@@ -57,6 +74,8 @@ while [ $# -gt 0 ]; do
     --no-config) no_config=1; shift ;;
     --advance-numbering) [ $# -ge 2 ] || usage; advance=$2; shift 2 ;;
     --no-advance) no_advance=1; shift ;;
+    --keep-numbering) keep_numbering=1; shift ;;
+    --skip-room-check) skip_room=1; shift ;;
     --identity) [ $# -ge 2 ] || usage; identity=$2; shift 2 ;;
     --signer) [ $# -ge 2 ] || usage; signer=$2; shift 2 ;;
     --unsigned) unsigned=1; shift ;;
@@ -72,7 +91,10 @@ case "$advance" in
   "") ;;
   *[!0-9]* | 0*) fail "--advance-numbering takes a whole number above 0" ;;
 esac
-[ -z "$advance" ] || [ -z "$no_advance" ] || fail "give --advance-numbering or --no-advance, not both"
+case "${keep_numbering:+1}${advance:+1}${no_advance:+1}" in
+  "" | 1) ;;
+  *) fail "give one of --keep-numbering, --advance-numbering and --no-advance" ;;
+esac
 [ -n "$signer" ] || [ -n "$unsigned" ] ||
   fail "give the public key of the server that signed the backup (--signer), or --unsigned to restore it without checking where it comes from"
 # An installation that install.sh made from the kept settings of a lost machine: what was sent
@@ -83,6 +105,8 @@ if [ -f "$repo/.libredi-install" ] && grep -q '^state=awaiting-restore$' "$repo/
   [ -n "$advance" ] || [ -n "$no_advance" ] ||
     fail "this installation waits for the restore of a lost machine: give --advance-numbering <n>, past what partners were sent since the backup (docs/disaster-recovery.md), or --no-advance if nothing was sent since"
 fi
+[ -n "$keep_numbering$advance$no_advance" ] ||
+  fail "the backup takes the numbering of interchanges back to when it was made, and a partner drops a reference it has seen: give --keep-numbering to go on from the database in use (a rollback, data deleted by mistake), --advance-numbering <n> when that database is lost, past what partners were sent since (docs/disaster-recovery.md), or --no-advance if nothing was sent since"
 
 # Compose as the operator runs it, from the folder of the stack: .env gives it its files (the
 # published images of an installation, compose.override.yaml...) and its project.
@@ -98,10 +122,21 @@ absolute() {
 
 umask 077
 work=$(mktemp -d)
+copy=""
 staging=""
+restoring=""
 cleanup() {
   status=$?
-  rm -rf "$work"
+  rm -rf "$work" "${copy:-$work}"
+  if [ -n "$restoring" ]; then
+    # Half restored, and never in use: the next run would drop them too.
+    # shellcheck disable=SC2086 # a list of databases
+    for database in $restoring; do
+      compose exec -T postgres dropdb --username=libredi --if-exists --force "$database" \
+        >/dev/null 2>&1 </dev/null ||
+        echo "restore: $database, half restored, may take room on the disk until the next restore drops it" >&2
+    done
+  fi
   if [ -n "$staging" ]; then
     # Its folders only: its files are linked into the archive, and share their modes with it.
     find "$staging" -type d -exec chmod u+w {} + 2>/dev/null || true
@@ -110,11 +145,41 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 1. Check the backup: where it comes from, then the checksums of its files, without the key.
+# One restore of this stack at a time: a second one would drop the database that the first fills.
+if command -v flock >/dev/null 2>&1; then
+  exec 9<"$repo/compose.yaml"
+  flock -n 9 || fail "another restore of this stack is running"
+fi
+
+# A rotation that stopped can have left .env with passwords that PostgreSQL does not have yet, or the
+# other way round: the services would not start.
+rotation=$(find "$repo/.rotation" -mindepth 1 -maxdepth 1 -type f ! -name lock ! -name replicas ! -name '*.new' 2>/dev/null | sed 's|.*/||' | sort | head -n 1)
+again=$(sed -n 's/^COMMAND=//p' "$repo/.rotation/$rotation" 2>/dev/null | head -n 1)
+[ -z "$rotation" ] ||
+  fail "a rotation of the secrets did not end: run scripts/rotate.sh ${again:-$rotation} again first. With a database that is lost, it cannot end: move .rotation/$rotation to a place that only you read, then restore (docs/security-operations.md#a-rotation-that-cannot-end)"
+
+# 1. Check the backup: where it comes from, then the checksums of its files, without the key. All on a
+# copy that only the caller can write, so that what is restored, as the superuser, is what was checked,
+# whoever can write where the backup is kept. Not the archive, whose objects are checked once they are
+# out of reach too.
 [ -f "$backup/SHA256SUMS" ] || fail "$backup is not a backup of scripts/backup.sh"
+copy=$(mktemp -d "${TMPDIR:-/var/tmp}/libredi-backup.XXXXXX") || fail "cannot write in ${TMPDIR:-/var/tmp}"
+given=$(cd "$backup" && pwd)
+need=$(find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec du -k {} + | awk '{ n += $1 } END { print n + 0 }')
+room=$(df -P -k "$copy" | awk 'NR == 2 { print $4 }')
+[ "${room:-0}" -gt "$need" ] ||
+  fail "$(dirname "$copy") has $((${room:-0} / 1024)) MiB free, and the copy of the backup takes $((need / 1024 + 1)): set TMPDIR to a folder with more"
+backup=$copy
+find "$given" -maxdepth 1 -type f ! -name 'archive.tar*' -exec cp -t "$backup" -- {} + ||
+  fail "cannot copy the files of $given: run this as a user who reads them"
+# What is left where it was, read from there.
+for name in archive.tar archive.tar.age; do
+  [ ! -f "$given/$name" ] || ln -s "$given/$name" "$backup/$name"
+done
 if [ -n "$signer" ]; then
   [ -f "$signer" ] && [ -r "$signer" ] || fail "cannot read the signer's public key $signer"
   ! grep -q 'PRIVATE KEY' "$signer" || fail "$signer is a private key: give the public one (.pub)"
@@ -142,16 +207,19 @@ fi
 # folder. A file added beside them, such as a dump of the SFTP gateway in a backup that has none
 # (encrypted to the public keys backup.txt names), would otherwise be restored as the superuser
 # with nothing to show where it comes from.
-unlisted=$(cd "$backup" && sed -E 's/^[0-9a-f]{64} [ *]//' SHA256SUMS >"$work/listed" &&
-  find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig \
-    ! \( -name archive-objects -type d \) | sed 's|^\./||' | while IFS= read -r name; do
+beside() {
+  (cd "$1" && find . -mindepth 1 -maxdepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.sig \
+    ! \( -name archive-objects -type d \) | sed 's|^\./||')
+}
+unlisted=$(sed -E 's/^[0-9a-f]{64} [ *]//' "$backup/SHA256SUMS" >"$work/listed" &&
+  { beside "$backup" && beside "$given"; } | sort -u | while IFS= read -r name; do
     grep -qxF -e "$name" "$work/listed" || echo "$name"
-  done) || fail "cannot list the files of $backup"
+  done) || fail "cannot list the files of $given"
 [ -z "$unlisted" ] ||
   fail "the backup holds files its checksums do not list, so nothing shows where they come from: $(echo "$unlisted" | head -n 5 | tr '\n' ' ')"
 if [ -n "$archive" ]; then
-  [ -f "$backup/archive.tar.age" ] || [ -d "$backup/archive-objects" ] ||
-    fail "$backup holds no archive objects"
+  [ -f "$backup/archive.tar.age" ] || [ -d "$given/archive-objects" ] ||
+    fail "$given holds no archive objects"
 fi
 
 image=$(compose config --images postgres)
@@ -200,7 +268,7 @@ if [ -n "$archive" ]; then
     check_failed "nothing was changed"
     objects="$staging/objects"
   else
-    objects=$(cd "$backup/archive-objects" && pwd)
+    objects=$(cd "$given/archive-objects" && pwd)
   fi
   [ -d "$objects" ] || fail "the backup holds no objects/ folder"
   # Only folders and objects at their place: <2 hex>/<2 hex>/<64 hex>, named by their SHA-256.
@@ -245,7 +313,7 @@ if has config.tar && [ -z "$no_config" ]; then
   [ -z "$odd" ] || fail "the backup's configuration holds links or special files: $odd"
   config_files=$(find "$work/config" -type f | wc -l | tr -d ' ')
 elif [ -n "$config" ]; then
-  fail "$backup holds no configuration folder (a backup made before it was backed up, or with --no-config)"
+  fail "$given holds no configuration folder (a backup made before it was backed up, or with --no-config)"
 fi
 
 # The SFTP gateway's host keys and folders go back into the volumes of this stack (found by the
@@ -269,6 +337,72 @@ if has sftpgo.dump || has sftpgo-keys.tar || has sftpgo-folders.tar; then
     fail "the SFTP gateway runs: stop it first (docker compose stop sftp-gateway)"
 fi
 
+# psql on the maintenance database of the server, to create and rename the others.
+admin_sql() {
+  compose exec -T postgres psql --username=libredi --dbname=postgres --set=ON_ERROR_STOP=1 \
+    --quiet --tuples-only --no-align "$@"
+}
+# A database in use cannot be renamed, and what a service writes during a restore would stay in the
+# database that is set aside. Asked again just before the restored one takes its place.
+# A few times: a check of cron that reads the database for a second is not a service that uses it.
+nobody_connected() {
+  tries=0
+  while :; do
+    connected=$(admin_sql --command="SELECT coalesce(string_agg(DISTINCT usename, ', '), '') FROM pg_catalog.pg_stat_activity
+      WHERE datname IN ('libredi', 'sftpgo') AND usename IS NOT NULL AND pid <> pg_backend_pid()" </dev/null) ||
+      fail "the database does not answer: start PostgreSQL first (docker compose up --detach --wait postgres)"
+    [ -n "$connected" ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || break
+    sleep 1
+  done
+  fail "the database is in use ($connected): stop the services first (docker compose stop api worker connectors sftp-gateway)${1:-}"
+}
+nobody_connected
+# A run that stopped once the databases were in place (a volume, a folder it could not write) is
+# taken up after them: restored again, they would set aside the ones of a moment ago, and hide the
+# ones that hold the data. Until its end, a run leaves a mark on the database: the backup, and when.
+digest=$(sha256sum <"$backup/SHA256SUMS" | cut -d ' ' -f 1)
+stamp=$(date -u +%Y%m%d%H%M%S)
+taken_up=""
+mark=$(admin_sql --command="SELECT coalesce(shobj_description(oid, 'pg_database'), '')
+  FROM pg_catalog.pg_database WHERE datname = 'libredi'" </dev/null) ||
+  fail "cannot read the mark of an earlier restore"
+numbering=${keep_numbering:+keep-numbering}${advance:+advance-numbering=$advance}${no_advance:+no-advance}
+case "$mark" in
+  "libredi-restore $digest "*" "[0-9]*)
+    taken_up=1
+    stamp=${mark##* }
+    used=${mark#"libredi-restore $digest "}
+    used=${used% *}
+    # The counters are moved with the databases: another choice now would change nothing, while the
+    # last message said that it did.
+    [ "$used" = "$numbering" ] ||
+      fail "a restore of this backup stopped after it had put the databases in place, with --$used: its numbering is done. Give the same option (written with a space) to finish it; to move the counters further, see docs/disaster-recovery.md, step 5"
+    echo "A restore of this backup stopped after it had put the databases in place: going on after them."
+    ;;
+esac
+# The restored databases are written beside those in use: the disk must hold both, or PostgreSQL
+# stops on a full disk, with the database in use. An estimate: the size of those in use, or three
+# times the dumps, which are compressed (the database in use of a new machine says nothing of the one
+# to come), and 1 GiB for the journal (max_wal_size).
+need=$(admin_sql --command="SELECT coalesce(sum(pg_database_size(datname)) / 1024, 0)::bigint
+  FROM pg_catalog.pg_database WHERE datname IN ('libredi', 'sftpgo')") ||
+  fail "cannot read the size of the databases"
+room=$(compose exec -T postgres df -Pk /var/lib/postgresql </dev/null | awk 'NR == 2 { print $4 }')
+case "$room" in '' | *[!0-9]*) fail "cannot read the room left on the disk of the database" ;; esac
+dump=$(du -ck "$backup"/*.dump* | awk 'END { print $1 * 3 }')
+[ "$need" -ge "$dump" ] || need=$dump
+need=$((need + 1024 * 1024))
+[ "$room" -gt "$need" ] || [ -n "$skip_room$taken_up" ] ||
+  fail "the disk of the database has $((room / 1024)) MiB left, and the restore needs about $((need / 1024)) beside the databases in use: make room first (docs/backup.md, \"When the disk has no room for both\"), or go on with --skip-room-check if you know better"
+counters="environment_id, partner_id, kind, next_value, prefix, width"
+if [ -n "$keep_numbering" ] && [ -z "$taken_up" ]; then
+  compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 --quiet \
+    --command="COPY (SELECT $counters FROM api.reference_counters) TO STDOUT" >"$work/counters" ||
+    fail "cannot read the numbering of the database in use: give --advance-numbering <n> instead (docs/disaster-recovery.md)"
+fi
+
 if [ -z "$yes" ]; then
   echo "The backup is sound. Restoring REPLACES the database of the stack$([ -n "$config_files" ] && echo ", the $config_files files of the configuration in $config,")$([ -n "$archive" ] && echo " and adds the missing objects of $archive")." >&2
   echo "Run again with --yes to do it." >&2
@@ -283,51 +417,178 @@ if has roles.sql; then
   check_failed "the data is as it was before"
 fi
 
-# 4. The database, in one transaction: on an error no data is changed. Objects get back their owner.
-open_file database.dump | compose exec -T postgres pg_restore --username=libredi --dbname=libredi \
-  --clean --if-exists --single-transaction --exit-on-error ||
-  echo "pg_restore" >>"$work/failed"
-check_failed "the data is as it was before (roles that were missing were created)"
-# The numbering, past what may have been sent after the backup, before any service numbers again.
-if [ -n "$advance" ]; then
-  compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --set ON_ERROR_STOP=1 \
-    --command="UPDATE api.reference_counters SET next_value = next_value + $advance, updated_at = now()" \
-    >/dev/null || echo "advancing the numbering" >>"$work/failed"
-  check_failed "the database is restored but its numbering is not advanced, and the rest is not restored yet: run this command again, which replaces the database and goes on"
-  # A counter now past its width refuses to number, rather than repeat: say which, to widen them.
-  full=$(compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --tuples-only \
-    --no-align --command="SELECT environment_id || ' ' || partner_id || ' ' || kind FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14" |
-    tr '\n' ',' | sed 's/,$//') || full="(they could not be listed)"
-  [ -z "$full" ] ||
-    echo "restore: these counters (environment partner kind) are past their width and will refuse to number until widened: $full" >&2
-  # A partner with outbound flows and no counter of interchanges at the backup starts again at 1:
-  # what it was sent since, the advance cannot move past.
-  bare=$(compose exec -T postgres psql --username=libredi --dbname=libredi --quiet --tuples-only \
-    --no-align --command="SELECT p.environment_id || ' ' || p.id FROM api.partners p WHERE EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.direction = 'outbound') AND NOT EXISTS (SELECT 1 FROM api.reference_counters c WHERE c.partner_id = p.id AND c.kind = 'interchange') ORDER BY 1" |
-    tr '\n' ',' | sed 's/,$//') || bare="(they could not be listed)"
-  [ -z "$bare" ] ||
-    echo "restore: these partners (environment partner) send interchanges but had no counter at the backup: their numbering starts again at 1; give each a counter past what it was sent (docs/disaster-recovery.md, step 5): $bare" >&2
-fi
-
-# 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
-# restored like the other; its host keys replace those of the volume, with their owner.
+databases=""
 sftpgo=""
-if has sftpgo.dump; then
-  psql_stack() {
-    compose exec -T postgres psql --username=libredi --dbname=libredi --set=ON_ERROR_STOP=1 \
-      --quiet --tuples-only --no-align "$@"
+if [ -z "$taken_up" ]; then
+  # 4. The databases, each restored into an empty one beside the one in use, with the owner of each
+  # object, then put in its place: until then the data is as it was, and nothing of it is mixed with
+  # the backup's (a table that a newer version added would stay, and the next upgrade would fail on
+  # it).
+  # Creates $1_restoring, empty, with the owner of $1 and the rights to connect to it, which a dump
+  # does not hold: those of $1, and on libredi those of the services' groups, but everyone may not
+  # connect (PUBLIC), as to a database just created: the role of the SFTP gateway has no business in
+  # Libredi's, nor the services in the gateway's.
+  beside() {
+    restoring="$restoring $1_restoring"
+    admin_sql --set=db="$1" --set=new="$1_restoring" <<'SQL' >/dev/null || echo "creating the database $1_restoring" >>"$work/failed"
+SET client_min_messages = warning;
+DROP DATABASE IF EXISTS :"new" WITH (FORCE);
+SELECT format('CREATE DATABASE %I OWNER %I', :'new', pg_get_userbyid(datdba))
+FROM pg_catalog.pg_database WHERE datname = :'db' \gexec
+REVOKE ALL ON DATABASE :"new" FROM PUBLIC;
+SELECT format('GRANT %s ON DATABASE %I TO %s', a.privilege_type, :'new',
+  CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END)
+FROM pg_catalog.pg_database d,
+  aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) AS a
+WHERE d.datname = :'db' AND a.grantee <> d.datdba
+  AND NOT (a.grantee = 0 AND a.privilege_type = 'CONNECT') \gexec
+SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'new', rolname)
+FROM pg_catalog.pg_roles
+WHERE :'db' = 'libredi'
+  AND rolname IN ('libredi_owner', 'libredi_api', 'libredi_worker', 'libredi_connectors') \gexec
+SQL
   }
-  if [ "$(psql_stack --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 0 ]; then
-    owner=$(psql_stack --command="SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sftpgo') THEN 'sftpgo' ELSE 'libredi' END")
-    psql_stack --command="CREATE DATABASE sftpgo OWNER $owner" >/dev/null ||
-      fail "the database of the SFTP gateway could not be created"
+  # Restores the file $1 of the backup into the database $2, in one transaction.
+  restore_into() {
+    open_file "$1" | compose exec -T postgres pg_restore --username=libredi --dbname="$2" \
+      --clean --if-exists --single-transaction --exit-on-error ||
+      echo "pg_restore of $1" >>"$work/failed"
+  }
+  as_before="the databases are as they were before (roles that were missing were created)"
+  beside libredi
+  check_failed "$as_before"
+  restore_into database.dump libredi_restoring
+  check_failed "$as_before"
+  # The numbering, past what was sent after the backup, before any service numbers again.
+  if [ -n "$keep_numbering" ]; then
+    # Counters never go back: one that the backup has, and that the database in use lacks or has
+    # lower, says that this database is not the one that numbered since (a new machine, say).
+    compose exec -T postgres psql --username=libredi --dbname=libredi_restoring --set=ON_ERROR_STOP=1 --quiet \
+      --command="COPY (SELECT $counters FROM api.reference_counters) TO STDOUT" </dev/null >"$work/counters-backup" ||
+      echo "reading the numbering of the backup" >>"$work/failed"
+    check_failed "$as_before"
+    behind=$(awk -F '\t' 'FILENAME == ARGV[1] { kept[$1 " " $2 " " $3] = $4; next }
+      !(($1 " " $2 " " $3) in kept) || kept[$1 " " $2 " " $3] + 0 < $4 + 0 { print $1, $2, $3 }' \
+      "$work/counters" "$work/counters-backup" | tr '\n' ',' | sed 's/,$//')
+    [ -z "$behind" ] ||
+      fail "the database in use is behind the backup for these counters (environment partner kind): $behind. It is not the one that numbered what partners were sent since the backup: give --advance-numbering <n> instead (docs/disaster-recovery.md, step 4); $as_before"
+    {
+      echo "CREATE TEMPORARY TABLE kept (environment_id smallint, partner_id bigint, kind text, next_value bigint, prefix text, width smallint);"
+      echo "COPY kept ($counters) FROM STDIN;"
+      cat "$work/counters"
+      echo '\.'
+      cat <<SQL
+INSERT INTO api.reference_counters AS c ($counters)
+SELECT $counters FROM kept
+WHERE EXISTS (SELECT FROM api.partners p WHERE p.id = kept.partner_id AND p.environment_id = kept.environment_id)
+ON CONFLICT (environment_id, partner_id, kind)
+DO UPDATE SET next_value = greatest(c.next_value, excluded.next_value), updated_at = now();
+SELECT environment_id || ' ' || partner_id || ' ' || kind || ' ' || next_value FROM kept
+WHERE NOT EXISTS (SELECT FROM api.partners p WHERE p.id = kept.partner_id AND p.environment_id = kept.environment_id)
+ORDER BY 1;
+SQL
+    } | compose exec -T postgres psql --username=libredi --dbname=libredi_restoring --quiet \
+      --tuples-only --no-align --set ON_ERROR_STOP=1 --single-transaction >"$work/lost" ||
+      echo "keeping the numbering" >>"$work/failed"
+    check_failed "$as_before"
+    [ ! -s "$work/lost" ] ||
+      echo "restore: these counters (environment partner kind next) are of partners added after the backup, which it does not have: once the partner is entered again, give it a counter that goes on from there: $(tr '\n' ',' <"$work/lost" | sed 's/,$//')" >&2
   fi
-  open_file sftpgo.dump | compose exec -T postgres pg_restore --username=libredi --dbname=sftpgo \
-    --clean --if-exists --single-transaction --exit-on-error ||
-    echo "pg_restore of sftpgo" >>"$work/failed"
-  check_failed "Libredi's database is restored, the SFTP gateway's is as it was before"
-  sftpgo="database"
+  if [ -n "$advance" ]; then
+    compose exec -T postgres psql --username=libredi --dbname=libredi_restoring --quiet --set ON_ERROR_STOP=1 \
+      --command="UPDATE api.reference_counters SET next_value = next_value + $advance, updated_at = now()" \
+      >/dev/null || echo "advancing the numbering" >>"$work/failed"
+    check_failed "$as_before"
+    # What the operator has to do by hand, one line for each: an empty list and one that could not be
+    # read must not look the same.
+    listed() {
+      if ! compose exec -T postgres psql --username=libredi --dbname=libredi_restoring --quiet \
+        --tuples-only --no-align --set ON_ERROR_STOP=1 --command="$1" >"$work/listed-rows" </dev/null; then
+        echo "(they could not be listed: the error is above)"
+        return
+      fi
+      tr '\n' ',' <"$work/listed-rows" | sed 's/,$//'
+    }
+    # A counter now past its width refuses to number, rather than repeat: say which, to widen them.
+    full=$(listed "SELECT environment_id || ' ' || partner_id || ' ' || kind FROM api.reference_counters WHERE (width > 0 AND length(next_value::text) > width) OR length(prefix) + length(next_value::text) > 14")
+    [ -z "$full" ] ||
+      echo "restore: these counters (environment partner kind) are past their width and will refuse to number until widened: $full" >&2
+    # A partner with outbound flows and no counter of interchanges at the backup starts again at 1:
+    # what it was sent since, the advance cannot move past.
+    bare=$(listed "SELECT p.environment_id || ' ' || p.id FROM api.partners p WHERE EXISTS (SELECT 1 FROM api.flows f WHERE f.partner_id = p.id AND f.direction = 'outbound') AND NOT EXISTS (SELECT 1 FROM api.reference_counters c WHERE c.partner_id = p.id AND c.kind = 'interchange') ORDER BY 1")
+    [ -z "$bare" ] ||
+      echo "restore: these partners (environment partner) send interchanges but had no counter at the backup: their numbering starts again at 1; give each a counter past what it was sent (docs/disaster-recovery.md, step 5): $bare" >&2
+  fi
+
+  # 5. The SFTP gateway: its database, created when missing (its role comes from roles.sql), then
+  # restored like the other.
+  databases="libredi"
+  if has sftpgo.dump; then
+    if [ "$(admin_sql --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'sftpgo'")" = 0 ]; then
+      owner=$(admin_sql --command="SELECT CASE WHEN EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sftpgo') THEN 'sftpgo' ELSE 'libredi' END")
+      { admin_sql --command="CREATE DATABASE sftpgo OWNER $owner" &&
+        admin_sql --command="REVOKE ALL ON DATABASE sftpgo FROM PUBLIC"; } >/dev/null ||
+        fail "the database of the SFTP gateway could not be created: $as_before"
+    fi
+    beside sftpgo
+    check_failed "$as_before"
+    restore_into sftpgo.dump sftpgo_restoring
+    check_failed "$as_before"
+    databases="libredi sftpgo"
+    sftpgo="database"
+  fi
+  # Both take their place at once: the renames are one transaction. Nothing may be connected then, a
+  # health check included, hence the few attempts.
+  exchange() {
+    {
+      for database in $databases; do
+        echo "SELECT pg_terminate_backend(pid) FROM pg_catalog.pg_stat_activity WHERE datname = '$database';"
+      done
+      echo "BEGIN;"
+      for database in $databases; do
+        echo "ALTER DATABASE $database RENAME TO ${database}_before_$stamp;"
+        echo "ALTER DATABASE ${database}_restoring RENAME TO $database;"
+      done
+      echo "COMMENT ON DATABASE libredi IS 'libredi-restore $digest $numbering $stamp';"
+      echo "COMMIT;"
+    } | admin_sql >/dev/null 2>"$work/exchange"
+  }
+  # Done already, when only the answer was lost: the names say it.
+  exchanged() {
+    [ "$(admin_sql --command="SELECT count(*) FROM pg_catalog.pg_database WHERE datname = 'libredi_before_$stamp'" </dev/null 2>/dev/null)" = 1 ]
+  }
+  # The planner's statistics, which a dump does not hold: without them, the first queries on large
+  # tables take bad plans until PostgreSQL makes them by itself.
+  for database in $databases; do
+    compose exec -T postgres vacuumdb --username=libredi --dbname="${database}_restoring" \
+      --analyze-only --quiet </dev/null ||
+      echo "restore: no statistics yet for $database: PostgreSQL makes them by itself, the first queries may be slow" >&2
+  done
+  nobody_connected ", then run this again: a service was started meanwhile, and $as_before"
+  tries=0
+  until exchange || exchanged; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] ||
+      fail "the restored database cannot take the place of the one in use, which is as it was: $(head -n 3 "$work/exchange" | tr '\n' ' ')"
+    sleep 1
+  done
+  restoring=""
 fi
+# What was in use, by its name; the database of a new installation holds nothing: it is not kept.
+replaced=$(admin_sql --command="SELECT datname FROM pg_catalog.pg_database
+  WHERE datname IN ('libredi_before_$stamp', 'sftpgo_before_$stamp') ORDER BY 1" </dev/null) ||
+  fail "the restored databases are in place, but the names of those they replaced cannot be read (libredi_before_$stamp, sftpgo_before_$stamp): run this again"
+for database in $replaced; do
+  tables=$(compose exec -T postgres psql --username=libredi --dbname="$database" \
+    --quiet --tuples-only --no-align --command="SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'pgmq')" </dev/null) ||
+    tables=unknown
+  if [ "$tables" = 0 ]; then
+    admin_sql --command="DROP DATABASE $database" </dev/null >/dev/null && continue
+  fi
+  aside="$aside $database"
+done
+[ -z "$aside" ] ||
+  echo "The restored databases are in place. What was in use, with what came in since the backup, is set aside in:$aside"
 # Unpacks a tar of the backup into a volume, as root with the rights to give files their owner:
 # $3 runs before, the tar goes into the folder $4, then the rest of $4 runs.
 into_volume() {
@@ -386,8 +647,11 @@ if [ -n "$archive" ]; then
   # Folders and files as the archive makes them: readable by the group of the services.
   umask 027
   mkdir -p "$archive/objects"
-  # Every name has been checked above: <2 hex>/<2 hex>/<64 hex>, nothing to quote.
+  # Every name is <2 hex>/<2 hex>/<64 hex>, nothing to quote: looked at again, as the folder of a
+  # backup that is not encrypted can have changed since.
   (cd "$objects" && find . -type f | sed 's|^\./||' | sort) >"$work/wanted"
+  ! grep -qvxE '[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}' "$work/wanted" ||
+    fail "the objects of the backup changed while it was restored: the database is restored, the archive is as it was"
   # Those the archive has, and among them those whose bytes match their name, in one pass.
   (cd "$archive/objects" && while read -r file; do
     if [ -f "$file" ]; then echo "$file"; fi
@@ -412,6 +676,13 @@ if [ -n "$archive" ]; then
         (cd "$objects" && xargs cp --parents -t "$staging" -- <"$work/write") ||
           echo "copying the objects beside the archive" >>"$work/failed"
         source=$staging
+        # As they are now that nobody else can write them: the folder of the backup is another's.
+        (cd "$source" && xargs sha256sum -- <"$work/write") >"$work/copied" ||
+          echo "checking the objects that were copied" >>"$work/failed"
+        check_failed "the database is restored, the archive is as it was: run again"
+        changed=$(awk '{ n = split($2, part, "/"); if (($1 "") != (part[n] "")) print $2 }' "$work/copied" | head -n 5 | tr '\n' ' ')
+        [ -z "$changed" ] ||
+          fail "these objects of the backup changed while it was restored: $changed- the database is restored, the archive is as it was"
         ;;
     esac
     (cd "$source" && xargs chmod 0440 -- <"$work/write") || echo "the modes of the objects" >>"$work/failed"
@@ -475,4 +746,98 @@ if [ -n "$recovering" ]; then
     fail "the backup is restored, but $repo/.libredi-install still says awaiting-restore: set state=complete in it before running install.sh again"
   fi
 fi
-echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $backup$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"
+# The end of this run: the same backup given again restores the databases again.
+admin_sql --command="COMMENT ON DATABASE libredi IS NULL" </dev/null >/dev/null ||
+  fail "all is restored, but the mark of this run stays on the database: run this again, or the next restore of this backup would leave the databases out"
+# What the backup brings back that was taken away since it was made: an api token that was revoked, a
+# partner's key that was replaced, a secret stored again because the one before had leaked. A restore
+# cannot tell which of them matter: it names them, for a person to see to before the services start.
+#
+# active <file> <database> <query>: writes `key|state|label` for each thing that gives access.
+active() {
+  compose exec -T postgres psql --username=libredi --dbname="$2" --quiet --tuples-only --no-align \
+    --field-separator='|' --set ON_ERROR_STOP=1 --command="$3" >"$1" 2>/dev/null </dev/null
+}
+# came_back <what> <database> <query> <what to do>
+came_back() {
+  all=""
+  if ! active "$work/restored-rows" "$2" "$3"; then
+    echo "  $1: could not be read. $4" >>"$work/back"
+    return
+  fi
+  case " $aside " in
+    *" $2_before_$stamp "*)
+      if ! active "$work/replaced-rows" "$2_before_$stamp" "$3"; then
+        echo "  $1: the ones of $2_before_$stamp could not be read, so nothing is compared. $4" >>"$work/back"
+        return
+      fi
+      awk -F '|' 'FILENAME == ARGV[1] { state[$1] = $2; next }
+        !($1 in state) { print $3; next } state[$1] != $2 { print $3 " (changed)" }' \
+        "$work/replaced-rows" "$work/restored-rows" >"$work/names"
+      ;;
+    *)
+      all=", all of them: there is nothing to compare with"
+      cut -d '|' -f 3- "$work/restored-rows" >"$work/names"
+      ;;
+  esac
+  count=$(grep -c . "$work/names" || true)
+  [ "$count" -gt 0 ] || return 0
+  more=""
+  [ "$count" -le 20 ] || more=", and $((count - 20)) more"
+  echo "  $1 ($count$all): $(head -n 20 "$work/names" | visible |
+    awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')$more. $4" >>"$work/back"
+}
+# A text of the database without what would rewrite the terminal or show nothing: controls (C0, C1),
+# and the characters that change the direction of the text, as in check-go-live.sh.
+c1=$(printf '\302[\200-\237]')
+bidi=$(printf '\342\200[\213-\217\250-\256]|\342\201[\240-\257]|\330\234|\357\273\277')
+visible() {
+  LC_ALL=C tr -d '\000-\011\013-\037\177' |
+    LC_ALL=C awk -v c1="$c1" -v bidi="$bidi" '{ gsub(c1, ""); gsub(bidi, ""); print }'
+}
+: >"$work/back"
+# A name is shown as one field: without what separates them, or ends the line.
+name_of() { printf '%s' "translate($1, E'|,\\n\\r', '    ')"; }
+# One that is being retired works until the end it was given: it is listed with it, as another end set
+# since is a change too.
+came_back "API tokens" libredi "SELECT id, coalesce(revoked_at::text, 'active'), $(name_of name) || ' (' || role || ', ' || $(name_of id)
+    || coalesce(', retired, and works until ' || to_char(revoked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC', '') || ')' FROM api.tokens
+  WHERE (revoked_at IS NULL OR revoked_at > now()) AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at" \
+  "Revoke again those you had revoked (console, API tokens), or before the api starts: docker compose exec postgres psql --username=libredi --dbname=libredi --command=\"UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'\""
+came_back "secrets of endpoints" libredi "SELECT s.endpoint_id || '/' || s.field, s.updated_at, e.key || '/' || $(name_of p.name) || ' ' || s.field
+  FROM api.endpoint_secrets s JOIN api.endpoints p ON p.id = s.endpoint_id JOIN api.environments e ON e.id = p.environment_id ORDER BY 1" \
+  "Store again the value in use (console, Endpoints)"
+if has sftpgo.dump; then
+  # All that a row says but what the gateway counts by itself: a user narrowed since is one that changed.
+  counted="ARRAY['id', 'created_at', 'updated_at', 'last_login', 'last_use_at', 'last_quota_update', 'used_quota_size', 'used_quota_files', 'used_upload_data_transfer', 'used_download_data_transfer', 'first_download', 'first_upload']"
+  came_back "users of the SFTP gateway" sftpgo "SELECT $(name_of username), md5((to_jsonb(u) - $counted)::text), $(name_of username) FROM users u WHERE status = 1 ORDER BY 1" \
+    "Give each the key and the addresses it has now, or disable it (scripts/sftp-gateway.sh user <name>)"
+  came_back "administrators of the SFTP gateway" sftpgo "SELECT $(name_of username), md5((to_jsonb(a) - $counted)::text), $(name_of username) FROM admins a WHERE status = 1 ORDER BY 1" \
+    "Disable those you had closed (docs/install.md#first-partner-over-sftp)"
+  came_back "API keys of the SFTP gateway" sftpgo "SELECT $(name_of key_id), md5((to_jsonb(k) - $counted)::text), $(name_of name) FROM api_keys k
+    WHERE expires_at = 0 OR expires_at > extract(epoch FROM now()) * 1000 ORDER BY 1" \
+    "scripts/sftp-gateway.sh sweeper --new-key makes a new one and deletes the others"
+fi
+if [ -s "$work/back" ]; then
+  made=$(sed -n 's/^created: //p' "$backup/backup.txt" | head -n 1 | LC_ALL=C tr -cd '0-9TZ:-')
+  case " $aside " in
+    *" libredi_before_$stamp "*)
+      echo "These give access again, as when the backup was made${made:+ ($made)}, and were revoked, replaced or changed since:" ;;
+    *)
+      echo "These give access, as when the backup was made${made:+ ($made)}. Look for those you revoked, replaced or changed since:" ;;
+  esac
+  cat "$work/back"
+fi
+earlier=$(admin_sql --command="SELECT datname FROM pg_catalog.pg_database
+  WHERE datname ~ '^(libredi|sftpgo)_before_[0-9]{14}\$' AND right(datname, 14) <> '$stamp' ORDER BY 1" </dev/null) ||
+  earlier="(they could not be listed)"
+[ -z "$earlier" ] ||
+  echo "Set aside by earlier restores, and still on the disk: $(echo "$earlier" | tr '\n' ' ')"
+if [ -n "$aside" ]; then
+  echo "What was in use is set aside, as databases of the same server:$aside"
+  echo "They hold what came in since the backup, and take its room on the disk. Once you no longer need them:"
+  for database in $aside; do
+    echo "  docker compose exec postgres dropdb --username=libredi $database"
+  done
+fi
+echo "Restored the database$([ -n "$sftpgo" ] && echo ", the SFTP gateway's $sftpgo")$([ -n "$config_files" ] && echo ", $config_files files of the configuration") and $restored archive objects from $given$([ -n "$advance" ] && echo ", every counter of references advanced by $advance")"

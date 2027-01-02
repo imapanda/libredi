@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
-    -h | --help) usage ;;
+    -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-go-live: unknown argument $1" >&2; usage ;;
   esac
 done
@@ -61,10 +61,11 @@ confirm() {
   [ ] $*"
 }
 # Text from outside (the database, a file name, curl, check-stack.sh) without control characters,
-# those of C1 (U+0080 to U+009F, in UTF-8) and the bidirectional ones (U+202A to U+202E, U+2066 to
-# U+2069) included, so that what it holds can neither rewrite the terminal nor hide a line.
+# those of C1 (U+0080 to U+009F, in UTF-8), the bidirectional ones and those that show nothing
+# (U+200B to U+200F, U+2028 to U+202E, U+2060 to U+206F, U+061C, U+FEFF) included, so that what it
+# holds can neither rewrite the terminal nor hide a line.
 c1=$(printf '\302[\200-\237]')
-bidi=$(printf '\342\200[\252-\256]|\342\201[\246-\251]')
+bidi=$(printf '\342\200[\213-\217\250-\256]|\342\201[\240-\257]|\330\234|\357\273\277')
 clean() {
   LC_ALL=C tr -d '\001-\011\013-\037\177' |
     LC_ALL=C awk -v c1="$c1" -v bidi="$bidi" '{ gsub(c1, ""); gsub(bidi, ""); print }'
@@ -92,12 +93,25 @@ compose() { timeout "$limit" docker compose "$@"; }
 # one row per line, its columns separated by |. Rows come separated by NUL, so that a value with a
 # line break cannot pass for a row of its own.
 query() {
-  compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on" postgres \
+  compose exec -T -e PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=${limit}s" postgres \
     psql --username=libredi --dbname="${1:-libredi}" --set=ON_ERROR_STOP=1 --quiet --tuples-only \
     --no-align --field-separator='|' --record-separator-zero >"$work/rows" 2>/dev/null || return 1
   tr '\n\000' ' \n' <"$work/rows" | clean
 }
 services=$(compose config --services 2>/dev/null || true)
+# A gateway started with a profile that .env does not name: checked all the same (section 7).
+stray=""
+for pair in sftp-gateway:sftp proxy-tls:tls; do
+  service=${pair%:*}
+  if ! printf '%s\n' "$services" | grep -qx "$service" &&
+    compose ps --all --format '{{.Service}}' 2>/dev/null | grep -qx "$service"; then
+    stray="$stray $service"
+    profiles=${COMPOSE_PROFILES:-$(setting COMPOSE_PROFILES)}
+    export COMPOSE_PROFILES="${profiles:+$profiles,}${pair#*:}"
+    services="$services
+$service"
+  fi
+done
 database=""
 compose exec -T postgres pg_isready --username=libredi --dbname=libredi >/dev/null 2>&1 && database=1
 
@@ -138,6 +152,11 @@ esac
 # HSTS, and sends HTTP to HTTPS; nothing else is published on every address.
 section "2. DNS, HTTPS and published ports"
 domain=$(setting LIBREDI_DOMAIN)
+case "$stray" in
+  *proxy-tls*)
+    problem "the HTTPS proxy was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is. Set COMPOSE_PROFILES=tls in .env, beside the others (docs/install.md#dns-and-https)"
+    ;;
+esac
 case "$domain" in
   "")
     note "no LIBREDI_DOMAIN in .env (install.sh --domain): the stack is published by a front of your own"
@@ -229,23 +248,27 @@ for file in "$config"/secrets/* first-admin-token .auth .sftpgo-auth; do
 done
 confirm "a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart from this machine and from its backups (docs/operations.md#the-sealing-keys-of-the-secrets)"
 # An age private key on the machine opens every backup: it belongs in a password manager. Small
-# files only; their names are printed, never what they hold.
+# files only; their names are printed, never what they hold. What cannot be read is said: it is where
+# one would be, in a file of root or of another user.
+holds_age_key() { LC_ALL=C find "$@" -type f -size -64k -exec grep -lE "$age_key" {} + 2>>"$work/unread" || true; }
+: >"$work/unread"
 {
-  find "$repo" -xdev \( -name node_modules -o -name .git -o -path "$repo/data" -o -path "$repo/backups" \) \
-    -prune -o -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
-  [ ! -d /etc/libredi ] || find /etc/libredi -xdev -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
+  holds_age_key "$repo" -xdev \( -name node_modules -o -name .git -o -path "$repo/data" -o -path "$repo/backups" \) -prune -o
+  [ ! -d /etc/libredi ] || holds_age_key /etc/libredi -xdev
   case "${HOME:-/}" in
     / | "$repo") ;;
-    *) find "$HOME" -xdev -maxdepth 3 \( -name node_modules -o -name .git -o -name .cache \) -prune -o \
-      -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true ;;
+    *) holds_age_key "$HOME" -xdev -maxdepth 3 \( -name node_modules -o -name .git -o -name .cache \) -prune -o ;;
   esac
-  [ -z "$backups" ] || find "$backups" -maxdepth 2 -type f -size -64k -exec grep -lE "$age_key" {} + 2>/dev/null || true
+  [ -z "$backups" ] || holds_age_key "$backups" -maxdepth 2
 } | clean | sort -u >"$work/age-keys"
+unread=$(grep -c . "$work/unread" || true)
+[ "$unread" -eq 0 ] ||
+  note "$unread files or folders could not be read, so whether one holds an age private key is not known: run this as root, or as their owner ($(sed -n -e "s/^[a-z]*: *//" -e "s/: [A-Z][a-z ]*\$//p" "$work/unread" | head -n 3 | clean | tr '\n' ' '))"
 if [ -s "$work/age-keys" ]; then
   while IFS= read -r file; do
     problem "$file holds an age private key, which opens every backup: move it off this machine (docs/backup.md#the-keys)"
   done <"$work/age-keys"
-else
+elif [ "$unread" -eq 0 ]; then
   ok "no age private key in $repo, /etc/libredi, ${HOME:-/}${backups:+ or $backups}"
 fi
 if [ -n "$backups" ]; then
@@ -327,7 +350,8 @@ elif sends=$(echo "SELECT count(*) FILTER (WHERE status = 'sent'), coalesce(to_c
   last=$(printf '%s' "$sends" | cut -d'|' -f2)
   failed=$(printf '%s' "$sends" | cut -d'|' -f3)
   [ "${failed:-0}" -eq 0 ] || problem "$failed alerts of the last 7 days were not delivered: the endpoints of their channels (docs/operations.md#alerts)"
-  [ "${sent:-0}" -eq 0 ] || ok "$sent alerts were delivered, the last on $last"
+  # What is known here ends at the connectors: that each channel delivers is confirmed below.
+  [ "${sent:-0}" -eq 0 ] || ok "$sent alerts were handed to the connectors, the last on $last"
 else
   problem "cannot read the alerts sent (worker.alert_sends)"
 fi
@@ -428,12 +452,79 @@ if [ ! -f "$connectors" ]; then
 elif ! jq -e . "$connectors" >/dev/null 2>&1; then
   problem "$connectors is not valid JSON"
 else
-  intake=$(jq -r '.intake.environment // empty' "$connectors" | clean)
-  case "$intake" in
-    production) ok "the connectors record what they take in production ($connectors)" ;;
-    "") note "no intake in $connectors: the connectors take nothing in" ;;
-    *) problem "the connectors record what they take in $intake, not production (intake.environment of $connectors)" ;;
-  esac
+  # Where the files go is said by each endpoint that polls and each user of the gateway;
+  # intake.environment is for those that say nothing (docs/connectors.md#environments). So it is worked
+  # out for each, as the connectors do, and compared with the partners and the flows of the database.
+  : >"$work/partners"
+  : >"$work/api-endpoints"
+  outbound=0
+  known=""
+  if [ -n "$database" ]; then
+    # id, environment, whether a flow of it is enabled for what it sends, name (last: it may hold a |).
+    known=1
+    query >"$work/partners" <<'SQL' || known=""
+SELECT p.id, e.key, (EXISTS (SELECT FROM api.flows f WHERE f.partner_id = p.id AND f.environment_id = p.environment_id
+    AND f.enabled AND f.direction = 'inbound'))::int, p.name
+  FROM api.partners p JOIN api.environments e ON e.id = p.environment_id ORDER BY p.id
+SQL
+    echo "SELECT e.key, coalesce(p.partner_id::text, ''), p.name FROM api.endpoints p JOIN api.environments e ON e.id = p.environment_id" |
+      query >"$work/api-endpoints" || known=""
+    outbound=$(echo "SELECT count(*) FROM api.flows f JOIN api.environments e ON e.id = f.environment_id WHERE e.key = 'production' AND f.enabled AND f.direction = 'outbound'" | query) || known=""
+    [ -n "$known" ] || problem "cannot read the partners and the endpoints (api.partners, api.endpoints): where their files go is not checked"
+  else
+    note "the database does not answer: where the files go is not compared with its partners and flows"
+  fi
+  # `<ok, note or problem>|<text>` for each thing found.
+  jq -r --rawfile partners "$work/partners" --rawfile endpoints "$work/api-endpoints" --arg known "$known" --arg outbound "${outbound:-0}" '
+    def rows($text; $n): $text | split("\n")[] | select(. != "") | split("|") | .[0:$n] + [.[$n:] | join("|")];
+    def names: map(.label) | unique | join(", ");
+    (.intake.environment // "") as $default
+    | [rows($partners; 3) | {id: .[0], env: .[1], sends: (.[2] == "1"), name: .[3]}] as $partner
+    | (reduce $partner[] as $p ({}; .[$p.id] = $p)) as $byId
+    | (reduce rows($endpoints; 2) as $e ({}; .[$e[0] + "/" + $e[2]] = $e[1])) as $owner
+    | (.sftpGateway // {}) as $gateway
+    | (($gateway.endpoints // {}) | keys) as $accepted
+    | ((($gateway.partners // {}) | keys) + (($gateway.environments // {}) | keys) + ($gateway.sweep.users // []) | unique) as $named
+    # Every source of files: where it records them, and whose they are (none: the ERP).
+    | ([ (.endpoints // [])[] | select(.poll != null) | (.environment // $default) as $env
+        | {label: .name, env: $env, partner: ((.partner // $owner[$env + "/" + .name] // "") | tostring)} ]
+      # Once `endpoints` names a user, the connectors refuse the others.
+      + [ (if $accepted != [] then $accepted else $named end)[] as $user | ($gateway.environments[$user] // $default) as $env
+        | {label: "\($user) (SFTP)", env: $env,
+            partner: (($gateway.partners[$user] // $owner[$env + "/" + ($gateway.endpoints[$user] // "sftp-gateway")] // "") | tostring)} ])
+      as $source
+    | if ($source | length) == 0 then "note|no endpoint polls and the gateway has no user: the connectors take nothing in"
+      else
+        (select($accepted != []) | ($named - $accepted)[]
+          | "unnamed|\(.) (SFTP) is not in sftpGateway.endpoints, which names others: the connectors refuse its files"),
+        ($source | group_by(.env)[] | "\(if .[0].env == "production" then "ok" else "note" end)|files taken in and recorded in \(.[0].env): \(names)"),
+        if $known == "" then empty else
+          # A partner of one environment, and its files in the other: the api refuses each of them.
+          ($source[] | select(.partner != "" and ($byId[.partner].env // .env) != .env)
+            | "problem|\(.label) records in \(.env) the files of \($byId[.partner].name), a partner of \($byId[.partner].env): the api refuses them"),
+          # Live in production, and every file of it in test, or nowhere.
+          ($partner[] | select(.env == "production" and .sends) | . as $p
+            | select([$source[] | select(.env == "production" and .partner == $p.id)] | length == 0)
+            | [$source[] | select(.env != "production") | select(($byId[.partner].name // "") == $p.name)] as $elsewhere
+            | if ($elsewhere | length) > 0
+              then "problem|\($p.name) has a flow enabled in production, and its files go to \($elsewhere[0].env): \($elsewhere | names)"
+              else "note|\($p.name) has a flow enabled in production, and no endpoint or SFTP user that records its files there: does it send them through the api?" end),
+          (select(($outbound | tonumber? // 0) > 0 and ([$source[] | select(.env == "production" and (.partner == "" ))] | length) == 0)
+            | "note|flows to partners are enabled in production, and no endpoint or SFTP user takes in the files of the ERP there: does the ERP send them through the api?")
+        end
+      end' "$connectors" >"$work/found" 2>"$work/jq" || : >"$work/found"
+  clean <"$work/found" >"$work/sources"
+  if [ ! -s "$work/sources" ]; then
+    problem "cannot work out where the files go from $connectors: $(tail -n 1 "$work/jq" | clean | cut -c1-160)"
+  fi
+  while IFS='|' read -r level text; do
+    case "$level" in
+      ok) ok "$text" ;;
+      note) note "$text" ;;
+      unnamed) problem "$text (sftpGateway.endpoints of $connectors)" ;;
+      problem) problem "$text (environment of the endpoint, or sftpGateway.environments, in $connectors)" ;;
+    esac
+  done <"$work/sources"
 fi
 
 # 7. The SFTP gateway, when the stack runs it: keys only, limits, its admin API kept local.
@@ -441,6 +532,11 @@ section "7. SFTP gateway"
 if ! printf '%s\n' "$services" | grep -qx sftp-gateway; then
   note "no SFTP gateway in this stack"
 else
+  case "$stray" in
+    *sftp-gateway*)
+      problem "the SFTP gateway was started with a profile that .env does not name: an upgrade and \`docker compose up\` leave it as it is, with its old image and password. Set COMPOSE_PROFILES=sftp in .env, or remove it if it is no longer used (docs/sftp-gateway.md#running-it-with-compose)"
+      ;;
+  esac
   # Its admin API, whatever the database answers.
   admin=$(compose port sftp-gateway 8080 2>/dev/null || true)
   case "$admin" in

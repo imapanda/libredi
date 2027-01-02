@@ -6,6 +6,12 @@ from what you see. For the meaning of every validation code, see the
 [catalogue of validation errors](validation-errors.md); for the limits of the mapping sandbox, the
 [mapping runner](../packages/mapping/README.md#what-a-mapping-cannot-do).
 
+On an installation, start with `scripts/diagnose.sh`: it checks the services, the database, the
+networks, HTTPS, the SFTP gateway, the endpoints, the disks and the backups, and says what to do about
+each thing it finds ([diagnose an installation](operations.md#diagnose-an-installation)). Still stuck:
+`scripts/support-bundle.sh` makes an archive you can send to someone who helps you, without your
+secrets, your partners' names or their documents ([a support bundle](operations.md#a-support-bundle)).
+
 ## Installing
 
 | You see | Cause | Fix |
@@ -19,6 +25,9 @@ from what you see. For the meaning of every validation code, see the
 | `install: ... exists and is not a Libredi installation` | `--dir` names a folder that holds something else | Choose another `--dir` |
 | `install: Libredi vX (release) is installed in ...` | Another version is installed there | `--upgrade`, with `--backup-recipients` ([install](install.md#upgrades)) |
 | `install: --upgrade backs up first, encrypted` | No key to encrypt the backup to | `--backup-recipients <file>` ([backup](backup.md)), or `--backup-plaintext` |
+| `install: the project ... already runs on this machine` | Another installation, in another folder, has the same Compose project | `--project <name>` for the second one ([install](install.md#the-stack-with-docker-compose)) |
+| `install: the volume ... holds the database of an earlier installation` | Its `.env`, with the passwords of that database, is not in the folder | Put the kept `.env` and `config/` in the folder ([disaster recovery](disaster-recovery.md)); remove the volume only if nothing of it is needed |
+| `install: the database has the migration N, and ... knows them up to M` | An older version, on the database of a newer one | Restore a backup of the older version first ([rolling back](upgrades.md#rolling-back)) |
 | `install: cannot pull the images X.Y.Z` | No outbound HTTPS to `ghcr.io`, or no such release | Check the network and the [releases](https://github.com/imapanda/libredi/releases) |
 | `install: could not check that ... is signed by ...` | No outbound HTTPS to `ghcr.io` or `*.sigstore.dev`, or a file or an image that we did not make: the lines above say which | Open the network and run it again. If the network is open, install nothing and [report it](../SECURITY.md) ([signatures](install.md#signatures)) |
 | `libredi-migrate: services of the version before are still connected` | An upgrade was started without stopping the services; the database has not changed | `docker compose stop api worker connectors`, then start again ([upgrades](upgrades.md#why-the-services-stop)) |

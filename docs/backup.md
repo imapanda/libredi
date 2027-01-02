@@ -41,8 +41,10 @@ with `ghcr.io/imapanda/libredi-postgres:<version>` (the `LIBREDI_VERSION` of the
 - **`libredi-backup.key`** never goes to the server. Keep it in a password manager and on paper in a
   safe: **without it, no backup can be restored.** Give it to `verify-backup.sh` and
   `restore.sh` only when they run.
-- **Rotation**: add the new public key to the file, then remove the old one once you no longer need
-  the backups made with it. Old backups still open with the old private key.
+- **Rotation**: `scripts/rotate.sh backup-key --recipients <file> --add <new public key file>`, which
+  tries the key before the night does; then a backup, checked with the new private key; then
+  `--remove <old public key> --backups <folder>` ([rotations](security-operations.md#rotations)). Old
+  backups still open with the old private key: keep it as long as you keep them.
 - **Post-quantum keys**: since age 1.4 (the image of PostgreSQL from January 2027), `age-keygen`
   makes post-quantum keys (`age1pq1...`, a longer line), and `age` warns each time it encrypts to
   a key made before (`age1...` without `pq`), as `backup.sh` then does: a backup that such a key
@@ -115,9 +117,18 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
   names a folder that does not exist, the backup stops rather than leave it out.
 - **Linux.** The scripts use GNU tools (`stat -c`, `date -d`, `find`), as on the Linux machine the
   stack runs on.
-- **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
+- **S3 archives** are not copied by the script: use the versioning or replication of the bucket, and
+  tell `verify-backup.sh` so with `--no-archive`.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
+
+**A gateway that was tried, then given up**: when its volumes are gone and its database is not, every
+backup is made and says what it lacks, and `verify-backup.sh` refuses it as long as that database has
+partners' accounts. Drop it, if you do not run the gateway any more:
+
+```bash
+docker compose exec postgres dropdb --username=libredi sftpgo
+```
 
 ### At volume
 
@@ -137,7 +148,7 @@ million messages is 9 GB, and nothing there was measured: count on times at leas
 
 ```bash
 scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key
+  --identity ~/libredi-backup.key --max-age 8
 ```
 
 A backup that was never restored is a hope. `verify-backup.sh` restores one into a throwaway
@@ -147,15 +158,24 @@ PostgreSQL of the same image, with no network, removed at the end, and checks:
    checked); the checksums of the files, and that the folder holds no file they do not list; then
    that age decrypts each of them (a cut file fails);
 2. the roles, then the database, restored in one transaction that stops at the first error;
-3. that every archive object has the hash it is named by, and that every object the database refers
-   to (`api.archive_objects`) is in the backup;
+3. that every archive object has the hash it is named by, that none of those `backup.txt` counts was
+   lost on the way, and that every object the database refers to (`api.archive_objects`) is in the
+   backup. A backup made without `--archive` fails here, unless `--no-archive` says that the archive
+   is kept another way; the last line then says that it was not checked;
 4. that the configuration folder unpacks to files and folders only; it says how many flow folders
    it has, whether `connectors.json` is there, and whether its secrets are.
 
 It prints what the backup holds (latest migration, messages by state, archive objects, jobs in the
 queues, the configuration) and exits 1 on any failure. It does not touch the stack, which need not
-run: run it where the private key is, such as the machine the backups are copied to. With
-`--metrics`, it writes the time of the last good check for the alerts below. A run killed before
+run: run it where the private key is, such as the machine the backups are copied to. `--max-age`
+refuses a backup made more than that many days ago: a check of every week would otherwise find the
+same one for ever once the copies stop arriving. Without it, one older than 8 days is said.
+
+It first copies the files of the backup, but the archive, to a folder that only you can write in, and
+checks and restores that copy: nobody can change a file between the two. That folder is in `$TMPDIR`
+(`/var/tmp` by default), and needs their size: set it to a larger disk for a large database. With
+`--metrics`, it writes the time of the last good check, and when that backup was made, for the
+alerts below. A run killed before
 its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.libredi.verify-backup)`.
 
 ## Restore
@@ -163,24 +183,52 @@ its end leaves its container: `docker rm -f $(docker ps -aq --filter label=org.l
 ```bash
 docker compose stop api worker connectors sftp-gateway
 scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-  --identity ~/libredi-backup.key --archive ./data/archive --yes
+  --identity ~/libredi-backup.key --archive ./data/archive --keep-numbering --yes
 docker compose up --wait
 ```
 
-1. **Everything is checked first**: the signature (`--signer`; `--unsigned` restores an unsigned
-   backup, such as one older than signatures, knowingly), the checksums, and that the folder holds
-   no file they do not list (the signature covers that list: a file added beside it is refused,
-   not restored), then every file is decrypted once, and every object of the archive is unpacked
-   beside the archive, by the `tar` of a container that sees nothing else, and checked: only
-   folders and objects at their place, each with the hash it is named by. The wrong key or a
-   damaged or forged backup is refused before anything changes.
+**Say what becomes of the numbering.** The backup takes the counters of interchanges and messages
+(UNB 0020, UNH 0062) back to when it was made. What partners were sent since would be numbered
+again, and a partner takes a reference used twice for a duplicate and drops the new one. So the
+script asks for one of these, and applies it before any service numbers again:
+
+| Option | When |
+| --- | --- |
+| `--keep-numbering` | The database in use is the one that numbered what was sent since: data deleted by mistake, a [rollback](upgrades.md#rolling-back). Each counter goes on from there. Refused when that database is behind the backup: it is another one, of a new machine for example |
+| `--advance-numbering <n>` | That database is lost or damaged: each counter moves `n` past the backup's, more than any partner was sent since ([disaster recovery](disaster-recovery.md#on-the-new-machine), step 4) |
+| `--no-advance` | Nothing was sent to a partner since the backup |
+
+The jobs that waited in the queues when the backup was made are back too, and run again at the
+start: a message that was delivered since is delivered again, under a new reference. Tell the
+partners and the ERP of the period, or look at the messages in flight before you start the worker.
+
+1. **Everything is checked first**, on a copy of the files that only you can write, which is what
+   is restored then (in `$TMPDIR`, `/var/tmp` by default: it needs their size): the signature
+   (`--signer`; `--unsigned` restores an unsigned backup, such as one older than signatures,
+   knowingly), the checksums, and that the folder holds no file they do not list (the signature
+   covers that list: a file added beside it is refused, not restored), then every file is
+   decrypted once, and every object of the archive is unpacked beside the archive, by the `tar` of
+   a container that sees nothing else, and checked: only folders and objects at their place, each
+   with the hash it is named by. The wrong key or a damaged or forged backup is refused before
+   anything changes.
 2. **Without `--yes`**, the script stops there and says what it would do.
 3. **The roles** that are missing are created; a role that exists is not changed.
-4. **The database is replaced** by the one of the backup, in a single transaction
-   (`pg_restore --clean --single-transaction --exit-on-error`), with its owners: if anything fails,
-   the data is left as it was (the roles that were missing stay created). Then the SFTP gateway's,
-   the same way; its host keys replace those of its volume, and its folders are made again. Its
-   volumes must exist (start the gateway once on a new machine) and not be in use.
+4. **The database is replaced** by the one of the backup. It is restored into an empty database
+   beside the one in use, with its owners, then takes its place, with the SFTP gateway's, in one
+   transaction: until then nothing is changed, whatever fails (the roles that were missing stay
+   created), and nothing of the one in use is mixed with the backup's. No service may be connected
+   meanwhile; the script says which is. The gateway's host keys then replace those of its volume,
+   and its folders are made again. Its volumes must exist (start the gateway once on a new machine)
+   and not be in use.
+
+   **What was in use is set aside**, not deleted: `libredi_before_<time>` (and
+   `sftpgo_before_<time>`), on the same server. What came in since the backup can be read there
+   (`docker compose exec postgres psql -U libredi -d libredi_before_<time>`). It takes its room on
+   the disk until you drop it, with the command that the script prints. Backups leave it out.
+
+   When a later step fails (the gateway's volumes, the configuration, the archive), fix the cause
+   and run the same command again, with the same numbering option: it goes on after the databases,
+   which are in place, and names the ones set aside again.
 5. **The configuration folder** gets back the files of the backup, with their modes, which
    replace those of the folder; the others (the `secrets/` you put back, a flow added since) are
    left. Restored as root, the files it wrote are given to the owner of the folder, `LIBREDI_UID`,
@@ -200,12 +248,46 @@ docker compose up --wait
    alone: an object never changes. If one cannot be written, the script says so and fails: run it
    again once the cause is fixed.
 
+**What the backup brings back that you had taken away.** A token revoked since the backup, an SFTP user
+you disabled or whose key you changed, a secret of an endpoint stored again: the restored databases
+hold them as they were that day, and they give access again. At its end, the script compares with the
+databases it set aside and names each of them, with what to do. On a new machine there is nothing to
+compare with: it lists all that gives access, and you look for what you had revoked since the date of
+the backup. Do it before the services start; for a token:
+
+```bash
+docker compose exec postgres psql --username=libredi --dbname=libredi \
+  --command="UPDATE api.tokens SET revoked_at = now() WHERE id = '<id>'"
+```
+
+After a restore, once the stack has started, run `scripts/diagnose.sh`
+([diagnose an installation](operations.md#diagnose-an-installation)): among others, it checks that the
+SFTP gateway presents the host keys that partners pin, and that every endpoint has its secrets back.
+
 To restore on a new machine, follow [disaster recovery](disaster-recovery.md#on-the-new-machine),
 timed by its drill: put the kept `.env`, the `secrets/` (and `alertmanager/`) of the configuration
 folder and the installation's own files in an empty folder; `scripts/install.sh` installs there and
 starts PostgreSQL only, with the other containers created for their volumes; restore with
 `--advance-numbering`, then `docker compose up --wait`. Not the whole stack before the restore:
 its connectors would take partners' files into a database that the restore replaces.
+
+### When the disk has no room for both
+
+The restored databases are written beside those in use. The script stops before it changes anything
+when the disk has less room than it needs: an estimate, from the size of those in use and of the dumps
+(three times them, since they are compressed), and 1 GiB for the journal. `--skip-room-check` goes on
+all the same. Grow the volume, or drop a database set aside by an
+earlier restore. Failing that, once `verify-backup.sh` has shown that the backup restores, give up the
+database in use, for good, and restore into a new one:
+
+```bash
+docker compose down                           # keeps the volumes
+docker volume ls | grep postgres-data         # <project>_postgres-data, libredi_ by default
+docker volume rm libredi_postgres-data        # the database, and the SFTP gateway's: the backup holds both
+docker compose up --detach --wait postgres    # an empty database, and nothing that takes files
+```
+
+Then `restore.sh` as above, with `--advance-numbering <n>`: the counters went with the database.
 
 Backups made before the roles were saved (no `roles.sql`) restore on a cluster that has the roles
 already, such as the one they came from. Backups made before the configuration folder was saved
@@ -229,7 +311,7 @@ And, every week, **on the machine that holds the private key** (with a clone of 
 scripts and the image), check the latest copy:
 
 ```cron
-30 6 * * 1 cd /srv/libredi && scripts/verify-backup.sh "$(ls -d /backups/libredi-* | tail -n 1)" --signer /etc/libredi/backup-signing.key.pub --identity /root/libredi-backup.key --metrics /var/lib/node_exporter/textfile >/dev/null
+30 6 * * 1 cd /srv/libredi && scripts/verify-backup.sh "$(ls -d /backups/libredi-* | tail -n 1)" --signer /etc/libredi/backup-signing.key.pub --identity /root/libredi-backup.key --max-age 8 --metrics /var/lib/node_exporter/textfile >/dev/null
 ```
 
 Its `--metrics` folder must be one that Prometheus scrapes: run node_exporter there too and add
@@ -265,6 +347,7 @@ Two ways, which work together:
 | `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
 | `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
 | `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |
+| `LibrediVerifiedBackupOld` (warning) | The last backup it checked was made more than 9 days ago: no newer one arrives there |
 | `LibrediHostMetricsDown` (warning) | Prometheus cannot reach node_exporter |
 
 The alerts of messages and endpoints (`@libredi/alerts`) are sent by the services themselves; the
