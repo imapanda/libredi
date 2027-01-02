@@ -101,7 +101,7 @@ export function registerAlertTools(tools: Toolbox): void {
         query: { limit: String(input.limit) },
       });
       const more = list.truncated
-        ? " There are more: the oldest are given; resolve them, or raise limit (100 at most)."
+        ? " There are more: the oldest of each kind are given; resolve them, or raise limit (100 at most)."
         : "";
       return result(
         `${list.items.length} incidents in ${input.environment}.${more}\n${untrusted(json(list.items))}`,
