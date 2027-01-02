@@ -1097,9 +1097,7 @@ describe("endpoint connection test", () => {
       screen.queryByRole("heading", { name: "Connection test of “retailer sftp”" }),
     ).toBeNull();
     expect(screen.queryByText(/not whether the partner can log in/)).toBeNull();
-    await user.click(
-      screen.getByRole("button", { name: "Test the connection to “partner drop”" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Test the connection to “partner drop”" }));
     expect(await screen.findByText(/not whether the partner can log in/)).toBeTruthy();
   });
 

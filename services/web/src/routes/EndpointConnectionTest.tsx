@@ -83,9 +83,7 @@ export function EndpointConnectionTest({
         {t("endpointTest.title", { name: endpoint.name })}
       </h2>
       <p className="hint">{t("endpointTest.hint")}</p>
-      {endpoint.kind === "sftp-folder" && (
-        <p className="hint">{t("endpointTest.gatewayHint")}</p>
-      )}
+      {endpoint.kind === "sftp-folder" && <p className="hint">{t("endpointTest.gatewayHint")}</p>}
       {writable && (
         <label>
           <input
