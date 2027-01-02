@@ -25,6 +25,18 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+var t0 = time.Date(2030, 10, 15, 8, 30, 0, 0, time.UTC)
+
+// writeAt writes a file as if at that time: two writes of a test may be within one tick of the
+// file system's clock.
+func writeAt(t *testing.T, path, content string, at time.Time) {
+	t.Helper()
+	write(t, path, content)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func read(t *testing.T, a archive.Archive, ref archive.Ref) string {
 	t.Helper()
 	r, err := a.Get(t.Context(), ref)
@@ -51,13 +63,13 @@ func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
 			w := &Watcher{Config: Config{Dir: dir, Pickup: pickup}, Archive: a, Leases: &lease.Memory{}, Owner: "r1",
 				Deliver: func(_ context.Context, r Received) error {
 					if delivered = append(delivered, read(t, a, r.Ref)); len(delivered) == 1 {
-						write(t, p, "second export")
+						writeAt(t, p, "second export, half", t0.Add(time.Minute))
 					}
 					return nil
 				}}
-			write(t, p, "first export")
+			writeAt(t, p, "first export", t0)
 			if pickup == PickupMarker {
-				write(t, p+".ok", "")
+				writeAt(t, p+".ok", "", t0)
 			} else if _, err := w.Scan(t.Context()); err != nil { // first sighting
 				t.Fatal(err)
 			}
@@ -66,6 +78,16 @@ func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
 			}
 			if !slices.Contains(files(t, dir), "despatch.csv") {
 				t.Fatalf("the folder holds %v: the second export left it unread", files(t, dir))
+			}
+			// Still being written: the marker of the first export, or a first sight of its size, says
+			// nothing of it.
+			if _, err := w.Scan(t.Context()); len(delivered) != 1 ||
+				(pickup == PickupMarker) != (err != nil && strings.Contains(err.Error(), "left until the marker is written again")) {
+				t.Fatalf("delivered %q, %v; want the half-written export left", delivered, err)
+			}
+			writeAt(t, p, "second export", t0.Add(2*time.Minute))
+			if pickup == PickupMarker {
+				writeAt(t, p+".ok", "", t0.Add(2*time.Minute))
 			}
 			for range 2 { // seen, then stable
 				if _, err := w.Scan(t.Context()); err != nil {

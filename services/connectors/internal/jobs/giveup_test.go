@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,6 +126,84 @@ func TestConsumerStopsAHandlerWhoseLeaseCouldNotBeRenewed(t *testing.T) {
 				return runs.Load() == 2 && s.Depth == 0 && s.InFlight == 0
 			})
 		})
+	}
+}
+
+// hanging is a queue whose first renewal of each job, or every one, never answers: its connection
+// is lost, or the database is away.
+type hanging struct {
+	*Memory
+	always bool
+	mu     sync.Mutex
+	asked  map[string]int // renewals, by job
+}
+
+func (q *hanging) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	q.mu.Lock()
+	q.asked[c.ID]++
+	first := q.asked[c.ID] == 1
+	q.mu.Unlock()
+	if q.always || first {
+		<-ctx.Done()
+		return false, ctx.Err()
+	}
+	return q.Memory.Extend(ctx, c, lease)
+}
+
+// A renewal that never answers ends with the lease, and nothing more is asked for then: the
+// handler is stopped there, and not a heartbeat later, when another replica may send the file too.
+// Many jobs, as the end of the renewal and of the lease come at the same moment.
+func TestConsumerStopsEveryHandlerAtTheEndOfItsLease(t *testing.T) {
+	const jobs, lease = 40, 1500 * time.Millisecond
+	q := &hanging{Memory: &Memory{}, always: true, asked: map[string]int{}}
+	for range jobs {
+		send(t, q, `{}`)
+	}
+	var stopped atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, jc JobContext) error {
+		if jc.Attempt == 1 {
+			<-ctx.Done()
+			stopped.Add(1)
+		}
+		return ctx.Err()
+	}, func(o *Options) { o.Concurrency, o.Lease, o.Heartbeat = jobs, lease, lease/3 })
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "every handler stopped", func() bool { return stopped.Load() == jobs })
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for id, asked := range q.asked {
+		if asked != 1 { // asked at a third of the lease, for as long as the lease had left
+			t.Errorf("job %s: %d renewals asked for, want one: its handler went on past its lease", id, asked)
+		}
+	}
+}
+
+// One renewal lost with its connection, by a database that answers the next ones, stops nothing.
+func TestConsumerRenewsAgainAfterARenewalThatNeverAnswered(t *testing.T) {
+	const jobs, lease = 40, 3 * time.Second
+	q := &hanging{Memory: &Memory{}, asked: map[string]int{}}
+	for range jobs {
+		send(t, q, `{}`)
+	}
+	var runs, cancelled atomic.Int32
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		runs.Add(1)
+		select {
+		case <-ctx.Done():
+			cancelled.Add(1)
+		case <-time.After(lease * 5 / 4): // a delivery longer than the lease
+		}
+		return ctx.Err()
+	}, func(o *Options) { o.Concurrency, o.Lease, o.Heartbeat = jobs, lease, lease/3 })
+	c.Start()
+	defer c.Stop(time.Second)
+	eventually(t, "every delivery completed", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return s.Depth == 0 && s.InFlight == 0
+	})
+	if runs.Load() != jobs || cancelled.Load() != 0 {
+		t.Fatalf("%d runs for %d jobs, %d cancelled; want each delivery once", runs.Load(), jobs, cancelled.Load())
 	}
 }
 

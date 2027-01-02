@@ -488,8 +488,20 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, 
 			default:
 			}
 			sent := time.Now()
-			// A database that stops answering must not hold a renewal past the end of the lease.
-			tryCtx, cancel := context.WithTimeout(ctx, max(ends.Sub(sent), c.o.Heartbeat))
+			c.mu.Lock()
+			succeeded := r.succeeded
+			c.mu.Unlock()
+			limit := max(c.o.Lease/3, time.Second) // as any statement: one that is lost leaves time for the next
+			if !succeeded {
+				if !sent.Before(ends) {
+					// A renewal that never answered ended with the lease: this tick and the timer are
+					// both ready, and select took the tick.
+					expired.Reset(0)
+					continue
+				}
+				limit = min(limit, ends.Sub(sent))
+			}
+			tryCtx, cancel := context.WithTimeout(ctx, limit)
 			kept, err := c.o.Queue.Extend(tryCtx, r.job.Claim, c.o.Lease)
 			cancel()
 			if err != nil {
