@@ -17,6 +17,7 @@ import {
   type Flows,
   type InterchangeKey,
   MappingFailed,
+  type MessageRead,
   type MessageStore,
   type OutputFile,
   type PartnerIdentifier,
@@ -70,6 +71,17 @@ export class MemoryMessageStore implements MessageStore {
       sizes: Record<string, number>;
     }[]
   >();
+
+  /** The flow that reads a message, by its type, when it is not the one the message has (tests). */
+  readonly routes = new Map<string, string>();
+
+  async route(_client: unknown, id: string, { type }: MessageRead): Promise<string> {
+    const message = this.messages.get(id);
+    if (message === undefined) return "";
+    const flowId = message.replayOf === undefined ? this.routes.get(type) : undefined;
+    if (flowId !== undefined) this.messages.set(id, { ...message, flowId });
+    return flowId ?? message.flowId;
+  }
 
   async setDocuments(
     _client: unknown,

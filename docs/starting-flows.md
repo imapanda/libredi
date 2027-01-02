@@ -63,6 +63,26 @@ A partner that answers nothing, by agreement, or answers with an APERAK, which L
 read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
 for an answer.
 
+## Which flow a file runs
+
+**Inbound**, the message decides. A partner sends its orders and its invoices through one endpoint:
+give each type a flow, all with that source endpoint (or none, for any). The worker reads the type,
+the version and the association assigned code of the first message (UNH), and runs the enabled flow
+of the partner that reads them:
+
+- the one of that association code, else the one that names none, else the only flow of the type and
+  version (with two, both of other codes, the message keeps the flow it had at its reception);
+- when none reads it, the flow the message had at its reception, which fails it with
+  `UNEXPECTED_MESSAGE` and says what it reads instead (`FLOW_NOT_CONFIGURED` when it had none). A
+  file holds messages of one type: one that mixes them fails whole, the same way.
+
+A file that a partner sends to the api itself, through no endpoint, may run any of its flows. The
+message keeps its flow, in its history and for its replays: a file that failed before its flow was
+there is sent again by the partner, or replayed with the flow you name when it had none.
+
+**Outbound**, an ERP file does not say which flow it is for: give each outbound flow a source
+endpoint of its own.
+
 ## From a reference flow to yours
 
 1. **Copy the folder** of the closest reference flow, and give the flow and its mappings their

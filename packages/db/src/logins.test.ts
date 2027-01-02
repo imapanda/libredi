@@ -1,7 +1,11 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  changedMeanwhile,
+  connectionsOf,
   ensureLogins,
+  GATEWAY_SHARE,
+  LOGIN_SHARE,
   type Login,
   LoginError,
   loginsFromEnv,
@@ -51,6 +55,26 @@ describe("loginsFromEnv", () => {
   });
 });
 
+describe("connectionsOf", () => {
+  it("leaves room for the others whatever the size of the server, and a few to each", () => {
+    // max_connections 200 and 100, less the 3 of a superuser.
+    expect(connectionsOf(197, LOGIN_SHARE)).toBe(147);
+    expect(connectionsOf(97, LOGIN_SHARE)).toBe(72);
+    expect(connectionsOf(197, GATEWAY_SHARE)).toBe(19);
+    // Never so few that a replica cannot start while another stops.
+    expect(connectionsOf(20, GATEWAY_SHARE)).toBe(10);
+  });
+});
+
+describe("changedMeanwhile", () => {
+  it("knows a role that another installation of the server changed at the same moment", () => {
+    const error = (code: string, message: string) => Object.assign(new Error(message), { code });
+    expect(changedMeanwhile(error("XX000", "tuple concurrently updated"))).toBe(true);
+    expect(changedMeanwhile(error("XX000", "cache lookup failed for role 7"))).toBe(false);
+    expect(changedMeanwhile(error("42501", "permission denied to alter role"))).toBe(false);
+  });
+});
+
 describe("scramVerifier", () => {
   it("writes the verifier of RFC 5802 in the format PostgreSQL stores", () => {
     const salt = Buffer.from("0123456789abcdef");
@@ -75,10 +99,18 @@ describe("scramVerifier", () => {
 describe.skipIf(TEST_DATABASE_URL === "")("ensureLogins, on PostgreSQL", () => {
   let database: TestDatabase | undefined;
   const roles: string[] = [];
+  const databases: string[] = [];
   afterEach(async () => {
     if (database !== undefined) {
       await withClient(database.url, async (client) => {
-        for (const role of roles.splice(0)) await client.query(`DROP ROLE IF EXISTS ${role}`);
+        for (const name of databases.splice(0)) {
+          await client.query(`DROP DATABASE IF EXISTS ${name}`);
+        }
+        // The last made first: one may have been granted by the one before it.
+        for (const role of roles.splice(0).reverse()) {
+          await client.query(`DROP OWNED BY ${role} CASCADE`).catch(() => undefined);
+          await client.query(`DROP ROLE IF EXISTS ${role}`);
+        }
       });
       await database.drop();
     }
@@ -155,6 +187,105 @@ describe.skipIf(TEST_DATABASE_URL === "")("ensureLogins, on PostgreSQL", () => {
     });
     expect(flags).toEqual({ rolcreaterole: false, rolcreatedb: false, rolcanlogin: true });
     expect(await withClient(loginUrl(login), async () => "connected")).toBe("connected");
+  });
+
+  /** A gateway of this test only: a role, and the database of its name that it owns. */
+  const testGateway = async (owns: boolean): Promise<string> => {
+    const name = `libredi_test_gateway_${randomBytes(4).toString("hex")}`;
+    await withClient(database?.url ?? "", async (client) => {
+      await client.query(`CREATE ROLE ${name}`);
+      if (owns) await client.query(`CREATE DATABASE ${name} OWNER ${name}`);
+    });
+    databases.push(name);
+    roles.push(name);
+    return name;
+  };
+  const limitsOf = (role: string) =>
+    withClient(database?.url ?? "", async (client) => {
+      const { rows } = await client.query<{ most: number; settings: string[] | null }>(
+        "SELECT rolconnlimit AS most, rolconfig AS settings FROM pg_roles WHERE rolname = $1",
+        [role],
+      );
+      return rows[0];
+    });
+
+  it("gives each login and the gateway a share of the connections, and an end to a transaction left open", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    const gateway = await testGateway(true);
+    const usable = await withClient(database.url, async (client) => {
+      const { rows } = await client.query<{ n: number }>(
+        `SELECT current_setting('max_connections')::int
+            - current_setting('superuser_reserved_connections')::int
+            - current_setting('reserved_connections')::int AS n`,
+      );
+      return rows[0]?.n as number;
+    });
+    const shares = {
+      [login.role]: connectionsOf(usable, LOGIN_SHARE),
+      [gateway]: connectionsOf(usable, GATEWAY_SHARE),
+    };
+    expect(await ensureLogins(database.url, [login], gateway)).toEqual({ connections: shares });
+    for (const [role, most] of Object.entries(shares)) {
+      expect(await limitsOf(role)).toEqual({
+        most,
+        settings: ["idle_in_transaction_session_timeout=10min"],
+      });
+    }
+    // The services ask for a time of their own, which wins.
+    const own = new URL(loginUrl(login));
+    own.searchParams.set("options", "-c idle_in_transaction_session_timeout=240000");
+    const shown = await withClient(own.toString(), async (client) => {
+      const { rows } = await client.query("SHOW idle_in_transaction_session_timeout");
+      return rows[0];
+    });
+    expect(shown).toEqual({ idle_in_transaction_session_timeout: "4min" });
+  });
+
+  it("leaves alone a role of the gateway's name that owns no database of that name", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    const stranger = await testGateway(false);
+    const done = await ensureLogins(database.url, [login], stranger);
+    expect(Object.keys(done.connections)).toEqual([login.role]);
+    expect(await limitsOf(stranger)).toEqual({ most: -1, settings: null });
+  });
+
+  it("says so when it may not change the gateway's role, and sets the logins all the same", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    const gateway = await testGateway(true);
+    // The owner of a managed server: it creates roles, and has no power over another's.
+    const owner = testLogin(PASSWORD);
+    await withClient(database.url, async (client) => {
+      await client.query(`CREATE ROLE ${owner.role} LOGIN CREATEROLE PASSWORD '${PASSWORD}'`);
+      await client.query(`GRANT libredi_api TO ${owner.role} WITH ADMIN OPTION`);
+    });
+    const done = await ensureLogins(loginUrl(owner), [login], gateway);
+    expect(done.unlimited).toBe(gateway);
+    expect(Object.keys(done.connections)).toEqual([login.role]);
+    expect(await limitsOf(gateway)).toEqual({ most: -1, settings: null });
+    expect((await limitsOf(login.role))?.most).toBe(done.connections[login.role]);
+  });
+
+  it("refuses the connection past the share of a login, and leaves the others theirs", async () => {
+    database = await freshDatabase();
+    await migrate({ connection: database.url });
+    const login = testLogin(PASSWORD);
+    const other = testLogin(PASSWORD);
+    await ensureLogins(database.url, [login, other]);
+    await withClient(database.url, (client) =>
+      client.query(`ALTER ROLE ${login.role} CONNECTION LIMIT 1`),
+    );
+    await withClient(loginUrl(login), async () => {
+      expect(await sqlState(() => withClient(loginUrl(login), async () => undefined))).toBe(
+        "53300",
+      );
+      expect(await withClient(loginUrl(other), async () => "connected")).toBe("connected");
+    });
   });
 
   it("changes nothing when a group is missing: the migrations come first", async () => {

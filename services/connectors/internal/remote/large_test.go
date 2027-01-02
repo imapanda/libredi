@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -397,5 +400,40 @@ func TestPollGoesOnAfterTheLastFileItTook(t *testing.T) {
 func TestFTPSizesStayWithinInt64(t *testing.T) {
 	if size(math.MaxUint64) != math.MaxInt64 || size(42) != 42 {
 		t.Fatal("size")
+	}
+}
+
+// buggy is an archive whose files meet a bug when they are read.
+type buggy struct{ archive.Archive }
+
+type buggyFile struct{ io.Reader }
+
+func (buggyFile) Read([]byte) (int, error) { panic("a bug") }
+func (buggyFile) Close() error             { return nil }
+
+func (b buggy) Get(context.Context, archive.Ref) (io.ReadCloser, error) { return buggyFile{}, nil }
+
+// A bug in the middle of an upload leaves neither the upload, which waits for its next bytes, nor the
+// session behind.
+func TestAnUploadThatMeetsABugLeavesNothingBehind(t *testing.T) {
+	cfg := startFTPSOn(t, afero.NewMemMapFs())
+	p := &Pusher{Dial: dialer(t, cfg), Dir: "/", Archive: buggy{&archive.Memory{}}}
+	before := runtime.NumGoroutine()
+	for range 5 {
+		var bug *obs.PanicError
+		err := obs.Caught(func() error {
+			_, err := p.Push(t.Context(), "orders.edi", archive.Ref(strings.Repeat("a", 64)))
+			return err
+		})
+		if !errors.As(err, &bug) {
+			t.Fatalf("%v, want the bug", err)
+		}
+	}
+	// The server's own goroutines end after the client's.
+	for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > before+2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			stacks := make([]byte, 64<<10)
+			t.Fatalf("%d goroutines left behind\n%s", runtime.NumGoroutine()-before, stacks[:runtime.Stack(stacks, true)])
+		}
 	}
 }

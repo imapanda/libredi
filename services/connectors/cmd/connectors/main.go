@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -87,6 +88,10 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 		}
 		return 0
 	}
+
+	// What the libraries log by themselves goes with our lines, without what it quotes.
+	log.SetFlags(log.Lshortfile)
+	log.SetOutput(obs.LibraryLog(logger))
 
 	if len(args) > 0 && args[0] == "rewrap-secrets" {
 		return rewrapSecrets(getenv, logger)
@@ -219,7 +224,7 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 	}
 	// SFTPGo's upload hook, when the configuration names it.
 	mux.Handle("/", svc.Handler(server.New(name)))
-	front.Open(mux, svc.Checks())
+	front.Open(server.Guarded(mux, logger), svc.Checks())
 
 	ran := make(chan struct{})
 	go func() {
