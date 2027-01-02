@@ -134,6 +134,11 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
    `endpoint-secret.set` (a destination or a credential changed: check each against what the
    partner gave you), `flow.promote`, `message.replay` and `message.receive` (files it posted).
 
+   Reads leave no entry there. The access log of the proxy has them by address, without the token:
+   take the addresses of the changes' times, and see what else they asked for (`docker compose logs
+   --no-log-prefix proxy-tls`, [the access log](operations.md#before-exposing-the-stack)). Copy it
+   first: it holds 100 MB at most, then starts over.
+
 3. **An admin token**: list every token, and revoke those nobody can account for. Check the
    endpoints of production one by one: host, user, folder.
 4. **Tell** the token's user; tell partners only if a file or a destination of theirs was touched.

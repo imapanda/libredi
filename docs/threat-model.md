@@ -297,7 +297,8 @@ without a gap has none known today. What is said of AS2 holds when it is switche
 
 | | Threat | Mitigation | Gap |
 | --- | --- | --- | --- |
-| S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421; `Origin` check of the MCP server (#334) | |
+| S | A web page reaches the local stack through DNS rebinding | Host allow-list, HTTP 421, on the HTTP and HTTPS ports of the `tls` profile too; `Origin` check of the MCP server (#334) | |
+| R | Nobody can tell who read, or who tried tokens | An access log of both proxies, by client address, without headers nor query ([operations](operations.md#before-exposing-the-stack)); changes are in the audit log, by token | The log does not name the token; it holds 100 MB, unless a collector keeps it |
 | T, E | A known vulnerability of the proxy image | Built from Caddy's sources, pinned, scanned in CI (#346) | |
 | I | TLS is missing or weak once exposed | Loopback only by default; the `tls` profile (#309); TLS 1.2 and 1.3 only (Caddy's defaults); HSTS for a real domain, a year, no `includeSubDomains` (#396) | Run the checks of `docs/operations.md` on the pilot's domain |
 | D | Floods of requests or slow clients | Requests per client address at the proxy (counted from the right of `X-Forwarded-For`, only from trusted fronts, then passed alone to the api), timeouts for headers, bodies and idle connections, sizes of headers and bodies (#396); connections open at once, in all, and per address on the `tls` profile, where the next one is closed before TLS (`infra/caddy/connlimit`); requests per address and per token in the api; container limits (#306) | Many addresses together (a botnet) can take all the connections: that needs a front with DDoS protection. Behind the plain proxy, the connections of each client are the front's to limit |

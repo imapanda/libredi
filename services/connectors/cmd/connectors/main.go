@@ -62,12 +62,7 @@ func main() {
 //	                         the current key of LIBREDI_SEAL_PRIVATE_KEYS (2: not set or bad)
 //	connectors               serves until SIGTERM or SIGINT, then drains and exits
 func run(args []string, getenv func(string) string, stdout io.Writer) int {
-	level, levelErr := obs.LevelFromEnv(getenv)
-	logger := obs.NewLogger(name, stdout, level)
-	if levelErr != nil {
-		logger.Error("invalid configuration", "error", levelErr.Error())
-		return 2
-	}
+	logger := obs.NewLogger(name, stdout, obs.LevelFromEnv(getenv))
 
 	port, err := config.PortFromEnv(getenv)
 	if err != nil {

@@ -126,14 +126,17 @@ openssl s_client -connect edi.example.org:443 -servername edi.example.org </dev/
 openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # must fail
 ```
 
-- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
-  suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
-  for example) should show the same.
-- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`),
-  never for `localhost`, and without `includeSubDomains` or `preload`: the other names of your
-  domain are not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that
-  name until `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain
-  up.
+- **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, cipher suites with
+  forward secrecy and authenticated encryption, certificates renewed well before they expire.
+  `scripts/check-proxy.sh` checks the versions, the suites and a certificate obtained over port 80
+  (from a test authority); an external test of the server (SSL Labs' for example) should show the
+  same.
+- **One name.** The `tls` profile answers `LIBREDI_DOMAIN` only: plain HTTP sends it to HTTPS, and a
+  request for any other host gets 421, on both ports.
+- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
+  for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
+  not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
+  `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
 - **Who the client is.** The proxy counts requests by client address, and passes that address,
   alone, to the api in `X-Forwarded-For`. The `tls` profile takes the address of the connection.
   The plain proxy is behind your own front (a tunnel, a reverse proxy): it believes the
@@ -153,12 +156,37 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
   `Permissions-Policy`, no `Server`; a `Content-Security-Policy` that lets nothing run on the JSON
   of the api and of the MCP server, while the console keeps its own.
 
+**The access log.** Both proxies write a JSON line for each request (`docker compose logs proxy-tls`,
+`"logger":"http.log.access"`): the address of the client (`client_ip`), the time, the method, the
+path (its first 512 characters), the status, the size and the duration; the requests it refuses or
+sends to HTTPS too. Never its headers, so no token, and never the query of
+its address, which can hold what someone searched for; the health checks are left out. It answers
+what the [audit log](security-operations.md#when-something-leaks) does not: who read, and who tried.
+For example, the addresses whose requests were refused (401, 403), and how many:
+
+```bash
+docker compose logs --no-log-prefix proxy-tls | grep http.log.access |
+  jq -r 'select(.status == 401 or .status == 403) | "\(.request.client_ip) \(.status)"' |
+  sort | uniq -c | sort -rn | head
+```
+
+Requests over the limit of their address (429) have a line of their own, with that address (`key`):
+`docker compose logs proxy-tls | grep "rate limit exceeded"`. At most 20 are written every 10
+seconds, so that a client that sends thousands does not push the other lines out; while one does,
+the refusals of another client may be missing.
+
+An address of a client is personal data. The log is bounded by its size (5 files of 20 MB, like the
+other services'), not by time: on a quiet installation, it goes back months or years. If you must
+not keep addresses that long, send the logs to a collector that forgets them in time, and lower
+`max-size` of the proxies in `compose.override.yaml`.
+
 The limits, each set in `.env` (empty: the default). A refused request gets a problem document
 (`application/problem+json`), like the api's own errors.
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56), every path; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_RATE_EVENTS`, `_WINDOW` | `100`, `5s` | Requests per client address at the proxy (IPv6: per /56) for `/api`, `/mcp` and `/as2`; then 429 with `Retry-After` |
+| `LIBREDI_PROXY_CONSOLE_RATE_EVENTS` | `200` | The same, in the same window, for everything else: the console's page and its files |
 | `LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS` | `200` | Connections open at once from one address (IPv6: per /56), on the `tls` profile; the next one is closed |
 | `LIBREDI_PROXY_CONNECTIONS` | `2000` | Connections open at once in all, on each proxy: about 40 KiB each before a request is in, of its 256 MiB |
 | `LIBREDI_PROXY_HEADER_TIMEOUT` | `10s` | Sending the headers (slowloris) |
@@ -184,12 +212,10 @@ The limits, each set in `.env` (empty: the default). A refused request gets a pr
 
 A token is limited only once the api has checked it, never at the proxy: a limit there would count
 by a header anyone can make up, and every made-up token would take memory. Each address the proxy
-counts takes about 2.5 KiB for ten seconds (more with a larger `LIBREDI_PROXY_RATE_EVENTS`): its
-256 MiB hold tens of thousands of addresses at once. The proxy logs each refusal
-(`docker compose logs proxy | grep "rate limit exceeded"`, with the address as `key`; the log is
-rotated at 5 files of 10 MB), and the api
-each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran out of
-time is not cancelled: a change it asked for may still complete, so check before retrying it.
+counts takes up to about 7.5 KiB for ten seconds (24 bytes for each request the two limits allow):
+its 256 MiB hold tens of thousands of addresses at once. The proxy logs its refusals (above), and
+the api each route that ran out of time (`"msg":"route timed out"`, with the route). A route that ran
+out of time is not cancelled: a change it asked for may still complete, so check before retrying it.
 
 A browser opens one connection, or six over HTTP/1.1, and a program as many as it sends requests at
 once: 200 leave room for an office behind one address. Behind the plain proxy, the connections come
@@ -199,6 +225,16 @@ of the clients of the `tls` profile (IPv6 clients above, rootless Docker), they 
 address of a client. A proxy that closes connections says so, with the address and how many, in one
 line every 10 seconds at most: `docker compose logs proxy-tls | grep "too many connections"`. To
 raise `LIBREDI_PROXY_CONNECTIONS`, raise the memory of the proxies in `compose.override.yaml` too.
+
+**An office behind one address.** The people of an office, or of a VPN, usually share one public
+address, and so these limits. Opening the console takes up to 11 requests to the api the first
+time, 3 to 5 for each page after: about ten people may open it in the same five seconds, as they do
+after an alert sent to all of them. Beyond, the console sends its calls again after the delay, and
+whoever opens or reloads it gets a page that tries again by itself. For a larger team behind one
+address, count 11 requests for each person who may open it at once: 400 for 35 people in
+`LIBREDI_PROXY_RATE_EVENTS`, and as many in `LIBREDI_PROXY_CONSOLE_RATE_EVENTS`; the api's own limit
+per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) then counts too. A refusal in the proxy's log names
+the limit that was reached (`zone`: `per_address`, or `console_per_address`).
 
 ## How the containers run
 
@@ -213,6 +249,8 @@ fails in CI for one that does not:
 | System calls | Docker's default seccomp profile (unless the daemon sets another), AppArmor where the host has it (SELinux hosts use their own policy); no host namespace | |
 | Limits | Memory (and as much swap), CPU, processes | One service cannot take the machine |
 | Health | A health check, in `compose.yaml` or in the image | `docker compose up --wait` and `ps` say what is wrong |
+| Stop and restart | 20 s to end the work in hand, a minute for PostgreSQL; started again after a crash, a limit reached or a restart of the machine | A killed PostgreSQL goes through its journal at the next start |
+| Out of memory | When the machine itself has none left, the kernel ends a service before PostgreSQL (`oom_score_adj`) | The limits add up to more than a 4 GiB machine has; a service starts again by itself, and its jobs are taken again |
 
 Docker 20.10 and later already set `ip_unprivileged_port_start=0` in the network namespace of a
 container; `compose.yaml` sets it on the proxies anyway, so that it holds on any engine.
@@ -509,10 +547,10 @@ docker compose logs -f worker connectors            # follow several
 
 - **Logs are customer data** ([ADR 14](adr/0014-what-errors-logs-and-alerts-quote.md)): they name
   partners and messages. An error is logged by its name, code and position; its text, which can
-  quote the file, is in the console. Compose keeps at most five files of 20 MB per container (of
-  10 MB for the proxies); ship them elsewhere only to a place kept as safely, and no longer than
-  the messages.
-  `LOG_LEVEL=debug` adds the text of errors: turn it on to find a bug, and off after.
+  quote the file, is in the console. Compose keeps at most five files of 20 MB per container; ship
+  them elsewhere only to a place kept as safely, and no longer than the messages.
+  `LIBREDI_LOG_LEVEL=debug` in `.env`, then `docker compose up --detach --wait`, adds the text of
+  errors: turn it on to find a bug, and off after. It takes `debug`, `info`, `warn` or `error`.
 
 - Since #277, every line of every service that handles a message carries its
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
@@ -1210,7 +1248,7 @@ data is removed.
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
-| Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
+| Logs of the containers | 100 MB per container: 5 files of 20 MB | Docker, the oldest file first (`logging` in `compose.yaml`) |
 | Backups | As your schedule keeps them | Your clean-up ([backup](backup.md#schedule)): a backup still holds what retention removed after it was made |
 | API tokens | Expired and revoked ones stay listed | Nothing: they no longer open anything |
 

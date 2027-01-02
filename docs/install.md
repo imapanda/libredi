@@ -188,6 +188,9 @@ does.
 - **What it publishes**: the TCP ports 80 and 443, on `LIBREDI_TLS_BIND` (`127.0.0.1` unless
   `--domain` set it). HTTP/3 is off.
 - **Only that name**: it answers to `LIBREDI_DOMAIN` and to nothing else (421).
+- **Give the address with `https://`** to people, programs and partners. Plain HTTP is only sent to
+  HTTPS, and what a client put in that first request, its token included, has already crossed the
+  network in clear: replace such a token ([a leaked token](security-operations.md#a-leaked-api-token)).
 - **Certificates** are kept in the volume `libredi_caddy-data`: delete it and the next start asks
   Let's Encrypt again, which limits how many certificates a domain gets per week.
 - **E-mail and staging**: `--email` writes `tls-extra.caddy` and points `LIBREDI_TLS_EXTRA` to it.

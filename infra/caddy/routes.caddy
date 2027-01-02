@@ -21,6 +21,10 @@
 		# The service counts requests by the client address this proxy found, not by the chain the
 		# client or a front may have sent (the api believes this proxy, on the private network).
 		header_up X-Forwarded-For {client_ip}
+		# What a front or a client says of the name and the scheme it used goes no further: the name
+		# is the one of Host, which the routes below check, and no service asks for the scheme.
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
 		transport http {
 			# A replica that was stopped keeps its name for up to 5 s, and its address no longer
 			# answers at all. The services are on the same machine, where a connection takes far less
@@ -48,6 +52,8 @@
 		lb_try_duration 3s
 		lb_try_interval 250ms
 		header_up X-Forwarded-For {client_ip}
+		header_up -X-Forwarded-Host
+		header_up -X-Forwarded-Proto
 		transport http {
 			dial_timeout 500ms
 			keepalive off
@@ -71,42 +77,95 @@
 	}
 }
 
-(libredi) {
-	# Requests per client address (#396), on every path and host name, before the routes:
-	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW, then 429 with Retry-After. IPv6
-	# addresses count by /56, the block one customer site usually has, so that a /48 is 256
-	# counters and not 65,536. There is no limit per token here: it would count by a header anyone
-	# can make up, and every made-up token would take memory. The api limits each token once it
-	# has checked it.
+# What every site of both proxies does with a request, whatever it answers: writes it in the access
+# log, counts it against its client, and sends its own errors as the api does.
+(every-request) {
+	# The access log: every request but the health checks below and those refused for their number,
+	# which have a line of their own. What it keeps of each is in the global options of both
+	# Caddyfiles.
+	log
+
+	# Requests per client address (#396), on every path and host name, before the routes, then 429
+	# with Retry-After: those of the api, of the MCP server and of the AS2 gateway,
+	# LIBREDI_PROXY_RATE_EVENTS within LIBREDI_PROXY_RATE_WINDOW; and apart,
+	# LIBREDI_PROXY_CONSOLE_RATE_EVENTS, everything else, which is the console's page and its files, a
+	# dozen at a first visit and answered from memory: the people of one office share an address, and
+	# open it together (#881). IPv6 addresses count by /56, the block one customer site usually has,
+	# so that a /48 is 256 counters and not 65,536. There is no limit per token here: it would count
+	# by a header anyone can make up, and every made-up token would take memory. The api limits each
+	# token once it has checked it.
 	rate_limit {
 		zone per_address {
+			match {
+				path /api/* /mcp/* /as2 /as2/*
+			}
 			key {client_ip}
 			events {$LIBREDI_PROXY_RATE_EVENTS:100}
+			window {$LIBREDI_PROXY_RATE_WINDOW:5s}
+			ipv6_prefix 56
+		}
+		zone console_per_address {
+			match {
+				not path /api/* /mcp/* /as2 /as2/*
+			}
+			key {client_ip}
+			events {$LIBREDI_PROXY_CONSOLE_RATE_EVENTS:200}
 			window {$LIBREDI_PROXY_RATE_WINDOW:5s}
 			ipv6_prefix 56
 		}
 		# Otherwise the module keeps metrics per key, that is per client address: memory that grows
 		# with every new client, for metrics that nothing reads (the admin endpoint is off).
 		disable_metrics
-		# Each refusal is logged with the client address it counted, not only the connection's.
+		# A refusal is logged with the client address it counted, not only the connection's.
 		log_key
-		# The addresses whose window is over are forgotten this often. Each address holds a counter
-		# of LIBREDI_PROXY_RATE_EVENTS times 24 bytes (2.4 KiB by default) until then.
+		# The addresses whose window is over are forgotten this often. Each address holds, until then,
+		# 24 bytes for each request a zone allows: 2.4 KiB and 4.8 KiB by default.
 		sweep_interval 5s
 	}
 
 	# An error of the proxy itself (a limit, a service that does not answer) is a problem document
-	# (RFC 9457), as the api's errors are, with the same headers as any other answer.
+	# (RFC 9457), as the api's errors are, with the same headers as any other answer. Who opens or
+	# reloads the console in a browser gets a page instead, which asks for the console again.
 	handle_errors {
+		@counted expression {err.status_code} == 429
+		log_skip @counted
 		import security-headers
-		map {err.status_code} {problem_detail} {
-			429 "Too many requests from this address. Retry after the delay of the Retry-After header."
-			413 "The body of the request is larger than this route accepts."
-			default "The proxy could not pass the request on. Retry later."
+		@page {
+			method GET HEAD
+			header Accept *text/html*
+			not path /api/* /mcp/* /as2 /as2/*
+			expression {err.status_code} in [429, 502, 503, 504]
 		}
-		header Content-Type "application/problem+json; charset=utf-8"
-		respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"{problem_detail}"}` {err.status_code}
+		handle @page {
+			header Content-Type "text/html; charset=utf-8"
+			header Cache-Control no-store
+			respond <<HTML
+				<!doctype html>
+				<html lang="en">
+				<meta charset="utf-8">
+				<meta name="viewport" content="width=device-width">
+				<meta name="color-scheme" content="light dark">
+				<meta http-equiv="refresh" content="5">
+				<title>Libredi</title>
+				<h1>One moment</h1>
+				<p>Libredi is starting, or got too many requests at once from your network. This page tries again by itself every 5 seconds.</p>
+				</html>
+				HTML {err.status_code}
+		}
+		handle {
+			map {err.status_code} {problem_detail} {
+				429 "Too many requests from this address. Retry after the delay of the Retry-After header."
+				413 "The body of the request is larger than this route accepts."
+				default "The proxy could not pass the request on. Retry later."
+			}
+			header Content-Type "application/problem+json; charset=utf-8"
+			respond `{"type":"about:blank","title":"{err.status_text}","status":{err.status_code},"detail":"{problem_detail}"}` {err.status_code}
+		}
 	}
+}
+
+(libredi) {
+	import every-request
 
 	encode zstd gzip
 
@@ -118,6 +177,7 @@
 	handle @allowed {
 		# Liveness of the proxy itself.
 		handle /healthz {
+			log_skip
 			respond "ok" 200
 		}
 

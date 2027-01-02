@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -17,19 +16,18 @@ import (
 	"strings"
 )
 
-// LevelFromEnv reads LOG_LEVEL: debug, info (default), warn or error.
-func LevelFromEnv(getenv func(string) string) (slog.Level, error) {
-	switch v := getenv("LOG_LEVEL"); v {
-	case "", "info":
-		return slog.LevelInfo, nil
+// LevelFromEnv reads LOG_LEVEL: debug, info (default), warn or error. Another value is info, as in
+// the TypeScript services: a logger must never stop a service.
+func LevelFromEnv(getenv func(string) string) slog.Level {
+	switch strings.ToLower(getenv("LOG_LEVEL")) {
 	case "debug":
-		return slog.LevelDebug, nil
+		return slog.LevelDebug
 	case "warn":
-		return slog.LevelWarn, nil
+		return slog.LevelWarn
 	case "error":
-		return slog.LevelError, nil
+		return slog.LevelError
 	default:
-		return 0, fmt.Errorf("LOG_LEVEL must be debug, info, warn or error, got %q", v)
+		return slog.LevelInfo
 	}
 }
 

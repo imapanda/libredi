@@ -61,6 +61,9 @@ that stays unavailable makes the promotion answer 503 with the reason, never a p
 
 ## Settings
 
+With Compose, those named `TRANSLATOR_…` are set in `.env` (but `TRANSLATOR_URL`, which is the
+api's); an empty one is its default.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `8080` | Port to listen on |

@@ -116,6 +116,9 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
   names a folder that does not exist, the backup stops rather than leave it out.
 - **Linux.** The scripts use GNU tools (`stat -c`, `date -d`, `find`), as on the Linux machine the
   stack runs on.
+- **What a stolen backup shows**, when it is encrypted: `backup.txt` and the checksums, that is when
+  it was made, the versions, how many objects and files it holds and how large they are, and your
+  public keys. No name, no content.
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.

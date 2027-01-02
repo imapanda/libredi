@@ -5,6 +5,7 @@ import { databaseFault, databaseMayPass } from "@libredi/db";
 import {
   createLogger,
   FORWARDERS_VARIABLE,
+  readLogLevel,
   readMetricsPort,
   trustedForwarders,
   waitFor,
@@ -91,7 +92,7 @@ const requestOfLog = (request: FastifyRequest) => ({
 
 /** How the api logs, unless a test says otherwise. */
 export const logOptions = (env: NodeJS.ProcessEnv) => ({
-  level: env["LOG_LEVEL"] || "info",
+  level: readLogLevel(env),
   // Never write a credential to the logs, whatever a serializer decides to include.
   redact: ["req.headers.authorization", "req.headers.cookie"],
   serializers: { req: requestOfLog },

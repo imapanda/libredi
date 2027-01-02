@@ -69,11 +69,12 @@ The `sftp-gateway` service of `compose.yaml` is off by default. To turn it on:
    `sftpgo-data` volume.
 
 For a PostgreSQL data directory created before the password was set, create the role and
-database once by hand, with the password of `.env`:
+database once by hand. `docker compose up --detach --wait postgres` first gives its container the
+password of `.env`, which psql then reads from its environment, never from a command line:
 
 ```sh
-docker compose exec -T postgres psql --username=libredi --dbname=libredi \
-  --set=password="$SFTPGO_DB_PASSWORD" <<'SQL'
+docker compose exec -T postgres psql --username=libredi --dbname=libredi <<'SQL'
+\getenv password SFTPGO_DB_PASSWORD
 create role sftpgo login connection limit 19 password :'password';
 alter role sftpgo set idle_in_transaction_session_timeout = '10min';
 create database sftpgo owner sftpgo;

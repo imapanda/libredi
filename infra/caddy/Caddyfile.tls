@@ -4,8 +4,36 @@
 # authority, to try the profile on a machine.
 {
 	admin off
+	# Nothing reads the copy that Caddy keeps of its configuration: these files are it.
+	persist_config off
 	# The limit of requests per client address (routes.caddy) runs before everything else.
 	order rate_limit before basic_auth
+	# What the proxy writes about a request, in its access log (routes.caddy) and in its errors: who
+	# (the client's address), when, the method, the path, the status, the size and the time. Never
+	# the headers (a token, a cookie) nor the query of an address (what someone searched for), and no
+	# more than the start of a name or a path that a client makes long to fill the log.
+	log {
+		exclude http.handlers.rate_limit
+		format filter {
+			request>headers delete
+			request>uri regexp `^([^?]{0,512}).*$` "$1"
+			request>host regexp `^(.{0,253}).*$` "$1"
+			request>tls delete
+			resp_headers delete
+			wrap json
+		}
+	}
+	# The requests refused for their number (429) are apart, one short line each with the address
+	# that was counted, and 20 lines at most every 10 seconds: a client that sends thousands of them
+	# does not push the lines of the others out of the log.
+	log refusals {
+		include http.handlers.rate_limit
+		sampling {
+			interval 10s
+			first 20
+			thereafter 1000000
+		}
+	}
 	servers {
 		# HTTP/1.1 and HTTP/2 only, timeouts, header size: shared with the plain proxy's Caddyfile.
 		# Clients reach this proxy directly: their address is the one of the connection, and no
@@ -38,11 +66,19 @@ import routes.caddy
 	import libredi
 }
 
-# Plain HTTP sends the domain to HTTPS; Let's Encrypt's challenge is answered by Caddy before this.
-# Written here, or Caddy makes this server by itself, without the timeouts and the limits above.
+# Plain HTTP sends the domain to HTTPS; Let's Encrypt's challenge is answered by Caddy before any of
+# this. No other name gets an answer, over HTTP or over HTTPS (a connection for the domain whose
+# request names another host): 421, as the plain proxy says. Caddy's own redirect would send any
+# name to itself, from a server without the timeouts and the limits above.
 http://{$LIBREDI_DOMAIN:localhost} {
+	import every-request
 	import security-headers
 	redir https://{$LIBREDI_DOMAIN:localhost}{uri} 308
+}
+http://, https:// {
+	import every-request
+	import security-headers
+	respond "Unknown host" 421
 }
 
 # The health check of the container: on the loopback of the container, not published.
