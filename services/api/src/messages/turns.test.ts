@@ -47,6 +47,32 @@ describe("PartnerTurns", () => {
     await expect(turns.run("a", async () => "again")).resolves.toBe("again");
   });
 
+  it("waits inside what it is given, only when it has to, and hands on the turn that is refused", async () => {
+    const turns = new PartnerTurns();
+    const first = held();
+    const waits: string[] = [];
+    const inside = (name: string, after?: Error) => async (wait: () => Promise<void>) => {
+      waits.push(name);
+      await wait();
+      if (after !== undefined) throw after;
+    };
+    const running = turns.run("a", () => first.done, inside("first"));
+    const refused = vi.fn(async () => {});
+    const second = turns
+      .run("a", refused, inside("second", new Error("no place")))
+      .catch((error: unknown) => error);
+    const third = turns.run("a", async () => "recorded", inside("third"));
+    await settle();
+    expect(waits).toEqual(["second", "third"]);
+    first.end();
+    await running;
+    expect(await second).toMatchObject({ message: "no place" });
+    expect(refused).not.toHaveBeenCalled();
+    await expect(third).resolves.toBe("recorded");
+    await turns.run("a", async () => {}, inside("fourth"));
+    expect(waits).toEqual(["second", "third"]);
+  });
+
   it("answers PartnerBusy to a file that waited too long, or that comes after too many", async () => {
     const turns = new PartnerTurns({ waitMs: 1_000, mostWaiting: 2 });
     const first = held();

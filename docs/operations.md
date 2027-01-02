@@ -297,7 +297,9 @@ from the SFTP gateway.
   again at the next poll or after `Retry-After`.
 - **A place stands for work, not for a client.** While a client sends its body, or reads an answer
   that is ready, its request has no place: clients on a slow line, or that are slow on purpose, do
-  not stop the others. The files of `POST /messages` go to the archive as they come, never whole in
+  not stop the others. A file that waits for another of its partner, as one at a time is recorded
+  ([the limits of the api's intake](scaling.md)), has none either: the places are for the files that
+  can be recorded now. The files of `POST /messages` go to the archive as they come, never whole in
   memory, and have a limit of their own: 4 received at once by a replica, 2 from a token. And a place
   is held until the work ends, not until the client leaves: clients that give up and try again do not
   pile up queries in PostgreSQL.
