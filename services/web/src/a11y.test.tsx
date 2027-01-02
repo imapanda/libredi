@@ -258,7 +258,20 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
           mappings: [],
-          files: [{ fileName: "orders-1.csv", ...output, deliveredAt: "2030-10-15T08:00:04.000Z" }],
+          files: [
+            {
+              fileName: "orders-1.csv",
+              ...output,
+              deliveredAt: "2030-10-15T08:00:04.000Z",
+              receipt: {
+                kind: "as2-mdn",
+                messageId: "<0123456789abcdef0123456789abcdef@libredi>",
+                disposition: "automatic-action/MDN-sent-automatically; processed",
+                mic: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=, sha-256",
+                at: "2030-10-15T08:00:04.000Z",
+              },
+            },
+          ],
         },
       ],
     });
@@ -293,6 +306,7 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
       }),
     );
     await waitFor(() => expect(outputs.querySelector("pre")).not.toBeNull());
+    await user.click(within(outputs).getByText(d["detail.receipt"]));
     expect(await audit()).toEqual([]);
   });
 

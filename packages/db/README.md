@@ -432,14 +432,23 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 
 ### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
 
-The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
-minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
-a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
-`received_at`, which a connector gives for the files it archived, on the partial index
+The api's intake counts the inbound files of a partner since midnight (UTC; until `0054`, below) and
+in the last minute, for every file it records (#398). `api.messages.recorded_at` is when the
+database recorded a message (`clock_timestamp()` by default, the time of the insert): the count
+reads it, not `received_at`, which a connector gives for the files it archived, on the partial index
 `messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
 messages recorded before the migration have no `recorded_at`: they are not in the index, and not
 counted, on the day of the upgrade only. The index is built in the migration's transaction, under
 its lock of the table: the api waits meanwhile.
+
+Since [`0054`](migrations/0054_partner_days.sql) (#853), that index counts the last minute only.
+What a partner sent since midnight is in its row of `api.partner_days` (the day, the files, the
+bytes of the originals), which a trigger on `api.messages` keeps as they are recorded: the intake
+reads one row where it read every message of the day, twice for each file. The row is that of the
+last day (UTC, by the database's clock) the partner sent something, so the table has one for each
+partner at most. It counts from the migration on: on the day of the upgrade, not what was sent
+before. Loading many messages of one partner by hand updates its row for each: commit every thousand
+or so.
 
 ### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
 
@@ -606,6 +615,25 @@ since, nor, unless the letter is named, a mail that may have arrived or an alert
 it is named, the letter of a job still to be done. A delivery is judged by its own file: one of no
 output of the message is a CONTRL, which waits whatever became of the message it answers. Of a file
 replayed more than once, only the delivery of the newest message waits.
+
+### The certificates of the AS2 gateway ([`0053`](migrations/0053_as2.sql))
+
+`api.as2_certificates` holds the certificates of each AS2 identifier of each environment, ours with
+their private key, sealed ([contracts/secrets](../../contracts/secrets/README.md)). Two at most for
+an identifier: the current one, and the one that comes or goes during a rotation. Two exclusion
+constraints, checked at the end of each statement, say so whatever the code does.
+
+- The api adds a certificate through `api.add_as2_certificate`, exchanges the two through
+  `api.promote_as2_certificate`, and removes one through `api.delete_as2_certificate`, one at a
+  time for an identifier; it cannot read a sealed key.
+- The connectors read what the gateway needs through the functions of schema `connectors`.
+  `as2_revision()`, a digest of what they are given, tells them whether anything changed, so that
+  they read the rest only then.
+- `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, either way
+  round, in one environment or in two, as a message names nothing else.
+- `api.output_files.receipt` keeps what a partner answered to a file, written by the worker through
+  `api.worker_record_receipt`. Its constraint is `NOT VALID`: the rows before it have no receipt,
+  and the migration does not read the table.
 
 ## What the load test of PR #201 changed
 
