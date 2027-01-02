@@ -729,6 +729,9 @@ if [ -n "$archive" ]; then
   (cd "$objects" && find . -type f | sed 's|^\./||' | sort) >"$work/wanted"
   ! grep -qvxE '[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{64}' "$work/wanted" ||
     fail "the objects of the backup changed while it was restored: the database is restored, the archive is as it was"
+  # Whose it is (contracts/archive): the database that it was of is replaced. One that still uses it
+  # leaves its id again at its next sweep of retention.
+  rm -rf "$archive/databases"
   # Those the archive has, and among them those whose bytes match their name, in one pass.
   (cd "$archive/objects" && while read -r file; do
     if [ -f "$file" ]; then echo "$file"; fi

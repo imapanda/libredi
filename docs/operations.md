@@ -937,6 +937,25 @@ refused:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
+### A letter of the results (`worker_events_dlq`)
+
+The result of a delivery is tried for three days, every 5 minutes at most, so that a database that
+could not write for a night (a full disk) needs nobody. One is given up at once when its message is
+not known, or when it is not valid. Its message stays `mapped`, though the connectors delivered its
+file, or gave it up: nothing else says so. **Once the cause is fixed, send the letters back**, which
+is always safe, as a result recorded twice changes nothing:
+
+```bash
+scripts/dead-letters.sh send worker_events --yes
+```
+
+The result of a CONTRL stays when its message was delivered meanwhile, as its `fate` is then `done`.
+Send that one (here the letter 42) by hand, as the owner:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('worker_events', message->'message') FROM pgmq.q_worker_events_dlq WHERE msg_id = 42; SELECT pgmq.delete('worker_events_dlq', 42::bigint); COMMIT;"
+```
+
 ### A letter of the worker's pipeline (`messages_dlq`)
 
 A pipeline job (reading, mapping, writing the ERP files) that fails is tried again for about 50
@@ -1153,7 +1172,7 @@ What a line says, and what to do:
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
 | `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
 | `UNREADABLE` | The disk gave an error instead of the file, or of the list of a folder (`objects/2c/f2/`): the files of that folder that messages need are then told one by one | Look at the disk and at the rights on the folder first, then as above |
-| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: [retention](#retention), once applied, removes it a month after it was last stored, except what was there before its first sweep, or that a restore made the database forget |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 
 Files stored in the last day that nothing refers to, and those that retention is about to remove,
@@ -1222,7 +1241,7 @@ data is removed.
 | --- | --- | --- |
 | Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
-| Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
+| Archive files | As long as a message refers to them; a month when none ever did, except those of before the first sweep | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
 | Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
@@ -1304,6 +1323,37 @@ What a sweep that applies does:
   file is there: the worker and the api store again the bytes they hold, and a file of the
   connectors that went makes the intake answer 503, for the connectors to write it again. A file
   that cannot be removed (a permission, a disk error) is tried again an hour later.
+- **Files that nothing ever referred to** go too, a month after they were last stored: what the
+  connectors took and the intake refused, the texts of alerts, what a job stored and did not
+  record; not while a delivery or its dead letter names one. Each hour, the sweep looks at the next
+  of 720 parts of the archive, so that a month goes through all of it, and plans their removal
+  (`files that nothing refers to: their removal is planned`, and `retention.orphans` in the audit
+  log); they go an hour later, unless they are stored again by then. A dry run only counts them
+  ([the check of the archive](#the-check-of-the-archive) lists them).
+
+  Some never go, because nobody can say what they are. After a restore, the files received since the
+  backup are of no message either: the database sees that it missed sweeps or that it is in another
+  place, and leaves what was stored in the time between. It leaves what was there before its first
+  sweep too.
+
+  **One archive has one database.** The worker leaves the id of its database in the archive when it
+  starts, and at each sweep (an empty file, `databases/<id>`). While two databases have left theirs,
+  no file goes from the archive, whichever lets it go: the log of each worker says so at every sweep
+  (`no file is removed from the archive, which 2 databases use`), with both ids. Messages go from
+  each database all the same.
+
+  - **This database is alone**, and took the place of another by other means than
+    `scripts/restore.sh --archive`, which forgets the ids there: remove the file of the other id,
+    `rm data/archive/databases/<other id>`. Nothing that is there is at risk: a database answers
+    for nothing that was stored before its first sweep. Do not give it a new folder: the archive
+    holds the files of all its messages.
+  - **There are two**: stop the services of one, copy the **whole** folder of the archive for it,
+    point its `LIBREDI_ARCHIVE_PATH` at the copy, and remove from each folder the id of the other.
+
+  A copy of a database has its id, and is not told apart: give the folder of the archive to one
+  only. Nor is a snapshot of the whole volume of PostgreSQL put back within an hour and a half of
+  when it was taken: after one, leave `LIBREDI_RETENTION_APPLY` off for a month, for what was
+  received in between to be found by [the check of the archive](#the-check-of-the-archive).
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
@@ -1336,7 +1386,7 @@ accident. None is needed to run Libredi.
 | Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
 | `scripts/restore.sh` with an old backup | Nothing for good: what came in since is in the database that it sets aside (`libredi_before_<time>`), until you drop it. The services go on from the backup, though: messages delivered since are delivered again |
 | Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
-| Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
+| Two stacks on one database or one archive folder | On one database, each takes the other's jobs; on one archive, retention no longer removes any file ([retention](#retention)): one stack, one database, one archive |
 
 A partner that sends the same file again (the same bytes) gets a message in the state `duplicate`,
 recorded and not processed: replay the original if it must go through again

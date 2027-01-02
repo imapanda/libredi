@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func TestFilesystemLayoutMatchesTheTypeScriptBackend(t *testing.T) {
@@ -147,6 +148,26 @@ func TestObjectsOfAVolumeThatWentAreNotMissing(t *testing.T) {
 	}
 	if _, err := a.Stat(t.Context(), ref); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Stat once the volume went: %v, want ErrUnavailable", err)
+	}
+}
+
+// An object is dated from the last time it was stored: retention removes the files that nothing refers
+// to by their age.
+func TestAnObjectIsDatedFromTheLastTimeItWasStored(t *testing.T) {
+	a := &Filesystem{Root: t.TempDir()}
+	ref, _, err := a.Put(t.Context(), strings.NewReader("abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-40 * 24 * time.Hour)
+	if err := os.Chtimes(a.pathOf(ref), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Put(t.Context(), strings.NewReader("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(a.pathOf(ref)); err != nil || time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("stored again, and dated %v, %v", info.ModTime(), err)
 	}
 }
 

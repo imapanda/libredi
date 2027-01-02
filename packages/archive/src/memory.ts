@@ -1,6 +1,7 @@
 import {
   type Content,
   checkAddress,
+  checkClaim,
   chunksOf,
   concat,
   corrupted,
@@ -23,6 +24,7 @@ import {
 export class MemoryArchive implements RemovableArchive, ListableArchive {
   readonly #objects = new Map<Sha256, Uint8Array>();
   readonly #storedAt = new Map<Sha256, Date>();
+  readonly #claims = new Set<string>();
 
   async put(content: Content, options: PutOptions = {}): Promise<PutResult> {
     if (options.expectedSha256 !== undefined) checkAddress(options.expectedSha256);
@@ -38,9 +40,9 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
       throw mismatch(options.expectedSha256, sha256);
     }
     const existing = this.#objects.get(sha256);
+    this.#storedAt.set(sha256, new Date());
     if (existing && sha256Of(existing) === sha256) return { sha256, size, created: false };
     this.#objects.set(sha256, bytes);
-    this.#storedAt.set(sha256, new Date());
     return { sha256, size, created: existing === undefined };
   }
 
@@ -72,6 +74,14 @@ export class MemoryArchive implements RemovableArchive, ListableArchive {
       if (sha256 <= after || !bytes) continue;
       yield { sha256, size: bytes.length, storedAt: this.#storedAt.get(sha256) ?? new Date(0) };
     }
+  }
+
+  async claim(database: string): Promise<string[]> {
+    return [...this.#claims.add(checkClaim(database))].sort();
+  }
+
+  async storedAt(sha256: Sha256): Promise<Date | undefined> {
+    return this.#objects.has(checkAddress(sha256)) ? this.#storedAt.get(sha256) : undefined;
   }
 
   async remove(sha256: Sha256): Promise<boolean> {

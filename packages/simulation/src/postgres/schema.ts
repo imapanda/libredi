@@ -35,6 +35,8 @@ export interface TransitionRow {
   readonly to: State;
   readonly at: number;
   readonly component: string;
+  /** The mapping versions it ran with, for a move to `mapped`. */
+  readonly versions: readonly string[] | null;
   readonly detail: Readonly<Record<string, unknown>>;
 }
 

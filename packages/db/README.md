@@ -635,6 +635,34 @@ constraints, checked at the end of each statement, say so whatever the code does
   `api.worker_record_receipt`. Its constraint is `NOT VALID`: the rows before it have no receipt,
   and the migration does not read the table.
 
+### Files that nothing ever referred to ([`0055`](migrations/0055_archive_orphans.sql))
+
+Retention removes a file of the archive once its row leaves `api.archive_objects` (0021); a file
+that never had a row (refused by the intake after the connectors stored it, left by a job that rolled
+back, the text of an alert) stayed for good (#826). At each sweep, the worker lists the next part of
+the archive and gives `api.worker_archive_orphans(environment, files, stored, apply)` what it finds:
+it answers the files last stored over 30 days ago that nothing knows and, with `apply`, plans their
+removal in `worker.archive_removals`, with an entry in the audit log (`retention.orphans`). From
+there they go as any other: an hour later, asked about once more.
+
+- **A database that was restored has forgotten the files received since its backup**, which look the
+  same and are the only trace of what was lost. `api.worker_archive_watch(parts)` notes each sweep in
+  `worker.archive_watch`, and gives the part to look at (and where to go on in it, when
+  `api.worker_archive_watch_stopped` noted that the sweep before had no time for the whole). When the
+  last sweep is over 90 minutes old (the worker was stopped, or the database comes from a backup),
+  or was noted on another server or timeline or in another table (a recovery, a dump restored), the
+  time between the two goes to `worker.archive_blind_times`, and no file stored then is ever removed
+  here. Nor is any stored before the first sweep.
+- **The archive has to be this database's alone.** `api.worker_installation()` is a random id, drawn
+  by the migration, that the worker leaves in the archive (the folder `databases`). While there are
+  two, no worker removes a file from it: each would take those that only the other knows.
+- **A delivery refers to its file too**: the text of an alert has no row. Files named by a job of
+  `connectors_deliver` or by a letter of its dead-letter queue (`api.files_to_deliver()`) are not
+  orphans, and `api.worker_archive_removals_due` keeps one that a delivery names again. It gives the
+  time of each plan too: the worker drops the plan of a file that was stored again since, which a
+  restored database may have from its backup without what came after.
+- When a file was last stored is the worker's word, from the archive: the database does not know.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
