@@ -356,9 +356,11 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, each setting that changes by its path (`format.files[0].name`), then what
-   changes in each mapping: its fields, with their confidence and their order (the one of the
-   output), each entry of its lookup tables, its fixtures, its notes and the rest. A flow not yet
+   and their versions, each setting that changes by its path
+   (`format.files[name=orders.csv].encoding`), then what changes in each mapping: its fields, with
+   their confidence and their order (the one of the output), each entry of its lookup tables, its
+   fixtures, its notes and the rest. Of a long list, the first 200 are shown, and a button shows
+   them all. A flow not yet
    in production is created by the promotion. A version that cannot be loaded is said, and the
    flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
