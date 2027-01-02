@@ -593,13 +593,20 @@ services: {}
 EOF
   fi
 fi
+# The files added to COMPOSE_FILE by hand (compose.shadow.yaml, compose.monitoring.yaml, one of your
+# own) stay, between the release's and compose.override.yaml, in their order: a run of this script
+# or an upgrade that dropped one would take an installation out of shadow mode (docs/pilot.md), or
+# stop its monitoring, without a word.
+added=$(env_get COMPOSE_FILE | tr -d "\"'" | tr ':' '\n' | awk 'NF && !seen[$0]++ &&
+  $0 != "compose.yaml" && $0 != "compose.images.yaml" && $0 != "compose.override.yaml" { printf "%s:", $0 }')
+[ -z "$added" ] || echo "    COMPOSE_FILE keeps $(printf '%s' "${added%:}" | tr ':' ' ')"
 if [ -n "$build" ]; then
-  env_set COMPOSE_FILE compose.yaml:compose.override.yaml
+  env_set COMPOSE_FILE "compose.yaml:${added}compose.override.yaml"
 else
   # Every `docker compose` in this folder then runs the published images of this version; during
   # an upgrade, only once the old version is backed up: until then, a `docker compose up` or a
   # restart of the machine runs the old images, which cannot migrate the database forward.
-  env_set COMPOSE_FILE compose.yaml:compose.images.yaml:compose.override.yaml
+  env_set COMPOSE_FILE "compose.yaml:compose.images.yaml:${added}compose.override.yaml"
   if [ -z "$previous" ] || [ -n "$backup_done" ]; then
     step "Checking the signatures of the images $image_tag"
     check_images
