@@ -54,6 +54,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
   maxDelaySeconds: 300,
 };
 
+/**
+ * The retries of the results of deliveries: about three days, every 5 minutes once 5 minutes have
+ * passed. A result given up leaves a message that was delivered `mapped` for ever, as nobody else
+ * tells what became of it; and a database whose disk is full, which a night may last, refuses the
+ * dead letter too. Recording one twice changes nothing, and one that can never be recorded (a
+ * message that is not known) is given up at once (PermanentError).
+ */
+export const RESULTS_RETRY: Partial<RetryPolicy> = { ...PIPELINE_RETRY, maxAttempts: 875 };
+
 export type Log = (entry: Record<string, unknown>) => void;
 
 export interface RunningWorker {
@@ -360,6 +369,7 @@ export async function startWorker(
         handBack: handBack.signal,
         batch: config.batch,
         heartbeat,
+        retry: RESULTS_RETRY,
         ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
