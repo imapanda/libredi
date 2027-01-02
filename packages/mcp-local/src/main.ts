@@ -6,7 +6,7 @@ import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { say } from "@libredi/mcp-text";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
-import { defaultFolder } from "./files.ts";
+import { defaultFolder, holdsHome } from "./files.ts";
 import { createServer, Drafts, Folders, ToolProblem } from "./server.ts";
 
 const argv = process.argv.slice(2);
@@ -31,6 +31,14 @@ try {
     args.length > 0 ? args : [defaultFolder(await realpath(process.cwd()), home)],
     process.cwd(),
   );
+  // Before it is opened, which makes a folder in it.
+  const draftsRoot = await realpath(draftsFolder ?? ".").catch(() => undefined);
+  if (draftsFolder !== undefined && draftsRoot !== undefined && holdsHome(draftsRoot, home)) {
+    throw new ToolProblem(
+      say`The drafts folder is the root of the disk or holds your home folder: give a folder of its own.`,
+      draftsRoot,
+    );
+  }
   const drafts =
     draftsFolder === undefined ? undefined : await Drafts.open(draftsFolder, process.cwd());
   await createServer(folders, undefined, drafts === undefined ? {} : { drafts }).connect(

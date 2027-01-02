@@ -750,7 +750,7 @@ function registerDraftTools(
       const folder = await drafts.folder(name, false);
       const outcome = await testMapping(join(folder, "mapping.yaml"), cwd);
       if (outcome.status > 1) return failure("run_draft_fixtures", outcome.status, outcome.stderr);
-      const review = await readFile(join(folder, "REVIEW.md"), "utf8");
+      const review = await drafts.review(folder);
       await drafts.write(folder, "REVIEW.md", withFixtures(review, fixtureSummary(outcome)));
       const lines = outcome.stdout.split("\n");
       const passed = lines.filter((line) => line.startsWith("pass ")).length;
@@ -917,7 +917,7 @@ function registerDraftTools(
           ? "No sample was converted through it."
           : `The samples, converted through it (the ERP files they give are in converted/, to compare with what the ERP expects):\n\n${converted.join("\n")}`,
       ].join("\n");
-      const review = await readFile(join(folder, "REVIEW.md"), "utf8");
+      const review = await drafts.review(folder);
       await drafts.write(folder, "REVIEW.md", withFlow(review, summary));
       await drafts.write(folder, "flow.yaml", flowText);
       const failed = converted.filter((line) => line.includes(": not converted")).length;
@@ -974,13 +974,17 @@ const FLOW_HANDOVER = say`Next: a person reviews REVIEW.md, imports the draft in
 const HANDOVER = say`Next: a person reviews REVIEW.md (every low and medium field against the page cited, and the fixtures), then promotes the mapping with the tools of Libredi. Do not tell the user the draft is ready for production.`;
 
 /** The Fixtures section of REVIEW.md, from a run of `libredi test`. */
-function fixtureSummary(outcome: { status: number; stdout: string }): string {
+export function fixtureSummary(outcome: { status: number; stdout: string }): string {
   const verdict =
     outcome.status === 0
       ? "Every fixture passes."
       : "Some fixtures fail: the draft cannot be promoted as it is.";
-  const fence = "````";
-  return `${verdict}\n\n${fence}text\n${outcome.stdout.trim().replaceAll(fence, "``")}\n${fence}`;
+  const text = outcome.stdout.trim();
+  // Longer than any run of backticks of the text, which could close it otherwise; and each line moved
+  // by two spaces, so that none passes for a heading of the page.
+  const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
+  const fence = "`".repeat(Math.max(3, ...runs) + 1);
+  return `${verdict}\n\n${fence}text\n${text.replace(/^/gm, "  ")}\n${fence}`;
 }
 
 /** The catalogue entry of a code, in plain language; a close guess when the code is unknown. */

@@ -537,6 +537,35 @@ describe("a client that is slow on purpose", () => {
     }
   });
 
+  it("is not taken for slow while the tool runs", async () => {
+    const slow = fakeApi().fetch;
+    const api = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).includes("/auth/me")) await new Promise((done) => setTimeout(done, 600));
+      return slow(input, init);
+    }) as typeof globalThis.fetch;
+    const { base, close } = await serve(api, undefined, { answerMs: 200 });
+    try {
+      const answer = await globalThis.fetch(`${base}/`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${GOOD}`,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "list_mappings", arguments: {} },
+        }),
+      });
+      expect(answer.status).toBe(200);
+      expect(await answer.text()).toContain('"result"');
+    } finally {
+      await close();
+    }
+  });
+
   it("is cut at the end of its time, whatever there is left to read", async () => {
     // More than the system keeps for a connection: an answer without an end.
     const endless = new ReadableStream<Uint8Array>({

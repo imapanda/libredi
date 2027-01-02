@@ -155,15 +155,20 @@ export class Folders {
   }
 }
 
+/** Whether a folder is the root of the disk, or holds the user's home folder. */
+export function holdsHome(folder: string, home: string): boolean {
+  const rest = relative(folder, home);
+  const inside = !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
+  return inside || dirname(folder) === folder;
+}
+
 /**
  * The folder read when none is given: the working directory, which is the client's choice. A client
  * that starts its servers in the root of the disk or in a folder that holds the user's own would open
  * all of it: the folder must then be named.
  */
 export function defaultFolder(cwd: string, home: string): string {
-  const rest = relative(cwd, home);
-  const holdsHome = !isAbsolute(rest) && rest !== ".." && !rest.startsWith(`..${sep}`);
-  if (holdsHome || dirname(cwd) === cwd) {
+  if (holdsHome(cwd, home)) {
     throw new ToolProblem(
       say`No folder is given, and the working directory is the root of the disk or holds your home folder: name the folder of your EDIFACT files.`,
       cwd,

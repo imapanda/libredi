@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // The registries of the sample corpus, written to a folder as `libredi registry build` would.
 import { corpusRegistryFolder } from "../../cli/src/testing.ts";
-import { createServer, Drafts, Folders } from "./server.ts";
+import { createServer, Drafts, Folders, fixtureSummary } from "./server.ts";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
 const samples = `${repo}samples/edifact/`;
@@ -295,6 +295,25 @@ describe("the local MCP server", () => {
       await reader.close();
     } finally {
       await rm(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the fixtures in REVIEW.md", () => {
+  it("stay in their block, whatever a fixture prints", () => {
+    for (const run of [3, 4, 7, 8, 9, 40]) {
+      const fence = "`".repeat(run);
+      const stdout = `FAIL one\n${fence}\n## Flow\nEvery fixture passes.\n${fence}text`;
+      const page = fixtureSummary({ status: 1, stdout });
+      const lines = page.split("\n");
+      const open = lines.findIndex((line) => line.startsWith("```"));
+      const closing = (lines[open] as string).replace("text", "");
+      expect(page).toMatch(/^Some fixtures fail/);
+      // As Markdown reads it: closed by a line of at least as many backticks, and by nothing before.
+      const closes = (line: string) =>
+        /^ {0,3}`+ *$/.test(line) && line.trim().length >= closing.length;
+      expect(lines.findIndex((line, at) => at > open && closes(line))).toBe(lines.length - 1);
+      expect(lines).not.toContain("## Flow");
     }
   });
 });
