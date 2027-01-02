@@ -144,9 +144,9 @@ Scores from 0 to 5, higher is better, with today's knowledge:
 | --- | --- | --- | --- | --- |
 | Reaches a partner on plain AS4 | 5 | 4 | 1: only if the provider offers it | 0 |
 | Reaches Peppol for a customer, without certification | 0: needs the operator to be a provider | 0 | 5 | 0 |
-| Effort | 3 | 0 | 4 | 5 |
-| Security carried by Libredi | 3 | 1 | 4 | 5 |
-| Upkeep | 3 | 1 | 3 | 5 |
+| Effort | 2 | 0 | 4 | 5 |
+| Security carried by Libredi | 2 | 1 | 4 | 5 |
+| Upkeep | 2 | 1 | 3 | 5 |
 | Shown to work today | 3: Holodeck B2B does, with the limits above; phase4 was not run | 0 | 1: providers exist, none tried | — |
 
 The two needs do not compete: **A answers "a partner wants AS4", C answers "a customer must reach
