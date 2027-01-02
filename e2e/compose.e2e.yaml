@@ -66,3 +66,44 @@ services:
     volumes:
       - ./e2e/webhook-sink.mjs:/e2e/webhook-sink.mjs:ro
       - ${E2E_DIR:?}/webhook:/out
+
+  # Two partners' own servers (e2e/pilot.sh): OpenSSH for SFTP, and SFTPGo in its portable mode for
+  # FTP over explicit TLS, with the run's certificate. Each has the folders the partner agreed
+  # with Libredi, out (what the partner sends) and in (what it receives), in the folder of the run:
+  # the script writes and reads them there, as the partner does on its own server.
+  partner-sftp:
+    image: atmoz/sftp:alpine@sha256:20b882ac9063f3e27f7598cabb5e06d1451ca6b9ca89de0a33e845d4686c2023
+    profiles: [pilot]
+    networks: [egress]
+    command: ["pilot::1001"] # no password: Libredi's key only
+    volumes:
+      - ${E2E_DIR:?}/pilot/libredi.pub:/home/pilot/.ssh/keys/libredi.pub:ro
+      - ${E2E_DIR:?}/pilot/sftp/out:/home/pilot/out
+      - ${E2E_DIR:?}/pilot/sftp/in:/home/pilot/in
+      - ${E2E_DIR:?}/pilot/sftp/out-production:/home/pilot/out-production
+      - ${E2E_DIR:?}/pilot/sftp/in-production:/home/pilot/in-production
+      # Its host keys, made when it first starts: Libredi pins one, so they survive a new container.
+      - partner-sftp-keys:/etc/ssh
+
+  partner-ftp:
+    image: drakkan/sftpgo:v2.8.0-alpine@sha256:56feb64d0d037a343668c340f8d3a6fb87e9f773ac98e103ecbcaa06635365bd
+    profiles: [pilot]
+    networks: [egress]
+    command:
+      - sftpgo
+      - portable
+      - --directory=/srv/partner
+      - --username=pilot
+      - --password-file=/run/partner/password
+      - --permissions=*
+      - --sftpd-port=-1
+      - --ftpd-port=2121
+      - --ftpd-cert=/run/partner/cert.pem
+      - --ftpd-key=/run/partner/key.pem
+      - --log-level=info
+    volumes:
+      - ${E2E_DIR:?}/pilot/ftp:/srv/partner
+      - ${E2E_DIR:?}/pilot/ftp-server:/run/partner:ro
+
+volumes:
+  partner-sftp-keys:
