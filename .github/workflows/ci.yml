@@ -239,10 +239,12 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/mcp-text/**'
               # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
               - 'contracts/overrides/**'
+              - 'docs/mapping-reference.md'
               - 'examples/onboarding/**'
               - 'services/api/**'
               - 'services/mcp/**'
