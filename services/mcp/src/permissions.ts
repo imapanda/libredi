@@ -115,6 +115,8 @@ export const WITHOUT_TOOL: Partial<Record<keyof LibrediApi, string>> = {
   deleteEndpointSecret:
     "No tool can store a secret, so none removes one that only a person can put back.",
   replayMessage: "`replay_messages` replays one message as well as several.",
+  resendAcknowledgement:
+    "What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why.",
   receiveArchivedMessage:
     "For the services of the deployment, on its private network; `send_test_file` sends a file in test.",
   getHealth: PROBE,

@@ -225,6 +225,7 @@ What of the api an assistant reaches, and what ADR 8 leaves to a person:
 | `checkFlowPromotion` | `check_promotion` | - |
 | `promoteFlow` | None | A promotion to production is always a person's action, in the console or the api (ADR 8); `check_promotion` says whether the flow is ready. |
 | `replayMessage` | None | `replay_messages` replays one message as well as several. |
+| `resendAcknowledgement` | None | What leaves for a partner again is a person's action, once its server or its endpoint is fixed; `get_message` says which acknowledgement did not arrive, and why. |
 | `replayMessages` | `replay_messages` | - |
 | `listMessages` | `list_messages` | - |
 | `receiveMessage` | `send_test_file` | - |
