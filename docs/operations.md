@@ -335,8 +335,8 @@ What the clients of Libredi do, and what yours should do, an ERP that sends its 
 - **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
   MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
 - **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
-  caller gave none. Choose yours from what you send (the number of the order, not the time), so that a
-  program that restarts sends the same one.
+  caller gave none. Choose yours from what you send (the number of the order, not the time), so that
+  a program that restarts sends the same one.
 - **Compare the code, not the words.** `code` in the problem document is stable; `detail` is for a
   person.
 - **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
