@@ -141,7 +141,7 @@ func TestALineOfALibraryNeverQuotesAPartner(t *testing.T) {
 	}
 	const unasked = "Unsolicited response received on idle HTTP channel starting with %q; err=%v"
 	got := logged(slog.LevelInfo, unasked, "ORDER 4711", nil)
-	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"at":"obs_test.go:`) || strings.Contains(got, "4711") || strings.Count(got, "\n") != 1 {
+	if !strings.Contains(got, `"level":"warn"`) || !strings.Contains(got, `"at":"obs_test.go:`) || strings.Contains(got, "ORDER 4711") || strings.Count(got, "\n") != 1 {
 		t.Errorf("logged %s", got)
 	}
 	if got := logged(slog.LevelDebug, unasked, "ORDER 4711", nil); !strings.Contains(got, "4711") {

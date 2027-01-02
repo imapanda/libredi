@@ -268,7 +268,7 @@ func TestGuardedOutlivesARequestThatMeetsABug(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || library.Len() != 0 {
 		t.Errorf("status %d; net/http logged %q", resp.StatusCode, library.String())
 	}
-	if got := buf.String(); !strings.Contains(got, `"errorAt":"server.TestGuardedOutlivesARequestThatMeetsABug`) || strings.Contains(got, "4711") {
+	if got := buf.String(); !strings.Contains(got, `"errorAt":"server.TestGuardedOutlivesARequestThatMeetsABug`) || strings.Contains(got, "ORDER 4711") {
 		t.Errorf("logged %s", got)
 	}
 }

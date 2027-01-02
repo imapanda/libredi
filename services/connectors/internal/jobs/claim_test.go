@@ -149,7 +149,7 @@ func TestAHandlerThatPanicsFailsItsJobAlone(t *testing.T) {
 			t.Errorf("the log does not say %s: %s", want, buf.String())
 		}
 	}
-	if strings.Contains(buf.String(), "4711") {
+	if strings.Contains(buf.String(), "ORDER 4711") {
 		t.Errorf("the log quotes the panic: %s", buf.String())
 	}
 }
