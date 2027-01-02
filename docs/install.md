@@ -75,7 +75,9 @@ The script also checks **who made** what it runs, and installs nothing when a ch
 - each of the eight images, signed by the workflow that builds them (`images.yml`), for that very
   version. The tag of an image can move; its digest cannot: the script writes the digests it checked
   to `.env` (`LIBREDI_DIGEST_API` and the others), and every `docker compose` in the folder runs
-  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first.
+  them. So never change `LIBREDI_VERSION` by hand: `--upgrade` checks the new images first. Nor
+  export it, or a `LIBREDI_DIGEST_…`, in your shell: the script ignores them, but the
+  `docker compose` that you type takes them before those of `.env`.
 
 It does that with [cosign](https://docs.sigstore.dev/cosign/), in a container of cosign's own image,
 pinned by digest: there is nothing to install. The machine must reach `ghcr.io` and `*.sigstore.dev`.

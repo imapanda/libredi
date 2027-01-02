@@ -46,7 +46,10 @@ executable(
   "docker",
   `line="docker $*"
 case "$*" in
-  "compose up "*) line="$line [$(sed -n 's/^LIBREDI_VERSION=//p' .env)]" ;;
+  "compose up "*)
+    line="$line [$(sed -n 's/^LIBREDI_VERSION=//p' .env)]"
+    # Compose would take these before the ones of .env.
+    line="$line\${LIBREDI_VERSION:-}\${LIBREDI_DIGEST_API:-}\${COMPOSE_FILE:-}\${COMPOSE_PROFILES:-}" ;;
 esac
 echo "$line" >>"$CALLS"
 case "$*" in
@@ -172,6 +175,23 @@ const steps = (calls: string[]): string[] =>
 
 const checkout = files(join(folder, "checkout"), 2);
 const fromCheckout = (tag: string): string[] => ["--source", checkout, "--images", tag];
+
+describe("the environment of whoever runs it", () => {
+  it("does not choose what the installation runs: .env does", () => {
+    const exported = {
+      LIBREDI_VERSION: "9.9.9",
+      LIBREDI_DIGEST_API: `@sha256:${"0".repeat(64)}`,
+      COMPOSE_FILE: "other.yaml",
+      COMPOSE_PROFILES: "sftp",
+    };
+    const result = install(fromCheckout("edge"), exported);
+    expect([result.status, result.err]).toEqual([0, ""]);
+    const started = result.calls.filter((call) => call.startsWith("docker compose up "));
+    expect(started.length).toBeGreaterThan(0);
+    for (const call of started) expect(call).toMatch(/ \[edge\]$/);
+    expect(setting("LIBREDI_DIGEST_API")).not.toBe(exported.LIBREDI_DIGEST_API);
+  });
+});
 
 describe("a second installation on the same machine", () => {
   it("takes a project name of its own, which .env keeps", () => {

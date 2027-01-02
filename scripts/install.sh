@@ -378,6 +378,13 @@ case "$installed_from:$installed" in
     ;;
 esac
 
+# Compose takes a variable of the shell before the one of .env. The files, the services and the images
+# of an installation are those that .env says, whatever whoever runs this has in their environment.
+unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE LIBREDI_VERSION
+for image in $release_images; do
+  unset "LIBREDI_DIGEST_$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')"
+done
+
 # The Compose project: one per installation, since its name is the one of the containers and of the
 # volumes. The name of .env, of --project, else the one of compose.yaml.
 kept_project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
