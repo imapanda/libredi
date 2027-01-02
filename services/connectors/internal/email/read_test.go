@@ -194,6 +194,24 @@ func TestReadMailOfOddMails(t *testing.T) {
 	}
 }
 
+// A file without a name that can be kept is given one, which is the same each time (#908).
+func TestReadMailNamesTheFilesThatHaveNoName(t *testing.T) {
+	mail := "From: orders@partner.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
+	for _, headers := range []string{"Content-Type: text/plain", "Content-Type: application/EDIFACT", "Content-Type: application/edi-x12; name=\"..\"",
+		"Content-Type: message/rfc822", "Content-Type: application/octet-stream; name=\"/\"", "Content-Type: application/edifact; name=o.edi",
+		"Content-Disposition: attachment", "Content-Type: application/edifact"} {
+		mail += "--b\r\n" + headers + "\r\n\r\nx\r\n"
+	}
+	files, _, err := readMail(t.Context(), strings.NewReader(mail+"--b--\r\n"), anyHeader, &archive.Memory{})
+	var names []string
+	for _, f := range files {
+		names = append(names, f.name)
+	}
+	if got, want := strings.Join(names, " "), "part-1.edi part-2.x12 part-3.eml part-4 o.edi part-6.txt part-7.edi"; err != nil || got != want {
+		t.Fatalf("%q, %v; want %q", got, err, want)
+	}
+}
+
 // Whatever a mail holds, reading it ends, without a panic, with no more files than it may have, and the
 // same way each time.
 func FuzzReadMail(f *testing.F) {
@@ -562,7 +580,7 @@ func TestIMAPPollOfOneMailboxForSeveralPartners(t *testing.T) {
 		from("anyone@evil.test, edi@other.test", 5)) // the other's too: it says what is wrong with it
 	b := *a
 	b.Endpoint, b.Config.AllowedSenders = "mailbox-2", []string{"edi@other.test"}
-	a.Others, b.Others = b.Config.AllowedSenders, a.Config.AllowedSenders
+	a.Others, b.Others = []string{"@Other.test"}, a.Config.AllowedSenders
 	var refused []string
 	a.Rejected = func(r Refusal) { refused = append(refused, r.From) }
 	b.Rejected = a.Rejected

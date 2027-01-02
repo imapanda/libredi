@@ -256,7 +256,7 @@ func (e *Endpoint) source() string {
 // the mail of other senders, or files of other names.
 func (e *Endpoint) takesFilesOf(other *Endpoint) string {
 	if e.IMAP != nil {
-		if sender := e.IMAP.SharesSenders(*other.IMAP); sender != "" {
+		if sender, both := e.IMAP.SharesSenders(*other.IMAP); both {
 			return fmt.Sprintf("mailbox and take the mail of %s", sender)
 		}
 		return ""

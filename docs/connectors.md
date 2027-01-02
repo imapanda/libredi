@@ -390,7 +390,8 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
-`application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
+`application/edi-consent`). A file without a name is given one, by its place in the mail and its type
+(`part-2.edi`). It keeps their bytes as sent: a text part is not converted from its
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
 of an HTML body (inline, with a `Content-ID`) are not files, nor is the signature of a signed mail
 (`smime.p7s`, `.asc`, `.sig`), which is not checked either. What holds other files is taken as it
@@ -414,7 +415,16 @@ addresses in `allowedSenders`. Each endpoint takes the mail of its own senders, 
 partner's, and leaves the mail of the others unread for them. A mail from a sender that none of them
 allows is marked as read by the first that sees it. Two endpoints that would take the mail of the same
 sender in one mailbox, or the same files in one folder of a server, are refused at start: each file
-would go to whichever looks first (#783).
+would go to whichever looks first (#783). Three things to know:
+
+- every connectors service that reads the mailbox needs all its endpoints in its configuration, the
+  other replicas and the other environment's deployment included: one that does not know a partner
+  marks its mail as read, as that of a stranger. When you add a partner, restart them together;
+- each endpoint opens its own connection and looks at the sender of each new mail. Mail providers
+  allow an account some ten or fifteen connections: beyond about ten partners, give the next ones
+  another mailbox;
+- two file patterns on one folder are only compared as they are written: `*.edi` and `ORD*` are
+  accepted, and a file that fits both goes to whichever looks first.
 
 **The first start on a mailbox that is not empty** takes every unread mail of an allowed and checked
 sender, however old: mark what was already processed as read before, or give the endpoint a mailbox

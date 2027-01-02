@@ -61,7 +61,7 @@ var errStore = errors.New("the archive did not keep the file")
 
 // file is a file of a mail, in the archive.
 type file struct {
-	name string // as the mail says it
+	name string // as the mail says it, or the one it is given (unnamed)
 	ref  archive.Ref
 	size int64
 }
@@ -172,6 +172,9 @@ func (w *walk) leaf(e *gomessage.Entity) error {
 	if w.count++; w.count > maxFilesPerMail {
 		return nil
 	}
+	if safeName(name) == "" {
+		name = unnamed(e.Header, w.count)
+	}
 	body := &failing{r: e.Body}
 	ref, size, err := w.archive.Put(w.ctx, body)
 	switch {
@@ -185,6 +188,31 @@ func (w *walk) leaf(e *gomessage.Entity) error {
 	default:
 		return fmt.Errorf("%w %q: %w", errStore, brief(name), err)
 	}
+}
+
+// unnamed is the name of a file that the mail gives none, or none that can be kept: its place among the
+// files of the mail, the same each time the mail is read, and what its type says it is.
+func unnamed(h gomessage.Header, place int) string {
+	mediaType, _, err := h.ContentType()
+	if err != nil {
+		mediaType = h.Get("Content-Type")
+	}
+	ext := ""
+	switch token(mediaType) {
+	case "application/edifact", "application/edi-consent":
+		ext = ".edi"
+	case "application/edi-x12":
+		ext = ".x12"
+	case "application/xml", "text/xml":
+		ext = ".xml"
+	case "text/csv":
+		ext = ".csv"
+	case "text/plain":
+		ext = ".txt"
+	case "message/rfc822":
+		ext = ".eml"
+	}
+	return fmt.Sprintf("part-%d%s", place, ext)
 }
 
 // tooLargeFile is a file over the maximum of its endpoint.

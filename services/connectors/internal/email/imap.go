@@ -102,29 +102,31 @@ func (c IMAPConfig) port() int {
 	return map[string]int{"": 993, TLSImplicit: 993, TLSStartTLS: 143, TLSNone: 143}[c.TLS]
 }
 
-// Source names the mailbox: two endpoints with one Source read the same messages.
+// Source names the mailbox: two endpoints with one Source read the same messages. Two names of one server,
+// or two accounts that open one mailbox, are not seen as such.
 func (c IMAPConfig) Source() string {
 	mailbox := c.Mailbox
 	if mailbox == "" || strings.EqualFold(mailbox, "INBOX") {
 		mailbox = "INBOX"
 	}
-	return fmt.Sprintf("%s:%d %q %q", strings.ToLower(c.Host), c.port(), c.User, mailbox)
+	return fmt.Sprintf("%s:%d %q %q", strings.TrimSuffix(strings.ToLower(c.Host), "."), c.port(), strings.ToLower(c.User), mailbox)
 }
 
-// SharesSenders gives a sender, as allowedSenders writes it, whose mail both would take, or nothing.
-func (c IMAPConfig) SharesSenders(other IMAPConfig) string {
+// SharesSenders says whether the mail of a sender would be taken by both, and gives it, as allowedSenders
+// writes it.
+func (c IMAPConfig) SharesSenders(other IMAPConfig) (string, bool) {
 	for _, a := range c.AllowedSenders {
 		for _, b := range other.AllowedSenders {
 			a, b := strings.ToLower(strings.TrimSpace(a)), strings.ToLower(strings.TrimSpace(b))
 			if a == b || strings.HasPrefix(b, "@") && Allowed(a, []string{b}) {
-				return a
+				return a, true
 			}
 			if strings.HasPrefix(a, "@") && Allowed(b, []string{a}) {
-				return b
+				return b, true
 			}
 		}
 	}
-	return ""
+	return "", false
 }
 
 // Authentication is the sender check in force: RequireAuthentication, or dmarc when empty.

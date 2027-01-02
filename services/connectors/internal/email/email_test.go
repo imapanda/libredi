@@ -313,7 +313,7 @@ func TestIMAPPollTakesFilesSentInlineOrAsText(t *testing.T) {
 		_ = rc.Close()
 		files[r.Filename] = string(b)
 	}
-	want := map[string]string{"a.edi": "UNH+1+ORDERS'", "b.edi": "UNH+2+ORDERS'", "": "UNH+3+ORDERS'",
+	want := map[string]string{"a.edi": "UNH+1+ORDERS'", "b.edi": "UNH+2+ORDERS'", "part-3.edi": "UNH+3+ORDERS'",
 		"c.edi": "UNH+4+ORDERS'NAD+BY+++Caf\xe9'"}
 	if len(got) != len(want) || len(files) != len(want) {
 		t.Fatalf("got %d files %q, want %q", len(got), files, want)
