@@ -275,16 +275,18 @@ EOF
 
   # 6. The api tokens that end soon, or ended in the last week: from then on, the program that uses one is
   # refused. The same ones as the alert LibrediApiTokenExpiring: those made for more than 30 days, and
-  # neither revoked nor replaced by a rotation.
+  # neither revoked nor replaced by a rotation. An admin token made for an assistant manages no token; a
+  # database from before migration 0047, which an upgrade is about to change, has none.
   section "API tokens"
   if tokens=$(psql "WITH kept AS (
-      SELECT name, role, created_at, expires_at FROM api.tokens WHERE NOT bootstrap AND revoked_at IS NULL
+      SELECT name, role, created_at, expires_at, coalesce((to_jsonb(t) ->> 'assistant')::boolean, false) AS assistant
+      FROM api.tokens t WHERE NOT bootstrap AND revoked_at IS NULL
     ), ending AS (
       SELECT extract(epoch FROM expires_at - now())::bigint AS seconds, role, name FROM kept
       WHERE expires_at - created_at > interval '30 days'
         AND expires_at BETWEEN now() - interval '7 days' AND now() + interval '30 days'
       ORDER BY expires_at LIMIT 20)
-    SELECT 'admins ' || count(*) FILTER (WHERE role = 'admin' AND (expires_at IS NULL OR expires_at > now())) || ' ' || count(*) FROM kept
+    SELECT 'admins ' || count(*) FILTER (WHERE role = 'admin' AND NOT assistant AND (expires_at IS NULL OR expires_at > now())) || ' ' || count(*) FROM kept
     UNION ALL
     SELECT 'token ' || seconds || ' ' || role || ' '
       || regexp_replace(name, '[\u0001-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]', '', 'g') FROM ending"); then
