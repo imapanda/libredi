@@ -222,6 +222,7 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/db/**'
               - 'packages/edifact/**'
+              - 'packages/einvoice/**'
               - 'packages/erp-formats/**'
               - 'packages/mapping/**'
               - 'packages/mcp-local/**'
@@ -236,6 +237,7 @@ jobs:
               - 'docs/threat-model.md'
               - 'examples/flows/**'
               - 'examples/onboarding/**'
+              - 'scripts/check-stack.sh'
             worker: &worker
               - *pnpm
               - *image
@@ -245,10 +247,12 @@ jobs:
               - 'packages/contracts/**'
               - 'packages/db/**'
               - 'packages/edifact/**'
+              - 'packages/einvoice/**'
               - 'packages/erp-formats/**'
               - 'packages/lifecycle/**'
               - 'packages/mapping/**'
               - 'packages/queue/**'
+              - 'packages/registry/**'
               - 'packages/service-kit/**'
               - 'contracts/**'
               # The reference flows and the samples its tests run.
@@ -271,7 +275,10 @@ jobs:
               - 'packages/api-client/**'
               - 'packages/contracts/**'
               - 'packages/service-kit/**'
+              - 'contracts/**'
+              - 'docs/mcp-remote.md'
               - 'docs/permissions.md'
+              - 'examples/onboarding/**'
             web:
               - *pnpm
               - *image
@@ -354,6 +361,7 @@ jobs:
               - 'packages/einvoice/**'
               - 'packages/contracts/**'
               - 'contracts/canonical/**'
+              - 'contracts/erp-formats/**'
               - 'scripts/en16931-validate.sh'
             # The engine has no dependency: only its code, the harness and the Node.js version count.
             performance:
