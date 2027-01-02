@@ -213,6 +213,7 @@ describe("taking jobs", () => {
         // in the worker, the count does not wait for it.
         {
           timeoutMs: 50,
+          graceMs: 20,
           retry: { maxAttempts: 16 },
           heartbeat: {
             query: async (text, values) => {
@@ -239,6 +240,7 @@ describe("taking jobs", () => {
       {
         batch: 4,
         timeoutMs: 50,
+        graceMs: 20,
         onOutcome: (o) => told.push(`${o.msgId} ${o.result}`),
         heartbeat: {
           query: async (text, values) => {
@@ -262,6 +264,7 @@ describe("taking jobs", () => {
     await sendJob(db, types, QUEUE, job(1));
     const late = processJobs(db, types, QUEUE, () => new Promise(() => {}), {
       timeoutMs: 50,
+      graceMs: 20,
       heartbeat: {
         query: async () => {
           throw new Error("connection reset");

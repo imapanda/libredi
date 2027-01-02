@@ -263,6 +263,13 @@ func TestWebhookChecksTheCertificateWithoutPosting(t *testing.T) {
 	if err != nil || steps(res) != "dns:ok tcp:ok tls:TLS_UNTRUSTED" || posted {
 		t.Fatalf("%s, %v, posted %v", steps(res), err, posted) // httptest's certificate is not in the system roots
 	}
+	// The settings of the configuration, whose secret is named: accepted, and never opened, as
+	// nothing is signed (#647).
+	full := map[string]any{"url": srv.URL + "/hook", "secret": map[string]string{"stored": "secret"}, "allowHttp": false, "timeout": "10s"}
+	res, err = tester().Run(t.Context(), Request{Kind: "http-webhook", Settings: settings(t, full), EndpointID: "12"})
+	if err != nil || steps(res) != "dns:ok tcp:ok tls:TLS_UNTRUSTED" || posted {
+		t.Fatalf("with its secret named: %s, %v, posted %v", steps(res), err, posted)
+	}
 }
 
 func startIMAP(t *testing.T) (int, string) {

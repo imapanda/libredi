@@ -44,7 +44,8 @@ From `@libredi/service-kit`, for every service, with the names of its documentat
 | `process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `nodejs_eventloop_lag_seconds` | | CPU, memory, heap, event loop lag |
 | `libredi_queue_depth` | `queue` | Depth |
 | `libredi_queue_oldest_message_age_seconds` | `queue` | How long the job ready the longest has waited to be taken; alert when a queue is not drained |
-| `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `dead_lettered`) | Jobs by outcome; alerts on failing and dead-lettered jobs |
+| `libredi_jobs_total` | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) | Jobs by outcome; alerts on failing, waiting and dead-lettered jobs |
+| `libredi_circuit_open`, `libredi_dependency_failures_total` | `dependency` | No panel yet: the alert on a dependency that keeps failing |
 | `libredi_job_wait_seconds`, `libredi_job_duration_seconds` | `queue`, `type` | Wait in the queue, duration of jobs |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | | Spans sent and lost |
 | `libredi_storage_used_bytes`, `_free_bytes`, `_used_files`, `_free_files` | `volume` (`database`, `archive`, `backups`, and `system` when it is another disk) | Volumes and files used; alerts on storage (`scripts/check-storage.sh`) |
@@ -97,7 +98,7 @@ in [connectors](connectors.md#observability):
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `reason` | Mails in the name of a partner that are not authenticated |
 | `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_expiry_timestamp_seconds` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
-| `libredi_connector_intake_refusals_total` | `endpoint`, `environment` | The api refuses the connectors, not their files |
+| `libredi_connector_intake_refusals_total`, `libredi_connector_last_intake_refusal_timestamp_seconds` | `endpoint`, `environment` | The api refuses the connectors, not their files |
 
 From the worker, about the in-app alerts it sends (#457):
 

@@ -25,8 +25,12 @@ of headings; tables and their headers; labels of form fields; the language of th
 duplicate ids. A new page is added to `PAGES` in the test.
 
 `E2E_CONSOLE=1 scripts/e2e-compose.sh` also runs axe in a real browser (Playwright, on the Compose
-stack) on the dashboard, the message list and each tab of a message, with the contrast of colours
-measured on the real layout.
+stack), with the contrast of colours measured on the real layout:
+
+- `pages.e2e.ts`, on every page and its form, in both languages and both themes; it also checks that
+  no page scrolls sideways at a width of 320 CSS pixels (reflow), and that none has an error;
+- `console.e2e.ts` and `admin.e2e.ts`, on the states a person reaches: each tab of a message, a
+  message that failed, the first-run guide, a promotion, a token just created, the forms filled.
 
 Two more tests cover what axe cannot see in jsdom:
 
@@ -39,10 +43,17 @@ Two more tests cover what axe cannot see in jsdom:
   field border token (`--color-border` stays for decoration), no colour literal outside the
   tokens, no `animation`, `transition` or smooth scroll without a `prefers-reduced-motion` guard,
   and `main` and the document forms scroll sideways while the navigation wraps (reflow).
-- `keyboard.test.tsx` checks that the focus is on the `h1` after a navigation (three pages), and,
+- `keyboard.test.tsx` checks that the focus is on the `h1` after a navigation (three pages), that
+  it stays at the top when the browser has just loaded the page (the skip link comes first), and,
   on the message list and on each tab of a message, that no `tabindex` is positive and no control
   is out of the tab order, but the roving tabs and the rows and headings that take the focus by
   script. Every control takes the focus.
+- `focus.test.tsx` checks where the focus goes within a page (WCAG 2.4.3, #593): to the heading of a
+  form or a panel that opens, back to the button that opened it, and to what an action says it did
+  when its own button goes (saved, removed, replayed, acknowledged, the last page of a list).
+  `focus.tsx` has what does it. An action that removes the button that has the focus always says
+  where it goes next, with `useFocusNext`; a button whose action runs is a `BusyButton`, which
+  ignores clicks and is not `disabled`, because a browser takes the focus from a disabled button.
 
 ## Checked by a person
 
@@ -58,6 +69,6 @@ layout, colours or interaction:
       the title of each page, the announcements of the live regions (a token created, a status),
       the error of a form read with its field, and tables read with their headers.
 - [ ] **Zoom and reflow**: 200 % zoom, and a width of 320 CSS pixels, in a real browser: the tests
-      check that wide content scrolls inside the page, not that nothing is cut.
+      check that the page itself does not scroll sideways, not that nothing is cut.
 - [ ] **Motion and preferences**: the theme of the system is followed, and the system setting
       "reduce motion" is respected by anything new that moves.

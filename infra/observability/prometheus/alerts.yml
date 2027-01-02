@@ -131,6 +131,30 @@ groups:
           summary: "Jobs of type {{ $labels.type }} in {{ $labels.queue }} failed on their last attempt"
           description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
 
+      # A job that waits for something that is down spends no attempt (docs/failure-modes.md): it is
+      # neither retried nor dead-lettered, so the two rules above say nothing of it.
+      - alert: LibrediMessagesWaiting
+        # A message that waits is tried every 6 minutes at most, so a window of 7 always holds a try
+        # while one waits. It stays true 7 minutes after the last: 12 in all are an outage of 5.
+        expr: sum(rate(libredi_jobs_total{queue="messages", outcome="deferred"}[7m])) > 0
+        for: 12m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessageswaiting"
+          summary: "Messages have waited for the translator or the archive for more than 5 minutes"
+          description: "Nothing is lost: they go on by themselves once it works again. Nothing that needs it is delivered until then. The worker's logs say which (errorName of the deferred jobs)."
+
+      - alert: LibrediDependencyUnavailable
+        expr: max by (service, dependency) (libredi_circuit_open) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredidependencyunavailable"
+          summary: "The {{ $labels.service }} has not been able to use {{ $labels.dependency }} for 5 minutes"
+          description: "Its calls keep failing, so it leaves {{ $labels.dependency }} alone and asks it now and then. What needs it waits. Look at the state and the logs of {{ $labels.dependency }}."
+
       # A day by default: set the delay that your partners agreed to. A partner that never sends a
       # CONTRL leaves its messages `delivered`: silence this alert for it (docs/operations.md).
       - alert: LibrediAcknowledgementsOverdue
@@ -325,7 +349,16 @@ groups:
       # The api refuses the connectors rather than their files (#648): the files wait at their
       # source until the token or the configuration is fixed.
       - alert: LibrediIntakeRefused
-        expr: sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
+        # Or refused at the last poll, for an endpoint polled less often than that (#910): no poll went
+        # through since, and it is not its server that no longer answers.
+        expr: >-
+          sum by (endpoint, environment) (increase(libredi_connector_intake_refusals_total[30m])) > 0
+          or (
+            max by (endpoint, environment) (libredi_connector_last_intake_refusal_timestamp_seconds)
+            > max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds)
+            and time() - max by (endpoint, environment) (libredi_connector_last_intake_refusal_timestamp_seconds)
+            < 3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds)
+          )
         for: 5m
         labels:
           severity: critical
