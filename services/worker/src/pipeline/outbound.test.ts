@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { PGlite } from "@electric-sql/pglite";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
-import { loadCsvFormat } from "@libredi/erp-formats";
+import { loadCsvFormat, loadFormat, readFiles, renderFiles } from "@libredi/erp-formats";
 import { createQueue, type Job, type Outcome, processJobs, sendJob } from "@libredi/queue";
 import { databaseWithPgmq } from "@libredi/queue/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -21,8 +21,8 @@ import {
 } from "./index.ts";
 
 /*
- * The outbound pipeline end to end on the reference flows csv-to-ordrsp and csv-to-desadv: the
- * ERP file of each fixture becomes one interchange that is, byte for byte, the fixture's EDIFACT.
+ * The outbound pipeline end to end on the outbound reference flows: the ERP file of each fixture,
+ * CSV or XML, becomes one interchange that is, byte for byte, the fixture's EDIFACT.
  */
 
 const repo = new URL("../../../../", import.meta.url);
@@ -58,9 +58,7 @@ async function referenceFlow(
     },
     registries: corpusRegistries,
     mappings,
-    format: loadCsvFormat(
-      await yaml(`${folder}${settings["format"] as string}`),
-    ) as OutboundFlow["format"],
+    format: loadFormat(await yaml(`${folder}${settings["format"] as string}`)),
     envelope: {
       ...envelope,
       ...(lineBreak === undefined ? {} : { lineBreak: breaks[lineBreak as string] }),
@@ -88,12 +86,19 @@ async function run(
   references: MemoryReferences,
   at: Date,
   input: Uint8Array,
-  fileName: string,
+  fileName?: string,
   environment: "test" | "production" = "production",
 ) {
   const id = randomUUID();
   const fileSha256 = await archive.put(input);
-  store.add({ id, environment, flowId: flow.id, state: "received", fileSha256, fileName });
+  store.add({
+    id,
+    environment,
+    flowId: flow.id,
+    state: "received",
+    fileSha256,
+    ...(fileName === undefined ? {} : { fileName }),
+  });
   await sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type: "message.parse",
     version: 1,
@@ -132,6 +137,7 @@ describe("the outbound pipeline of the worker", () => {
     ["csv-to-invoic", "INVOIC"],
     ["csv-to-recadv", "RECADV"],
     ["csv-to-ordchg", "ORDCHG"],
+    ["xml-to-desadv", "DESADV"],
   ])(
     "writes the EDIFACT of the reference flow %s, byte for byte, numbered and handed to the connectors",
     async (name, type) => {
@@ -253,6 +259,108 @@ describe("the outbound pipeline of the worker", () => {
     expect(`${transition?.from}>${transition?.to}`).toBe("received>failed");
     expect(transition?.error?.code).toBe("ERP_FILE_INVALID");
     expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails an XML file that cannot be read, at received, with its name and where", async () => {
+    const flow = await referenceFlow("xml-to-desadv", "DESADV");
+    const { id } = await run(
+      flow,
+      new MemoryReferences(),
+      new Date(),
+      // Cut before its end, as a file taken while the ERP still writes it.
+      (await read("examples/flows/xml-to-desadv/fixtures/des-0100.xml")).subarray(0, 900),
+      "erp-export-2030-10-20.xml",
+    );
+    const [transition] = store.transitions.get(id) ?? [];
+    expect(`${transition?.from}>${transition?.to}`).toBe("received>failed");
+    expect(transition?.error?.code).toBe("ERP_FILE_INVALID");
+    expect(transition?.error?.message).toMatch(
+      /^The ERP file cannot be read: file erp-export-2030-10-20\.xml, line 25, /,
+    );
+    expect(await deliveries()).toEqual([]);
+  });
+
+  it("fails at once an XML file that declares entities, received without a name", async () => {
+    const flow = await referenceFlow("xml-to-desadv", "DESADV");
+    const { id, outcomes } = await run(
+      flow,
+      new MemoryReferences(),
+      new Date(),
+      new TextEncoder().encode('<!DOCTYPE Export [<!ENTITY a "b">]><Export>&a;</Export>'),
+    );
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done"]);
+    expect(store.transitions.get(id)?.at(-1)).toMatchObject({
+      from: "received",
+      to: "failed",
+      error: {
+        code: "ERP_FILE_INVALID",
+        message: expect.stringMatching(/^The ERP file cannot be read: file file, line 1, /),
+      },
+    });
+  });
+
+  it("writes the same EDIFACT from the same despatches in JSON Lines", async () => {
+    const flow = await referenceFlow("xml-to-desadv", "DESADV");
+    const folder = "examples/flows/xml-to-desadv/";
+    const format = loadFormat({
+      formatVersion: 1,
+      format: "json",
+      name: "ERP despatches, JSON Lines",
+      layout: "lines",
+      fields: [
+        "number",
+        "shippedOn",
+        "expectedOn",
+        "orderNumber",
+        "supplierGln",
+        "customerGln",
+        "deliverToGln",
+      ].map((name) => ({ path: name, field: name })),
+      records: [
+        {
+          path: "lines",
+          source: "lines",
+          fields: [
+            { path: "line", field: "line", type: "integer" },
+            { path: "gtin", field: "gtin" },
+            { path: "quantity", field: "quantity", type: "decimal" },
+            { path: "unit", field: "unit" },
+          ],
+        },
+        {
+          path: "pallets",
+          source: "pallets",
+          fields: [{ path: "sscc", field: "sscc" }],
+          records: [
+            {
+              path: "contents",
+              source: "contents",
+              fields: [
+                { path: "line", field: "line", type: "integer" },
+                { path: "quantity", field: "quantity", type: "decimal" },
+                { path: "unit", field: "unit" },
+                { path: "batch", field: "batch" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const despatches = readFiles(flow.format, {
+      "des-0100.xml": new Uint8Array(await read(`${folder}fixtures/des-0100.xml`)),
+    });
+    const [file] = renderFiles(format, despatches, "despatches.jsonl");
+    await run(
+      { ...flow, format },
+      new MemoryReferences({ prefix: "IC", width: 6, first: 910 }),
+      new Date("2030-10-20T08:30Z"),
+      file?.bytes as Uint8Array,
+      "despatches-of-today.jsonl",
+    );
+    const [delivery] = await deliveries();
+    expect(
+      Buffer.from(await archive.get((delivery as Job).payload["archiveSha256"] as string)),
+    ).toEqual(await read(`${folder}fixtures/des-0100.edi`));
   });
 
   it("fails a file whose canonical document is not valid, and says which document it is (#638)", async () => {
