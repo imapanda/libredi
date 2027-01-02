@@ -47,7 +47,7 @@ export interface MappingErrorData {
 }
 
 /** A limit of a run, by the name of its setting. */
-export type LimitName = keyof Limits | "memoryMb";
+export type LimitName = keyof Limits | "memoryMb" | "residentMb";
 
 /** The one error the runner throws: nothing partial is kept when it does. */
 export class MappingError extends Error implements MappingErrorData {

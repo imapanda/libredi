@@ -51,6 +51,7 @@ not parse or calls an unavailable function; 4: anything else.
 | You see | Cause | Fix |
 | --- | --- | --- |
 | `not a valid mapping: ...` | The file does not follow `mapping.schema.json`; the message names the place | Start the file with `# yaml-language-server: $schema=...` so that your editor shows the problem as you type |
+| `INVALID_MAPPING` | A field has both an expression and fields, or neither, or a lookup table holds something else than text | The message names the field |
 | `INVALID_EXPRESSION` | An expression is not valid JSONata | The caret points at the character; a quote or a bracket is often missing |
 | `UNAVAILABLE_FUNCTION` | `$eval`, `$now`, `$millis`, `$random` or `$shuffle` | A mapping must depend on its input alone: pass a date in through the input |
 | `EXPRESSION_FAILED` | An expression failed: `$error`, `$number` of something that is not a number, a function given a wrong value | The message says what was read, what it gave and what to write instead; [each reason](validation-errors.md#errors-of-a-mapping) is explained |
