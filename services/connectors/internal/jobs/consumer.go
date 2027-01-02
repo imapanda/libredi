@@ -96,6 +96,9 @@ type run struct {
 	done      chan struct{}
 	abandoned bool // given back or lost: nothing more is done to the job
 	succeeded bool // the handler returned nil: the job is never given back, only completed
+	settling  bool // work itself ends the job: Stop leaves it to it
+	// quiet stops the heartbeat, and waits for a renewal under way: nothing renews the claim after it.
+	quiet func()
 	// steps are those of the handler that cannot be undone, for Stop to wait for (internal/commit).
 	steps commit.Marker
 	committed bool // the handler called NoReturn: the job ends by its answer, and is not given back
@@ -143,20 +146,24 @@ func Allow(ctx context.Context, d time.Duration) {
 // did not end it.
 var ErrInterrupted = errors.New("jobs: the last run of the job stopped past the point of no return")
 
-func (c *Consumer) commit(ctx, runCtx context.Context, r *run) error {
+func (c *Consumer) commit(ctx, runCtx context.Context, r *run) (err error) {
 	// A step for Stop too, which then waits for it: it begins before the mark is written, and not at
-	// all once the consumer stops. Once taken, it ends with the job.
+	// all once the consumer stops. Once taken, it ends with the job; when it is refused, after the
+	// last statement on the claim, which Stop may then defer.
 	end, err := commit.Begin(commit.With(ctx, &r.steps))
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
 	kept, err := c.o.Queue.Commit(ctx, r.job.Claim, c.o.Lease)
 	if err != nil {
-		end()
 		return fmt.Errorf("the lease of the job could not be renewed: %w", err)
 	}
 	if !kept {
-		end()
 		return errLost
 	}
 	c.mu.Lock()
@@ -170,7 +177,6 @@ func (c *Consumer) commit(ctx, runCtx context.Context, r *run) error {
 	}
 	c.mu.Unlock()
 	if err != nil {
-		end()
 		// Given back while the statement was on its way: the mark must not stay on a job whose step was
 		// not taken.
 		free, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -293,8 +299,8 @@ func (c *Consumer) takeJobs() {
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					// Handed over while stopping: straight back, as if it had not been claimed.
+					_, _ = c.o.Queue.Defer(ctx, job.Claim, 0)
 					continue
 				}
 				c.launch(job)
@@ -378,6 +384,11 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if c.m != nil && !job.EnqueuedAt.IsZero() {
 		c.m.wait.Observe(time.Since(job.EnqueuedAt).Seconds(), job.Queue, kind)
 	}
+	if job.Committed || job.Attempt > o.MaxAttempts {
+		if !c.settle(r) {
+			return // given back already
+		}
+	}
 	if job.Committed {
 		// The step may have been taken: a person looks, rather than it being taken again. Before the
 		// count of the attempts, which would say something else of the same job.
@@ -390,10 +401,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 		return
 	}
 	if job.Attempt > o.MaxAttempts {
-		reason := fmt.Sprintf("claimed %d times and never finished: it keeps stopping its worker", job.Attempt)
+		reason := fmt.Sprintf("claimed %d times and never finished: its worker was stopped each time, or the last time", job.Attempt)
 		if ok, _ := o.Queue.DeadLetter(bg, job.Claim, reason, c.result(job, ErrPoison)...); ok {
 			c.count(job, kind, "dead_lettered")
-			log.Error("job given up on: it keeps stopping its worker", "attempt", job.Attempt)
+			log.Error("job given up on: its worker stopped before its end each time, or the last time", "attempt", job.Attempt)
 		}
 		return
 	}
@@ -414,6 +425,14 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 			}
 		})
 		defer stopHeartbeat()
+		c.mu.Lock()
+		abandoned := r.abandoned
+		r.quiet = stopHeartbeat
+		c.mu.Unlock()
+		if abandoned {
+			close(hbExited)
+			return // given back before it began: nothing may renew its claim
+		}
 		go func() {
 			defer close(hbExited)
 			c.heartbeat(bg, r, hbDone, log)
@@ -428,11 +447,11 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	if c.m != nil {
 		c.m.duration.Observe(time.Since(started).Seconds(), job.Queue, kind)
 	}
-	// One critical section: once succeeded is set, Stop no longer gives the job back.
+	// One critical section: once one of the two is set, Stop no longer gives the job back.
 	c.mu.Lock()
 	abandoned := r.abandoned
-	if !abandoned && err == nil {
-		r.succeeded = true
+	if !abandoned {
+		r.succeeded, r.settling = err == nil, err != nil
 	}
 	c.mu.Unlock()
 	if abandoned {
@@ -444,8 +463,9 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	}
 	stopHeartbeat()
 	if !retry.IsPermanent(err) && (errors.Is(err, commit.ErrStopping) || errors.Is(context.Cause(ctx), errStopping)) {
-		// Cut short by the stop: it did not fail, whatever its attempt. Another replica has it now.
-		if ok, qerr := o.Queue.Release(bg, job.Claim, 0); qerr != nil || !ok {
+		// Cut short by the stop: it did not fail, and its attempt is not counted, which could be its
+		// last. Another replica has it now.
+		if ok, qerr := o.Queue.Defer(bg, job.Claim, 0); qerr != nil || !ok {
 			obs.LogWarn(ctx, log, "could not give the job back", qerr)
 		}
 		return
@@ -669,41 +689,83 @@ const CommitGrace = 4 * time.Second
 // endingGrace is how long Stop waits for the jobs past NoReturn that it cancelled after that.
 const endingGrace = 3 * time.Second
 
-// giveBack ends a run the consumer stops waiting for, and counts what became of it: finished
-// meanwhile, or cancelled and given back. It reports true for a run past NoReturn, which is cancelled
-// and not given back: the answer of its handler ends the job.
-func (c *Consumer) giveBack(r *run, report *StopReport) (ending bool) {
+// settle takes the end of a job from Stop; false when Stop has given the job back already.
+func (c *Consumer) settle(r *run) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r.settling = !r.abandoned
+	return r.settling
+}
+
+// outcome is what became of a run that Stop no longer waits for.
+type outcome int
+
+const (
+	lost       outcome = iota // another replica has the job, or its lease will give it one
+	finished                  // it ended meanwhile
+	released                  // cancelled, and given back
+	completing                // done, or given up, and its statement still failing
+	ending                    // past NoReturn: cancelled, and the answer of its handler ends the job
+)
+
+// giveBack ends a run the consumer stops waiting for. The job is given back as if it had not been
+// claimed, and so never given up for the stop, even on its last attempt; but for one that may have
+// reached its destination (unanswered), whose attempt was made and counts.
+func (c *Consumer) giveBack(r *run, unanswered bool) outcome {
 	select {
 	case <-r.done:
-		report.Finished++
-		return false
+		return finished
 	default:
 	}
 	c.mu.Lock()
-	already, succeeded, committed := r.abandoned, r.succeeded, r.committed
-	if !succeeded && !committed {
+	already, succeeded, settling, committed, quiet := r.abandoned, r.succeeded, r.settling, r.committed, r.quiet
+	if !succeeded && !settling && !committed {
 		r.abandoned = true
 	}
 	c.mu.Unlock()
-	if already {
-		return false // its lease was lost: another replica has it
-	}
-	if succeeded {
-		// Done, its completion still failing: given back, it would run again at once.
-		report.Completing++
-		return false
-	}
-	r.cancel(errStopping)
-	if committed {
-		return true
-	}
 	// Bounded: a database that does not answer must not hold the stop. The lease ends by itself.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if ok, _ := c.o.Queue.Release(ctx, r.job.Claim, 0); ok {
-		report.Released++
+	switch {
+	case already:
+		return lost
+	case succeeded:
+		return completing // given back, it would run again at once
+	case settling:
+		select {
+		case <-r.done:
+			return finished
+		case <-ctx.Done():
+			return completing
+		}
 	}
-	return false
+	r.cancel(errStopping)
+	if committed {
+		return ending
+	}
+	giveBack := c.o.Queue.Defer
+	if unanswered || !within(ctx, quiet) {
+		giveBack = c.o.Queue.Release // the next claim has another attempt: nothing late can touch it
+	}
+	if ok, _ := giveBack(ctx, r.job.Claim, 0); ok {
+		return released
+	}
+	return lost
+}
+
+// within runs wait, when there is one, and reports whether it ended before ctx.
+func within(ctx context.Context, wait func()) bool {
+	if wait == nil {
+		return true
+	}
+	done := make(chan struct{})
+	go func() { wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // Stop stops taking jobs, lets the running ones finish for grace (8 s when zero), and those that
@@ -750,30 +812,50 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 			over = true
 		}
 	}
-	// From here no file leaves any more: what has not sent its own is cancelled, and given back.
+	// From here no file leaves any more: what has not sent its own is cancelled, and given back. All
+	// at once: the time a database takes to answer is not theirs to add up.
 	var report StopReport
+	var counting sync.Mutex
+	var giving sync.WaitGroup
+	var late []*run // past NoReturn
+	give := func(r *run, unanswered bool) {
+		giving.Go(func() {
+			what := c.giveBack(r, unanswered)
+			counting.Lock()
+			defer counting.Unlock()
+			switch what {
+			case finished:
+				report.Finished++
+			case released:
+				report.Released++
+			case completing:
+				report.Completing++
+			case ending:
+				late = append(late, r)
+			}
+		})
+	}
 	type leaving struct {
 		*run
 		idle <-chan struct{}
 	}
 	var left []leaving
-	var ending []*run
 	for _, r := range runs {
 		idle := r.steps.Close()
 		select {
 		case <-idle:
-			c.giveBack(r, &report)
+			give(r, false)
 		default:
 			left = append(left, leaving{r, idle})
 		}
 	}
 	// What has is waited for, and ended as soon as its destination has answered: it is done, or it
-	// fails and is given back by itself, without the wait before its next try.
+	// is given back, without the wait before its next try.
 	last := time.NewTimer(CommitGrace)
 	defer last.Stop()
-	late := false
+	over = false
 	for _, r := range left {
-		for waiting := !late; waiting; {
+		for waiting := !over; waiting; {
 			select {
 			case <-r.done:
 				waiting = false
@@ -781,23 +863,22 @@ func (c *Consumer) Stop(grace time.Duration) StopReport {
 				r.cancel(errStopping)
 				r.idle = nil
 			case <-last.C:
-				late, waiting = true, false
+				over, waiting = true, false
 			}
 		}
-		if c.giveBack(r.run, &report) {
-			ending = append(ending, r.run)
-		}
+		give(r.run, r.idle != nil)
 	}
+	giving.Wait()
 	ended := time.NewTimer(endingGrace)
 	defer ended.Stop()
-	for i, r := range ending {
+	for i, r := range late {
 		select {
 		case <-r.done:
 			report.Finished++
 			continue
 		case <-ended.C:
 		}
-		report.Completing += len(ending) - i
+		report.Completing += len(late) - i
 		break
 	}
 	// The completions still pending give up: they are left to their lease.

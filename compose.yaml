@@ -420,6 +420,8 @@ services:
   proxy:
     build: ./infra/caddy
     restart: unless-stopped
+    # Compose stops it first: the requests under way have as long to end as the api gives them.
+    stop_grace_period: 20s
     networks: [edge]
     environment:
       <<: *proxy-limits
@@ -483,6 +485,7 @@ services:
     # The same image as the plain proxy: Caddy built from its sources (infra/caddy/Dockerfile).
     build: ./infra/caddy
     restart: unless-stopped
+    stop_grace_period: 20s
     networks: [edge]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:

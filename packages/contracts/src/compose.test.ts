@@ -525,6 +525,10 @@ describe("the hardening check", () => {
       );
       expect(grace, name).toBeGreaterThanOrEqual((name === "connectors" ? go : node) + 2);
     }
+    // In front of them, a request must not be cut before the api would end it.
+    for (const name of ["proxy", "proxy-tls"]) {
+      expect((compose.services[name] as Service).stop_grace_period, name).toBe("20s");
+    }
   });
 
   describe("the exceptions", () => {

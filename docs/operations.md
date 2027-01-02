@@ -381,9 +381,9 @@ each service then:
 2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
    receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
 3. hands back what is not over: a job is undone and goes back at once, for another replica or for
-   the next start, without counting as an attempt (the connectors count one); a request gets a 503
-   with the code `INTERRUPTED`. **A delivery whose file has left** (the request of a webhook, the
-   end of a mail, the rename on a server) has 4 seconds more to hear from its destination;
+   the next start, without counting as an attempt; a request gets a 503 with the code `INTERRUPTED`.
+   **A delivery whose file has left** (the request of a webhook, the end of a mail, the rename on a
+   server) has 4 seconds more to hear from its destination;
 4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
    (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
 

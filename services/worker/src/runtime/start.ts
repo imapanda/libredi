@@ -1,5 +1,11 @@
 import { FilesystemArchive } from "@libredi/archive";
-import { connectionConfig, databaseFault, PgMessageStore, PgReferences } from "@libredi/db";
+import {
+  connectionConfig,
+  databaseFault,
+  databaseMayPass,
+  PgMessageStore,
+  PgReferences,
+} from "@libredi/db";
 import type { Outcome, RetryPolicy, SqlClient } from "@libredi/queue";
 import {
   errorDetails,
@@ -231,7 +237,7 @@ export async function startWorker(
   // being started again until it is.
   await waitForDependency(async () => (await connect()).end(), {
     what: "database",
-    mayPass: (error) => databaseFault(error) !== undefined,
+    mayPass: databaseMayPass,
     signal: options.signal,
     logger: {
       debug: (msg, fields) => log({ level: "debug", msg, ...fields }),

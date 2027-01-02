@@ -192,8 +192,8 @@ func TestStopGivesRunningJobsBack(t *testing.T) {
 		t.Fatalf("report %+v", report)
 	}
 	jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second)
-	if len(jobs) != 1 || jobs[0].Attempt != 2 {
-		t.Fatalf("the given-back job is not ready at once: %+v", jobs)
+	if len(jobs) != 1 || jobs[0].Attempt != 1 {
+		t.Fatalf("the given-back job is not ready at once, as if it had not been claimed: %+v", jobs)
 	}
 }
 
@@ -287,9 +287,105 @@ func TestStopNeverGivesAJobUp(t *testing.T) {
 	if dead := q.Dead("deliver"); len(dead) != 0 {
 		t.Fatalf("given up: %+v", dead)
 	}
-	if jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second); len(jobs) != 2 {
-		t.Fatalf("%d jobs left for another replica, want both", len(jobs))
+	// The next replica runs both, on their last attempt still: nothing was counted against them.
+	var ran atomic.Int32
+	next := consumer(t, q, func(_ context.Context, _ ClaimedJob, jc JobContext) error {
+		if jc.Attempt != 1 {
+			t.Errorf("attempt %d, want 1", jc.Attempt)
+		}
+		ran.Add(1)
+		return nil
+	}, func(o *Options) { o.Lease, o.MaxAttempts = time.Minute, 1 })
+	next.Start()
+	defer next.Stop(time.Second)
+	eventually(t, "both jobs done by the next replica", func() bool {
+		s, _ := q.Stats(t.Context(), "deliver")
+		return ran.Load() == 2 && s.Depth == 0 && s.InFlight == 0
+	})
+	if dead := q.Dead("deliver"); len(dead) != 0 {
+		t.Fatalf("given up by the next replica: %+v", dead)
 	}
+}
+
+// A delivery that left and was not answered in time is given back too, its attempt counted: it was
+// made, and its destination may have the file.
+func TestStopCountsADeliveryThatWasNotAnswered(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	sent := make(chan struct{})
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		end, err := commit.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer end()
+		close(sent)
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(o *Options) { o.Lease, o.Heartbeat = time.Minute, 5*time.Millisecond })
+	c.Start()
+	<-sent
+	if report := c.Stop(time.Millisecond); report != (StopReport{Released: 1}) {
+		t.Fatalf("report %+v", report)
+	}
+	if jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second); len(jobs) != 1 || jobs[0].Attempt != 2 {
+		t.Fatalf("left for the next replica: %+v, want its second attempt", jobs)
+	}
+}
+
+// Nothing of a stopped run may touch the job once it is given back: the next claim has the same
+// attempt, so a late renewal would hold it, and a late statement end it.
+func TestNothingRenewsAJobThatTheStopGaveBack(t *testing.T) {
+	q := &slowExtend{Memory: &Memory{}, asked: make(chan struct{}), answer: make(chan struct{})}
+	send(t, q.Memory, `{}`)
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}, func(o *Options) { o.Lease, o.Heartbeat = time.Minute, time.Millisecond })
+	c.Start()
+	<-q.asked // a renewal is on its way
+	stopped := make(chan StopReport)
+	go func() { stopped <- c.Stop(time.Millisecond) }()
+	select {
+	case report := <-stopped:
+		if report.Released != 1 {
+			t.Fatalf("report %+v", report)
+		}
+	case <-time.After(20 * time.Millisecond):
+		close(q.answer)
+		<-stopped
+	}
+	if jobs, _ := q.Claim(t.Context(), "deliver", 5, time.Second); len(jobs) != 1 {
+		t.Fatalf("given back %+v, want the job", jobs)
+	}
+	if n := q.late.Load(); n != 0 {
+		t.Fatalf("%d renewals after the job was given back", n)
+	}
+}
+
+// slowExtend answers its first renewal when told, and counts those that come after a Defer.
+type slowExtend struct {
+	*Memory
+	once          sync.Once
+	asked, answer chan struct{}
+	deferred      atomic.Bool
+	late          atomic.Int32
+}
+
+func (q *slowExtend) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	if q.deferred.Load() {
+		q.late.Add(1)
+	}
+	q.once.Do(func() { close(q.asked); <-q.answer })
+	if q.deferred.Load() {
+		q.late.Add(1)
+	}
+	return q.Memory.Extend(ctx, c, lease)
+}
+
+func (q *slowExtend) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
+	q.deferred.Store(true)
+	return q.Memory.Defer(ctx, c, delay)
 }
 
 func TestQueueNamesAndRoomForTheDeadLetterQueue(t *testing.T) {
