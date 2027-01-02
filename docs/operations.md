@@ -328,6 +328,9 @@ from the SFTP gateway.
   with PostgreSQL idle, give the api more connections (`LIBREDI_API_DATABASE_CONNECTIONS`, within
   [their budget](#connections)), and the intake follows, or add a replica. More places than the
   machine can serve make every request slower, and none more served.
+- **Try it**: `scripts/overload-drill.sh`, from a clone of the repository, gives an api ten times the
+  files it has places for, on a PostgreSQL of its own, and counts: none lost, none recorded that was
+  refused, the console still answered, and the memory within that of the container.
 - **What it does not do**: share the places of a kind between tokens. A token that asks for a lot of
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).

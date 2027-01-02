@@ -89,16 +89,22 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
   /** An operator and a probe, for as long as the drill lasts. */
   const others = new AbortController();
   const waits: number[] = [];
+  // A token of its own, as a person has: the limit a minute is that of a token.
+  const operator = await token("console", "viewer");
+  const unanswered = new Map<string, number>();
   const reads = (path: string, pause: number) =>
     (async () => {
       while (!others.signal.aborted) {
         const began = performance.now();
         const response = await fetch(`${base}${path}`, {
-          headers: { authorization: `Bearer ${secret}` },
+          headers: { authorization: `Bearer ${operator}` },
         });
         await response.arrayBuffer();
         waits.push(performance.now() - began);
-        if (!response.ok) problems.push(`GET ${path} was answered ${response.status}`);
+        if (!response.ok) {
+          const what = `GET ${path} was answered ${response.status}`;
+          unanswered.set(what, (unanswered.get(what) ?? 0) + 1);
+        }
         await sleep(pause);
       }
     })();
@@ -166,6 +172,7 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
   );
   others.abort();
   await watching;
+  for (const [what, times] of unanswered) problems.push(`${what}, ${times} times`);
   waits.sort((a, b) => a - b);
   say(
     `the console and the probe: ${waits.length} answers, half in ${Math.round(waits[waits.length >> 1] ?? 0)} ms, 99 % in ${Math.round(waits[Math.floor(waits.length * 0.99)] ?? 0)} ms`,
