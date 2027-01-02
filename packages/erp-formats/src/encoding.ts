@@ -1,4 +1,5 @@
 import { FormatError, type Position } from "./errors.ts";
+import { runningTotal } from "./positions.ts";
 
 export type TextEncoding = "utf-8" | "windows-1252" | "iso-8859-1" | "iso-8859-15";
 
@@ -113,18 +114,8 @@ export function decode(bytes: Uint8Array, encoding: TextEncoding, file?: string)
     } catch {
       throw new FormatError("is not valid UTF-8", where(start + firstInvalidUtf8(body)));
     }
-    // Positions are asked for in order, so each call counts only the bytes since the last one.
-    let lastIndex = 0;
-    let lastOffset = start;
-    const offsetOf = (index: number) => {
-      if (index < lastIndex) {
-        lastIndex = 0;
-        lastOffset = start;
-      }
-      lastOffset += Buffer.byteLength(text.slice(lastIndex, index), "utf8");
-      lastIndex = index;
-      return lastOffset;
-    };
+    const bytesBefore = runningTotal(text, (part) => Buffer.byteLength(part, "utf8"));
+    const offsetOf = (index: number) => start + bytesBefore(index);
     const nul = text.indexOf("\0");
     if (nul >= 0) throw new FormatError(NUL, where(offsetOf(nul)));
     return { text, offsetOf };
