@@ -287,7 +287,9 @@ func claimBackoff(poll time.Duration, failures int) time.Duration {
 
 // statement bounds one statement of the queue. A database that stops answering with its
 // connections open (a network partition) fails nothing by itself: without a limit, it would hold
-// the job's slot, the loop or Stop for as long as TCP waits, a quarter of an hour.
+// the job's slot, the loop or Stop for as long as TCP waits, a quarter of an hour. Shorter than the
+// limit of every statement of the service (internal/database), which knows nothing of a lease: that
+// one is for the statements of the others.
 func (c *Consumer) statement(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, max(c.o.Lease/3, time.Second))
 }
