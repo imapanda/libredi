@@ -1,5 +1,4 @@
 import {
-  charactersBetween,
   decode,
   describeCharacter,
   encode,
@@ -23,6 +22,7 @@ import {
   validateSchema,
 } from "./layout.ts";
 import { MAX_TEXT } from "./limits.ts";
+import { characterInLine } from "./positions.ts";
 import {
   assemble,
   fromFileText,
@@ -521,10 +521,11 @@ export function* readCsvRecords(
   bytes: Uint8Array,
 ): Generator<ReadRecord<Column>> {
   const { text, offsetOf } = decode(bytes, format.encoding, file.name);
+  const character = characterInLine(text);
   const at = (index: number, line: number, lineStart: number): Position => ({
     file: file.name,
     line,
-    character: charactersBetween(text, lineStart, index) + 1,
+    character: character(lineStart, index),
     offset: offsetOf(index),
   });
   const byName = file.columnsByName;
