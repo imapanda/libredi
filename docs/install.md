@@ -414,14 +414,13 @@ endpoint, where the worker delivers the results: the connectors' endpoint of the
 post environments/test/endpoints '{"name":"erp-orders","kind":"local-folder"}' | jq -r .id
 ```
 
-Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows`
-has seven to start from, listed in [starting flows](starting-flows.md)) into test with the
-command line, on a workstation with Node.js and a
-checkout of Libredi, through a tunnel to the machine's proxy. It creates the mappings and their
-versions, and the flow of the partner, with the endpoint its files come through and the one it
-delivers to ([partner onboarding](partner-onboarding.md), step 7). Give each flow an endpoint of its
-own to come from: two flows on one source do not tell their files apart yet
-([why](starting-flows.md#one-endpoint-for-each-flow-today)):
+Then import the folder of the flow (its `flow.yaml`, mappings and ERP format: `examples/flows` has
+some to start from, listed in [starting flows](starting-flows.md)) into test with the command line,
+on a workstation with Node.js and a checkout of Libredi, through a tunnel to the machine's proxy. It
+creates the mappings and their versions, and the flow of the partner, with the endpoint its files
+come through and the one it delivers to ([partner onboarding](partner-onboarding.md), step 7). Give
+each flow an endpoint of its own to come from: two flows on one source do not tell their files apart
+yet ([why](starting-flows.md#one-endpoint-for-each-flow-today)):
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 you@edi.example.org &     # the api, on the workstation
