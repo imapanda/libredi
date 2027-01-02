@@ -98,9 +98,14 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
-an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
-reported once.
+poll. A message within the limit is not held either, but for the small ones (1 MiB): its header is
+read first, which tells whether its sender is allowed and checked; then the message is read to its
+end, to know that it parses and that its files can be taken; then its files go to the archive as
+they come. A message over 1 MiB is therefore asked for twice. Keep `maxMessageSize` under 50 MiB
+unless you give the connectors more memory: a server that answers in an unusual way makes them hold
+a message. An attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once. The headers of a message and of all its parts may take 256 KiB and 5,000 lines
+together: over it, the message goes to the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -111,7 +116,7 @@ memory:
   source: move the files already processed elsewhere (`poll.moveTo`).
 
 The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
+deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -373,6 +378,7 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 | Reason | The mail | What to do when a partner's mails have it |
 | --- | --- | --- |
 | `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
+| `no_sender` | No address can be read in its From header; it goes to `errorMailbox` | The partner has to fix its mail program |
 | `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
 | `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
 | `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
@@ -389,18 +395,71 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
 the parts of an EDI type (`application/edifact`, `application/edi-x12`,
-`application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
-charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
-of an HTML body (inline, with a `Content-ID`) are not files. A mail without any file is never
-consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
-reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
-does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
-with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
-good (over what its partner may send, or empty) sends its mail to
+`application/edi-consent`). A file without a name is given one, by its place in the mail and its
+type (`part-2.edi`). It keeps their bytes as sent: a text part is not converted from its charset, so
+an interchange in ISO 8859-1 stays as it was.
+
+The text of the mail and the pictures of an HTML body (with a `Content-ID`, and not as attachments)
+are not files, nor is the signature of a signed mail (`smime.p7s`, `.asc`, `.sig`), which is not
+checked either. What holds other files is taken as it is, and not opened: a zip, or a mail attached
+to the mail (`message/rfc822`). Such a message fails in the worker as a file of an unknown format,
+where a person sees it.
+
+A mail without any file is never consumed silently: it goes to `errorMailbox`, or is marked as seen
+when there is none, and is reported as a failed poll (`poll failed` in the logs,
+`libredi_connector_poll_errors_total`). So does a mail that does not parse or was cut short, with a
+file that cannot be decoded, or with more than 100 files or 1,000 parts; such a mail delivers none
+of its files, and leaves none in the archive. A file the intake refuses for good (over what its
+partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
 mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
 it does not have) leaves the mail unseen, and
 each poll reports it, until it is fixed.
+
+**One mailbox for several partners**, such as the one `edi@` address of a small company: make one
+`imap` endpoint for each partner, with the same server, account and mailbox, and that partner's
+addresses in `allowedSenders`. Each endpoint takes the mail of its own senders, records it as its
+partner's, and leaves the mail of the others unread for them. A mail from a sender that none of them
+allows is marked as read by the first that sees it. Two endpoints that would take the mail of the same
+sender in one mailbox, or the same files in one folder of a server, are refused at start, as far as
+their configuration tells: each file would go to whichever looks first (#783). What to know:
+
+- every connectors service that reads the mailbox needs all its endpoints in its configuration, the
+  other replicas and the other environment's deployment included: one that does not know a partner
+  marks its mail as read, as that of a stranger. When you add a partner, restart them together;
+- each endpoint opens its own connection and looks at the sender of each new mail. Mail providers
+  allow an account some ten or fifteen connections: beyond about ten partners, give the next ones
+  another mailbox;
+- two partners may not have domains one under the other (`@example.com` and `@sub.example.com`): the
+  owner of a domain answers for the mail of all that is under it, so DMARC and DKIM do not tell them
+  apart. Nor do they for two domains side by side under one provider's (`a.provider.example` and
+  `b.provider.example`), which Libredi cannot see: such partners need another transport, or a provider
+  whose DMARC policy is strict (`adkim=s`, `aspf=s`);
+- only what is written is compared. Two patterns on one folder, such as `*.edi` and `ORD*`, are
+  accepted, and a file that fits both goes to whichever looks first. So are two names of one server
+  (its address, an alias), two accounts that open one mailbox, and `out` beside `/out`.
+
+**The first start on a mailbox that is not empty** takes every unread mail of an allowed and checked
+sender, however old: mark what was already processed as read before, or give the endpoint a mailbox
+of its own.
+
+A mailbox with many messages, or a server with trouble, does not stop the others:
+
+- a poll starts on messages for 9 minutes, oldest first, and the next one goes on from there: a
+  backlog is no failure;
+- a message that stays in the mailbox because it could not be handed over is tried again after all
+  the others, so that one that fails every time holds none back;
+- when three messages in a row cannot be handed over, or the archive cannot keep a file, the fault is
+  not theirs: the poll stops there, and says so;
+- when the connection drops, the poll goes on through a new one, at most 8 times, with the next
+  message; the one it dropped on waits for the next poll;
+- while the intake takes its time, the connectors keep the connection to the mail server alive;
+- a message whose files were handed over, or that is refused, and that cannot be moved (`moveTo` or
+  `errorMailbox` missing, or full) stays, says so at each poll, and holds none of the others back;
+- one replica at a time reads a mailbox (a lease), and a mailbox made anew on the server (another
+  `UIDVALIDITY`) starts afresh.
+
+A poll reports the first 20 messages that failed one by one, and counts the others.
 
 A login the server refuses for its credentials pauses the mailbox's poller for an hour (`polling
 paused` in the log, and the alert `LibrediEndpointDisabled`) or until the service
