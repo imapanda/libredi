@@ -372,9 +372,10 @@ docker compose logs -f worker connectors            # follow several
 
 ## Stopping and starting
 
-On `main` since #895. Restarting a service, or the whole stack, loses nothing and does nothing
-twice. `docker compose restart worker`, `docker compose up -d` after a change, `docker compose stop`
-and a reboot all send `SIGTERM`, and each service then:
+On `main` since #895. Restarting a service, or the whole stack, loses nothing, and does nothing
+twice but for one case, which its receiver can tell (below). `docker compose restart worker`,
+`docker compose up -d` after a change, `docker compose stop` and a reboot all send `SIGTERM`, and
+each service then:
 
 1. says it is not ready, accepts no connection and takes no more work;
 2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
@@ -382,10 +383,18 @@ and a reboot all send `SIGTERM`, and each service then:
 3. hands back what is not over: a job is undone and goes back at once, for another replica or for
    the next start, without counting as an attempt (the connectors count one); a request gets a 503
    with the code `INTERRUPTED`. **A delivery whose file has left** (the request of a webhook, the
-   end of a mail, the rename on a server) has 4 seconds more to hear from its destination, so that it
-   is not sent again for nothing;
+   end of a mail, the rename on a server) has 4 seconds more to hear from its destination;
 4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
    (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+**When the destination has not answered by then**, nobody knows whether it has the file, and what
+follows depends on whether it can tell a file it had already:
+
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than a
+  few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a file on a server** is looked for under its name, and not sent again when it is there;
+- **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
+  recipient ([mails](connectors.md#files-out)).
 
 An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
 last lines of the log say why.
@@ -647,6 +656,10 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+- **A mail**: the recipient gets a second mail, with the same Message-ID, which few mail servers drop.
+  When the delivery failed with `UNCONFIRMED`, the mail may have gone: ask the recipient first, and
+  send the letter again only if it did not come. If it came, there is nothing to send: the message
+  stays `failed`.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
