@@ -41,15 +41,18 @@ export class SimApi {
       if (status === 500) world.onError(process.name, text);
     };
     this.#database = world.database;
-    this.#policy = {
-      isProduction: (environment) => environment === "production",
-      version: async (mappingId, number) =>
+    const policy = {
+      isProduction: (environment: string) => environment === "production",
+      version: async (mappingId: string, number: number) =>
         [...world.database.committed(versions).values()].find(
           (row) => row.mappingId === mappingId && row.version === number,
         ),
       // The requests of a run name their versions.
       flowMappings: async () => undefined,
+      // And every message of a run that is replayed has its flow (#885).
+      flowsFor: async () => [],
     };
+    this.#policy = policy;
     const pool = new SimPool(world.database, process, CONNECTIONS) as unknown as pg.Pool;
     const { archive, database } = world;
     this.#intake = new IntakeService({

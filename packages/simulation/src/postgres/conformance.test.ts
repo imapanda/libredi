@@ -256,7 +256,10 @@ function storyOf(
         const idempotencyKey = pick("replay key", [null, "r1", "k1"]);
         const number = pick("version", [1, 1, 1, 9]);
         const mappings = pick("mappings", [["1"], ["1"], ["2", "3"]]);
-        const again = { deliverAgain: pick("again", [true, true, false]) };
+        const again = {
+          deliverAgain: pick("again", [true, true, false]),
+          ...{ newOrders: false, flowId: null },
+        };
         const says = `replay ${id} ${idempotencyKey} ${mappings} ${number} ${again.deliverAgain}`;
         return as(says, async (client) => {
           const repository = new PgMessageRepository(client as unknown as pg.PoolClient);
