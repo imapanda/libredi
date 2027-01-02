@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -136,7 +136,7 @@ func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (received
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		// A poll that meets a bug is a poll that failed: the endpoint rests after it too.
-		err := guard.Run(func() (err error) { received, err = p.poll(ctx, h); return err })
+		err := obs.Caught(func() (err error) { received, err = p.poll(ctx, h); return err })
 		wait = p.waitAfter(err, interval)
 		h.Rest(wait)
 		return err
@@ -247,7 +247,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			p.next = e.Name
 		}
 		var r Received
-		err := guard.Run(func() error { return p.fetch(ctx, s, h, e, &r) })
+		err := obs.Caught(func() error { return p.fetch(ctx, s, h, e, &r) })
 		if r.Ref != "" {
 			received = append(received, r)
 			delete(p.seen, e.Name)
@@ -256,7 +256,7 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			p.Quarantine.Taken(ctx, key)
 			continue
 		}
-		if bug := (*guard.Panic)(nil); errors.As(err, &bug) {
+		if bug := (*obs.PanicError)(nil); errors.As(err, &bug) {
 			// Nobody knows what the session was in the middle of: it ends here. The next poll tries
 			// this file after the others, and sets it aside if it goes on.
 			p.stopped[e.Name] = true

@@ -9,7 +9,6 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/dropfolder"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
@@ -55,7 +54,7 @@ type resultPayload struct {
 // classify turns a delivery error into the code and generic text of the result.
 func classify(err error) *resultError {
 	var status webhook.StatusError
-	var bug *guard.Panic
+	var bug *obs.PanicError
 	switch {
 	case errors.Is(err, jobs.ErrPoison):
 		return &resultError{"WORKER_STOPPED", "The delivery stopped its worker on every attempt."}

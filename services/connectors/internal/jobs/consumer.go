@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -471,10 +470,10 @@ func (c *Consumer) work(ctx context.Context, r *run) {
 	go func() {
 		jc := JobContext{Attempt: job.Attempt, LastAttempt: job.Attempt >= o.MaxAttempts}
 		// A handler that panics fails its job, as an error would; the other jobs go on.
-		result <- guard.Run(func() error { return o.Handler(ctx, job, jc) })
+		result <- obs.Caught(func() error { return o.Handler(ctx, job, jc) })
 	}()
 	err := c.await(r, result)
-	if bug := (*guard.Panic)(nil); errors.As(err, &bug) {
+	if bug := (*obs.PanicError)(nil); errors.As(err, &bug) {
 		c.mu.Lock()
 		if r.committed {
 			// Past the point of no return, a bug says nothing of the step, which may have been taken:
@@ -681,7 +680,7 @@ func (c *Consumer) result(job ClaimedJob, err error) []Outgoing {
 	}
 	var out []Outgoing
 	// A job whose result meets a bug ends without one: left unfinished, it would come back for ever.
-	if bug := guard.Run(func() error { out = c.o.Result(job, err); return nil }); bug != nil {
+	if bug := obs.Caught(func() error { out = c.o.Result(job, err); return nil }); bug != nil {
 		obs.LogError(context.Background(), c.o.Logger, "the job ends without its result", bug, "queue", job.Queue, "jobId", job.ID)
 		return nil
 	}

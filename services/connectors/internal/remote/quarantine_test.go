@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -377,7 +377,7 @@ func TestPollTakesTheOtherFilesWhenOneMeetsABug(t *testing.T) {
 	})
 	for poll := 1; poll <= 3; poll++ {
 		_, err := p.PollOnce(t.Context())
-		var bug *guard.Panic
+		var bug *obs.PanicError
 		if !errors.As(err, &bug) || retry.IsPermanent(err) {
 			t.Fatalf("poll %d: %v, want the bug, and a poller that goes on", poll, err)
 		}
@@ -394,7 +394,7 @@ func TestPollTakesTheOtherFilesWhenOneMeetsABug(t *testing.T) {
 func TestPollOutlivesABugInTheSession(t *testing.T) {
 	p, _ := quarantinePoller(newStub("a.edi"), func(Received) error { return nil })
 	p.Dial = func(context.Context) (Session, error) { panic("an answer nobody expected") }
-	var bug *guard.Panic
+	var bug *obs.PanicError
 	if _, wait, err := p.pollOnce(t.Context(), time.Minute); !errors.As(err, &bug) || wait != time.Minute {
 		t.Fatalf("%v, want the bug as an error; the next poll in %v, want a minute", err, wait)
 	}
@@ -422,7 +422,7 @@ func TestPollDoesNotSetAsideADeliveredFile(t *testing.T) {
 	p, set := quarantinePoller(s, func(Received) error { return nil })
 	p.Dial = func(context.Context) (Session, error) { return buggySession{s}, nil }
 	for poll := 1; poll <= 5; poll++ {
-		var bug *guard.Panic
+		var bug *obs.PanicError
 		if got, err := p.PollOnce(t.Context()); !errors.As(err, &bug) || len(got) != 1 {
 			t.Fatalf("poll %d: %v, %v; want the file delivered, and the bug", poll, got, err)
 		}

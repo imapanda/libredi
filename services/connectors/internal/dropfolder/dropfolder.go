@@ -27,8 +27,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -315,7 +315,7 @@ func (w *Watcher) Scan(ctx context.Context) ([]Received, error) {
 	}
 	var got []Received
 	err := lease.Hold(ctx, w.Leases, w.LeaseKey(), w.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
-		err := guard.Run(func() (err error) { got, err = w.scan(ctx, h); return err })
+		err := obs.Caught(func() (err error) { got, err = w.scan(ctx, h); return err })
 		if w.Interval > 0 {
 			h.Rest(retry.Wait(err, w.Interval))
 		}
@@ -412,7 +412,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue // set aside and left in place: until released, or until it changes
 		}
 		var r Received
-		err = guard.Run(func() error {
+		err = obs.Caught(func() error {
 			return w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker, &r)
 		})
 		if r.Ref != "" {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // claiming is a queue whose claims fail, or hang, as those of a database that is down.
@@ -140,7 +140,7 @@ func TestAHandlerThatPanicsFailsItsJobAlone(t *testing.T) {
 	if dead.Attempts != 5 || !strings.Contains(dead.Reason, "5 attempts, the last failed: panic") {
 		t.Errorf("dead letter %+v, want five attempts that failed", dead)
 	}
-	var bug *guard.Panic
+	var bug *obs.PanicError
 	if err, _ := outcome.Load().(error); !errors.As(err, &bug) {
 		t.Errorf("the result is given %v, want the panic", outcome.Load())
 	}

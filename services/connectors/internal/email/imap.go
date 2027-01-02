@@ -21,8 +21,8 @@ import (
 	"github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -199,7 +199,7 @@ func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Re
 	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
-		err := guard.Run(func() (err error) { got, err = p.poll(ctx, h); return err })
+		err := obs.Caught(func() (err error) { got, err = p.poll(ctx, h); return err })
 		if interval > 0 {
 			wait = p.waitAfter(err, interval)
 			h.Rest(wait)
@@ -345,8 +345,8 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 			continue // a message cut in this poll is tried again: to be moved
 		}
 		tried[uid] = true
-		err := guard.Run(func() error { return p.process(ctx, client, conn, h, uid, &got) })
-		if bug := (*guard.Panic)(nil); errors.As(err, &bug) {
+		err := obs.Caught(func() error { return p.process(ctx, client, conn, h, uid, &got) })
+		if bug := (*obs.PanicError)(nil); errors.As(err, &bug) {
 			// The mail stays where it is, unread. Nobody knows what the connection was in the middle
 			// of: the others are taken through a new one, and before this one at the next poll.
 			p.stopped[uid] = true

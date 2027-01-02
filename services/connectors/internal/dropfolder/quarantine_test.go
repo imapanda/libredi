@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
@@ -187,7 +187,7 @@ func TestDropFolderTakesTheOtherFilesWhenOneMeetsABug(t *testing.T) {
 	drop(t, dir, "bad.csv")
 	drop(t, dir, "good.csv")
 	for scan := 1; scan <= 3; scan++ {
-		var bug *guard.Panic
+		var bug *obs.PanicError
 		if _, err := w.Scan(t.Context()); !errors.As(err, &bug) {
 			t.Fatalf("scan %d: %v, want the bug as an error", scan, err)
 		}

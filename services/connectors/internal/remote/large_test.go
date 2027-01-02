@@ -17,8 +17,8 @@ import (
 	"github.com/spf13/afero"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
 // A folder of 10,000 files is taken over several polls of DefaultMaxFiles each: every poll
@@ -156,8 +156,8 @@ func TestAnUploadThatMeetsABugLeavesNothingBehind(t *testing.T) {
 	p := &Pusher{Dial: dialer(t, cfg), Dir: "/", Archive: buggy{&archive.Memory{}}}
 	before := runtime.NumGoroutine()
 	for range 5 {
-		var bug *guard.Panic
-		err := guard.Run(func() error {
+		var bug *obs.PanicError
+		err := obs.Caught(func() error {
 			_, err := p.Push(t.Context(), "orders.edi", archive.Ref(strings.Repeat("a", 64)))
 			return err
 		})

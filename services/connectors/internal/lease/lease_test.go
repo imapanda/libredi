@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -116,7 +116,7 @@ func TestHoldCancelsWorkWhenRenewalsKeepFailing(t *testing.T) {
 func TestHoldGivesBackTheLeaseOfWorkThatPanics(t *testing.T) {
 	m := &Memory{}
 	err := Hold(t.Context(), m, "k", "a", time.Minute, func(context.Context, *Held) error { panic("a bug") })
-	var bug *guard.Panic
+	var bug *obs.PanicError
 	if !errors.As(err, &bug) {
 		t.Fatalf("got %v, want the panic as an error", err)
 	}

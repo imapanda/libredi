@@ -51,7 +51,7 @@ type Coder interface{ Code() string }
 // ErrorFields says what kind of error happened, never its text: an error's text can quote
 // a partner's file or answer. errorName is the Go type of the innermost error that is
 // not a plain wrapper; errorCode comes from an error that has one, and errorAt, the line of our
-// code, from a bug (guard.Panic).
+// code, from a bug (PanicError).
 func ErrorFields(err error) []any {
 	if err == nil {
 		return nil
@@ -61,7 +61,7 @@ func ErrorFields(err error) []any {
 	if errors.As(err, &c) && c.Code() != "" {
 		fields = append(fields, "errorCode", c.Code())
 	}
-	var bug interface{ At() string }
+	var bug *PanicError
 	if errors.As(err, &bug) {
 		fields = append(fields, "errorAt", bug.At())
 	}
@@ -74,12 +74,7 @@ func ErrorDetails(err error) []any {
 	if err == nil {
 		return nil
 	}
-	fields := []any{"errorName", errorName(err), "errorDetails", err.Error()}
-	var bug interface{ Stack() string }
-	if errors.As(err, &bug) {
-		fields = append(fields, "errorStack", bug.Stack())
-	}
-	return fields
+	return []any{"errorName", errorName(err), "errorDetails", err.Error()}
 }
 
 // LibraryLog is where the standard library writes the lines it logs by itself (package log, with

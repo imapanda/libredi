@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
 
@@ -48,11 +47,11 @@ func New(service string) http.Handler {
 // partner's server said, and closes its connection: the caller gets no answer, and the others go on.
 func Guarded(handler http.Handler, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		err := guard.Run(func() error { handler.ServeHTTP(w, r); return nil })
+		err := obs.Caught(func() error { handler.ServeHTTP(w, r); return nil })
 		if err == nil {
 			return
 		}
-		var bug *guard.Panic
+		var bug *obs.PanicError
 		if !errors.As(err, &bug) || bug.Value != http.ErrAbortHandler {
 			obs.LogError(r.Context(), log, "a request met a bug", err)
 		}

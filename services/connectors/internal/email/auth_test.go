@@ -17,8 +17,8 @@ import (
 	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
-	"github.com/imapanda/libredi/services/connectors/internal/guard"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -741,7 +741,7 @@ func TestIMAPTakesTheOtherMailsWhenOneMeetsABug(t *testing.T) {
 		return nil
 	}
 	for poll := 1; poll <= 2; poll++ {
-		var bug *guard.Panic
+		var bug *obs.PanicError
 		got, err := p.PollOnce(t.Context())
 		if !errors.As(err, &bug) || len(got) != 2-poll {
 			t.Fatalf("poll %d: %v, %v; want the bug as an error, and the other mail at once", poll, got, err)
