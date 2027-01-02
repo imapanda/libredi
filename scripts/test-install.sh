@@ -11,7 +11,9 @@
 #       instead: installs that release (vX.Y.Z), or this checkout with the published images of a
 #       tag, adds a partner, then upgrades it (install.sh --upgrade) to the release of --version,
 #       the images of --images, or images built from this checkout, and checks that the partner
-#       and a checked backup are there after
+#       and a checked backup are there after; then goes back to it as docs/upgrades.md says
+#       ("Rolling back"), and checks that what came before the upgrade is there, and that what came
+#       after is in the database set aside
 #
 # It installs, checks that the stack is healthy and that the first admin token works, runs the
 # install again and checks that nothing changed (.env, the token), checks that a dry run changes
@@ -124,8 +126,15 @@ if [ -n "$upgrade_from" ]; then
   # The tag of the images of a release has no "v".
   [ "$(echo "$running" | grep -cF -e ":${upgrade_from#v}")" = 3 ] ||
     fail "the services of $upgrade_from did not start again after the failed backup"
-  on_vm 'curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
-    grep -q "Before the upgrade"' || fail "the partner is gone after the failed backup"
+  # Started again, not waited for: the api answers after a moment.
+  # shellcheck disable=SC2016
+  on_vm 'tries=0
+    until curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners" |
+      grep -q "Before the upgrade"; do
+      tries=$((tries + 1))
+      [ "$tries" -lt 60 ] || exit 1
+      sleep 1
+    done' || fail "the partner is gone after the failed backup"
   echo "--- upgrade to $options"
   # shellcheck disable=SC2086
   run_install $options --upgrade --backup-plaintext
@@ -138,8 +147,56 @@ if [ -n "$upgrade_from" ]; then
   on_vm 'ls -d /root/libredi/backups/before-*/ && test -n "$(ls -A /root/libredi/backups/before-*/)"' ||
     fail "no backup was taken before the upgrade"
   on_vm 'cd /root/libredi && docker compose logs migrate 2>&1 | tail -n 5'
+
+  echo "--- back to $upgrade_from"
+  # shellcheck disable=SC2016 # expanded on the test machine
+  code=$(on_vm 'curl --silent --output /tmp/partner.json --write-out "%{http_code}" --header @/tmp/h \
+      --header "content-type: application/json" --data "{\"name\":\"After the upgrade\"}" \
+      http://127.0.0.1:8080/api/environments/test/partners')
+  [ "$code" = 201 ] || { on_vm 'cat /tmp/partner.json' >&2; fail "adding a partner after the upgrade answered $code"; }
+  case "$upgrade_from" in
+    v[0-9]*) back="--version $upgrade_from --dir /root/libredi --port 8080" ;;
+    *) back="--source /src --images $upgrade_from --dir /root/libredi --port 8080" ;;
+  esac
+  migrations() {
+    on_vm 'cd /root/libredi && docker compose exec -T postgres psql --username=libredi --dbname=libredi \
+      --tuples-only --no-align --command="select max(version) from libredi_migrations.applied"'
+  }
+  migrated=$(migrations)
+  # A release brings its own migrations; the files of this checkout are the same for two tags.
+  case "$upgrade_from" in
+    v[0-9]*)
+      # shellcheck disable=SC2086
+      if try_install $back --upgrade --allow-downgrade --backup-plaintext; then
+        fail "$upgrade_from started on the database of the newer version"
+      fi
+      grep -q "the database has the migration $migrated" "$out" ||
+        fail "install.sh did not say that the database is the newer version's"
+      ;;
+  esac
+  # shellcheck disable=SC2016
+  on_vm 'cd /root/libredi && docker compose stop api worker connectors >/dev/null 2>&1 &&
+    sh scripts/restore.sh "$(ls -d backups/before-*/ | tail -n 1)" --unsigned --no-config --keep-numbering --yes' ||
+    fail "the backup of before the upgrade does not restore"
+  # shellcheck disable=SC2086
+  run_install $back --upgrade --allow-downgrade --backup-plaintext
+  partners=$(on_vm 'curl --silent --fail --header @/tmp/h "http://127.0.0.1:8080/api/environments/test/partners"')
+  case "$partners" in
+    *"After the upgrade"*) fail "the restored database has what came after the backup" ;;
+    *"Before the upgrade"*) ;;
+    *) fail "the partner of before the upgrade is gone after the rollback" ;;
+  esac
+  running=$(on_vm 'cd /root/libredi && docker compose ps --format "{{.Service}} {{.Image}}" api worker connectors')
+  [ "$(echo "$running" | grep -cF -e ":${upgrade_from#v}")" = 3 ] ||
+    fail "the services of $upgrade_from do not run after the rollback: $running"
+  # shellcheck disable=SC2016
+  on_vm 'cd /root/libredi && aside=$(docker compose exec -T postgres psql --username=libredi --dbname=postgres \
+      --tuples-only --no-align --command="select datname from pg_database where datname like '"'libredi_before_%'"'") &&
+    docker compose exec -T postgres psql --username=libredi --dbname="$aside" --tuples-only --no-align \
+      --command="select name from api.partners"' | grep -q "After the upgrade" ||
+    fail "what came after the backup is not in the database set aside"
   on_vm 'cd /root/libredi && docker compose down --volumes >/dev/null 2>&1'
-  echo "test-install: upgraded from $upgrade_from to $options, with its data and a checked backup"
+  echo "test-install: upgraded from $upgrade_from to $options, with its data and a checked backup, and back (migration $migrated to the one of $upgrade_from)"
   exit 0
 fi
 

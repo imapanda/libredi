@@ -258,6 +258,10 @@ endpoint.
     configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
     `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
     fires;
+  - the endpoint or its partner turned off in the api by an administrator
+    ([operations](operations.md#what-is-turned-off-takes-no-file)): the log warns with
+    `INTAKE_TURNED_OFF`, `libredi_connector_intake_turned_off_total` counts them, and nothing
+    alerts: a poll that meets nothing else counts as a clean one;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -866,6 +870,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_shadow_mode` | gauge | 1 in [shadow mode](#shadow-mode), 0 otherwise |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_intake_turned_off_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because an administrator turned the endpoint or its partner off in the api (no alert) |
 | `libredi_sftp_gateway_uploads_total` | counter | `outcome` (`recorded`, `refused`, `unnamed`, `failed`, `crowded`, `denied`, `invalid`, `skipped`): the calls of the hook ([many uploads at once](sftp-gateway.md#from-an-upload-to-a-libredi-message)) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_waiting_files` | gauge | none: the files that wait to be sent again after the last sweep, of the users the sweeper looks at; 0 on the replicas that do not sweep |
