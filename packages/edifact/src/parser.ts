@@ -44,8 +44,11 @@ const MAX_BUDGET = 2 ** 31;
 const DEFAULT_TREE_BYTES = 256 * 1024 * 1024;
 /** What a message or a run costs besides its arrays: its store, nodes and typed array views. */
 const UNIT_OVERHEAD = 2048;
-/** What a segment that is in no message costs besides: it is a node of the tree. */
-const SEGMENT_OVERHEAD = 64;
+/**
+ * What a segment that is in no message costs besides: it is a node of the tree, which the store of a
+ * message makes one at a time and a run keeps. Measured at 200 bytes, on four million of them.
+ */
+const SEGMENT_OVERHEAD = 256;
 
 /** A splitter that builds the tree of one message at a time. */
 function treeSplitter(

@@ -2,6 +2,7 @@ import {
   type Acknowledged,
   acknowledge,
   buildInterchange,
+  type Correlation,
   checkParties,
   correlate,
   DocumentError,
@@ -1344,7 +1345,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           code: "CONTRL_NOT_UNDERSTOOD",
           message: `The CONTRL cannot be understood: ${
             unclear.length === 0
-              ? "a part of it names no interchange it answers (UCI)"
+              ? (reading.stopped?.message ?? "a part of it does not say what it answers")
               : `the action it gives for interchange ${which.join(", ")}${unclear.length > 5 ? "..." : ""}, or for a message of it, is not accepted (7), rejected (4) or received (8)`
           }. Nothing of it is applied. Ask the partner what its answer is.`,
         },
@@ -1417,9 +1418,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
     );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
+    // A receipt may stand beside the answer of the same interchange, before or after it, and says
+    // nothing more: one of them is applied to a message, and the answer if there is one.
+    const applied = new Map<SentInterchange | null, Correlation>();
+    for (const correlation of correlations) {
+      const { sent, acknowledgement } = correlation;
+      if (sent !== null && (acknowledgement.outcome !== "received" || !applied.has(sent))) {
+        applied.set(sent, correlation);
+      }
+    }
     const problems: string[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;
+      if (correlation.sent !== null && applied.get(correlation.sent) !== correlation) continue;
       if (correlation.sent === null) {
         problems.push(
           `interchange ${acknowledgement.reference}: ${correlation.problems.join(", ") || "not sent"}`,
