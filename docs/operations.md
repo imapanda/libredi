@@ -332,8 +332,8 @@ What the clients of Libredi do, and what yours should do, an ERP that sends its 
   to 250 ms, then up to 500 ms, at random, on top of `Retry-After`, and give up when the api asks for
   more than 5 seconds. That covers a replica that restarts; a longer outage is for whoever called: the
   connectors keep the file for the next poll, the console reads the page again every 15 seconds.
-- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the MCP
-  server, 60 in the connectors, and more for the few calls of the console that run a check.
+- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
+  MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
 - **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
   caller gave none. Choose yours from what you send (the number of the order, not the time), so that a
   program that restarts sends the same one.
@@ -341,9 +341,10 @@ What the clients of Libredi do, and what yours should do, an ERP that sends its 
   person.
 - **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
   counts for three), the MCP server and the connectors stop calling it for 5 seconds, then twice as
-  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an assistant is told when to come back, and the files
-  stay where they are. `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps
-  failing`, then `the api answers again`. Nothing is to be done but to repair the api.
+  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an
+  assistant is told when to come back, and the files stay where they are.
+  `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps failing`, then `the
+  api answers again`. Nothing is to be done but to repair the api.
 
 ### Limits and several replicas
 
