@@ -14,6 +14,8 @@ export type ArchiveErrorCode =
   | "CORRUPTED"
   /** The bytes given to `put` do not hash to the address the caller expected. */
   | "HASH_MISMATCH"
+  /** The content given to `put` is larger than the store takes: nothing was stored. */
+  | "TOO_LARGE"
   /**
    * The store could not be read or written: a full disk, a volume that went, a connection cut. It
    * says nothing against the object or the bytes: the same call may work later. `cause` is the
@@ -44,7 +46,10 @@ export class ArchiveError extends Error {
 export interface PutResult {
   sha256: Sha256;
   size: number;
-  /** False when an object with these bytes was already there (deduplication). */
+  /**
+   * False when an object with these bytes was already there (deduplication), or may have been: a
+   * store whose answer to a first try was lost finds the object there at the next one.
+   */
   created: boolean;
 }
 
@@ -58,6 +63,30 @@ export interface PutOptions {
 
 /** The bytes to store: all at once, or as a stream of chunks (a Node.js `Readable` is one). */
 export type Content = Uint8Array | AsyncIterable<Uint8Array>;
+
+/** An object of the archive, as a listing gives it: without reading its bytes. */
+export interface ListedObject {
+  sha256: Sha256;
+  size: number;
+  /** When its bytes were written. */
+  storedAt: Date;
+}
+
+export interface ListOptions {
+  /** Only the objects after this address, which need not exist: to go on with a listing. */
+  after?: Sha256;
+  /**
+   * Told of each file or key among the objects that is not one (its name is not the address of its
+   * place), by its path in the archive. A listing passes over them by default.
+   */
+  stray?: (path: string) => void;
+  /**
+   * Told of each folder that could not be listed, or not whole, by its path in the archive: the
+   * listing then goes on after it. It throws to stop the listing. Without it, the first one does;
+   * a store without folders tells of none.
+   */
+  unlisted?: (path: string, error: ArchiveError) => void;
+}
 
 /**
  * A content-addressed archive: an object is stored once under the SHA-256 of its bytes and never
@@ -84,6 +113,15 @@ export interface Archive {
   has(sha256: Sha256): Promise<boolean>;
 }
 
+/** An archive whose objects can be listed: for what goes through all of them, never for a job. */
+export interface ListableArchive extends Archive {
+  /**
+   * Every object, by address, a few thousand at most in memory whatever their number. What is
+   * stored or removed while the listing goes on may be in it or not.
+   */
+  list(options?: ListOptions): AsyncIterable<ListedObject>;
+}
+
 /**
  * An archive whose objects can be removed: only for retention (`applyRetention`), which decides
  * when no record needs an object any more. Nothing else removes or changes an object.
@@ -92,6 +130,9 @@ export interface RemovableArchive extends Archive {
   /** Removes an object; false when there was none. */
   remove(sha256: Sha256): Promise<boolean>;
 }
+
+/** Whether a text is an address: 64 lowercase hexadecimal characters. */
+export const isAddress = (text: string): boolean => ADDRESS.test(text);
 
 /** Throws INVALID_ADDRESS unless `sha256` is 64 lowercase hexadecimal characters. */
 export function checkAddress(sha256: string): Sha256 {
@@ -127,12 +168,15 @@ export async function* chunksOf(content: Content): AsyncIterable<Uint8Array> {
 export const notFound = (sha256: Sha256): ArchiveError =>
   new ArchiveError("NOT_FOUND", `No object ${sha256} in the archive`, sha256);
 
-export const corrupted = (sha256: Sha256, actual: Sha256): ArchiveError =>
+export const damaged = (sha256: Sha256, how: string): ArchiveError =>
   new ArchiveError(
     "CORRUPTED",
-    `Object ${sha256} is damaged: its bytes hash to ${actual}. Restore it from a backup or from its source.`,
+    `Object ${sha256} is damaged: ${how}. Restore it from a backup or from its source.`,
     sha256,
   );
+
+export const corrupted = (sha256: Sha256, actual: Sha256): ArchiveError =>
+  damaged(sha256, `its bytes hash to ${actual}`);
 
 export const mismatch = (expected: Sha256, actual: Sha256): ArchiveError =>
   new ArchiveError(

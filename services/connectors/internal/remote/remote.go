@@ -24,6 +24,7 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -81,6 +82,9 @@ var ErrHostKey = errors.New("host key mismatch")
 func classify(err error) error {
 	if err == nil || retry.IsPermanent(err) {
 		return err
+	}
+	if errors.Is(err, archive.ErrUnavailable) {
+		return err // ours, not the partner's: a folder or a right that is missing here may come back
 	}
 	var sshAuth *ssh.ServerAuthError
 	var status *sftp.StatusError

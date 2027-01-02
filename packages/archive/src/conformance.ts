@@ -3,7 +3,15 @@
 import { createHash } from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { type Archive, ArchiveError, type RemovableArchive, type Sha256 } from "./archive.ts";
+import {
+  type Archive,
+  ArchiveError,
+  type ListableArchive,
+  type ListedObject,
+  type ListOptions,
+  type RemovableArchive,
+  type Sha256,
+} from "./archive.ts";
 
 export { FakeS3 } from "./fake-s3.ts";
 
@@ -146,6 +154,39 @@ export function archiveConformance(name: string, subject: ConformanceSubject): v
         expect(await code(archive.get(gone.sha256))).toBe("NOT_FOUND");
         expect(await archive.get(kept.sha256)).toEqual(encoder.encode("kept"));
         expect((await archive.put(encoder.encode("gone"))).created).toBe(true);
+      });
+    });
+
+    it("lists every object by address, from any point, whatever their number", async () => {
+      await withArchive(async (archive) => {
+        expect("list" in archive, "the archive lists its objects").toBe(true);
+        const listable = archive as ListableArchive;
+        const all = async (options?: ListOptions) => {
+          const found: ListedObject[] = [];
+          for await (const object of listable.list(options)) found.push(object);
+          return found;
+        };
+        expect(await all()).toEqual([]);
+        const before = Date.now();
+        const stored = new Map<Sha256, number>();
+        for (let i = 0; i < 20; i++) {
+          const { sha256, size } = await archive.put(encoder.encode("x".repeat(i)));
+          stored.set(sha256, size);
+        }
+        const addresses = [...stored.keys()].sort();
+        const listed = await all();
+        expect(listed.map((object) => object.sha256)).toEqual(addresses);
+        for (const { sha256, size, storedAt } of listed) {
+          expect(size).toBe(stored.get(sha256));
+          // The clock of a store is not this one, and its dates may have no fraction of a second.
+          expect(Math.abs(storedAt.getTime() - before)).toBeLessThan(120_000);
+        }
+        // To go on after any address, whether an object has it or not.
+        for (const after of ["0".repeat(64), ...addresses, "8".repeat(64), "f".repeat(64)]) {
+          const rest = (await all({ after })).map((object) => object.sha256);
+          expect(rest, `after ${after}`).toEqual(addresses.filter((sha256) => sha256 > after));
+        }
+        expect(await code(all({ after: "not an address" }))).toBe("INVALID_ADDRESS");
       });
     });
 
