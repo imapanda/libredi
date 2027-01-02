@@ -13,7 +13,7 @@ import { alertDeliveryId } from "../pipeline/alerts.ts";
 import { MemoryArchive } from "../pipeline/memory.ts";
 import type { Archive } from "../pipeline/ports.ts";
 import {
-  ALERT_ATTEMPTS,
+  ALERT_RETRY_MOST_MS,
   ALERT_RETRY_MS,
   type AlertRecord,
   AlertSettingsError,
@@ -22,6 +22,7 @@ import {
   ASKED_READS,
   alertMessages,
   alertResult,
+  alertRetryMs,
   askedForAcknowledgement,
   claimableNow,
   createAlertSweep,
@@ -491,7 +492,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
     expect(again.map((delivery) => delivery.messageId)).toEqual([deliveryId]);
   });
 
-  it("gives an alert up after its last attempt, and says so", async () => {
+  it("sends an alert again for as long as its incident lasts, less and less often (#748)", async () => {
     await clear();
     const now = Date.now();
     await message(new Date(now - 3_600_000), new Date(now - 200_000));
@@ -515,24 +516,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
         client.release();
       }
     };
-    // Each attempt fails; each sweep 6 minutes later sends it again, until the last.
-    for (let attempt = 2; attempt <= ALERT_ATTEMPTS; attempt++) {
+    // The relay is down for a day. The failures are on the clock of the database, the sweeps on
+    // that of the test: each is as far from the last failure as the alert must wait.
+    const levels: unknown[] = [];
+    const minute = 60_000;
+    for (const wait of [5, 10, 20, 40, 60, 60, 60, 60]) {
+      logs.length = 0;
       await refuse();
+      levels.push(logs.find((entry) => entry["deliveryId"] === deliveryId)?.["level"]);
       await clear();
-      await sweep(new Date(now + attempt * 6 * 60_000));
+      await sweep(new Date(Date.now() + (wait - 1) * minute));
+      expect(await deliveries()).toHaveLength(0);
+      await sweep(new Date(Date.now() + (wait + 1) * minute));
       expect((await deliveries()).map((delivery) => delivery.messageId)).toEqual([deliveryId]);
     }
-    await refuse();
-    await clear();
-    await sweep(new Date(now + (ALERT_ATTEMPTS + 1) * 6 * 60_000));
-    expect(await deliveries()).toHaveLength(0);
-    expect(logs).toContainEqual(
-      expect.objectContaining({
-        level: "error",
-        deliveryId,
-        msg: expect.stringMatching(/given up/),
-      }),
-    );
+    // After an hour and a quarter without an answer, somebody has to look at the channel.
+    expect(levels).toEqual(["warn", "warn", "warn", "warn", "error", "error", "error", "error"]);
   });
 
   it("uses the settings saved through the api over the file's, at the next sweep (#548)", async () => {
@@ -793,14 +792,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       expect.objectContaining({ level: "warn", waiting: expect.any(Number) }),
     );
     await sweep(new Date(base + 60_000));
-    // The webhook was down: each of its alerts failed until it was given up. The emails were sent.
+    // The webhook was down since: each of its alerts is due again. The emails were sent.
     const production = settings.get("production") as AlertSettings;
     const hook = channelKey(
       production.channels.find((channel) => channel.type === "webhook") as Channel,
     );
     await owner.query(
-      "UPDATE worker.alert_sends SET status = 'failed', attempts = 6 WHERE key LIKE '%:' || $1",
-      [hook],
+      "UPDATE worker.alert_sends SET status = 'failed', attempts = 6, at = $2 WHERE key LIKE '%:' || $1",
+      [hook, new Date(base - ALERT_RETRY_MOST_MS)],
     );
     // A new failure is alerted on both channels at the next sweep, whatever is behind it.
     const failedAt = new Date(base + 90_000);
@@ -826,9 +825,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
       ["never tried", undefined],
       ["sent", { status: "sent", attempts: 1, at: ago(3_600_000) }],
       ["due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS + 1_000) }],
-      ["due at the second", { status: "failed", attempts: 2, at: ago(ALERT_RETRY_MS) }],
+      ["due at the second", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS) }],
       ["not yet due", { status: "failed", attempts: 1, at: ago(ALERT_RETRY_MS - 1_000) }],
-      ["given up", { status: "failed", attempts: ALERT_ATTEMPTS, at: ago(3_600_000) }],
+      ["failed twice, due", { status: "failed", attempts: 2, at: ago(alertRetryMs(2)) }],
+      ["failed twice, too soon", { status: "failed", attempts: 2, at: ago(ALERT_RETRY_MS) }],
+      ["failed for days, due", { status: "failed", attempts: 200, at: ago(ALERT_RETRY_MOST_MS) }],
+      [
+        "failed for days, too soon",
+        { status: "failed", attempts: 200, at: ago(ALERT_RETRY_MOST_MS - 1_000) },
+      ],
     ];
     const client = await worker.connect();
     try {

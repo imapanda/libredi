@@ -223,7 +223,9 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediAlertsNotDelivered
 
 - **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
-  hand them to the connectors. They are tried again 6 times while the incident lasts.
+  hand them to the connectors. They are tried again for as long as the incident lasts: after 5
+  minutes, then twice as long each time, up to an hour. The worker logs each failure, as an error
+  from the fifth on.
 - **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
   `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
 - **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,

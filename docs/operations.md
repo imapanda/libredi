@@ -400,15 +400,15 @@ The file:
 - **How it runs**: every replica of the worker looks every 30 seconds for the schedules that are
   due (`worker.schedules`); each minute gives one sweep per environment, which one replica takes
   (queue `worker_schedules`), one at a time per environment. The sweep looks at the messages
-  received in the last 9 days, sends at most 100 incidents (the others the next minute, oldest
-  ids first), and records each alert in `worker.alert_sends`, in the same transaction as the job
-  that carries it to the connectors.
+  received in the last 9 days, sends at most 100 incidents (the others the next minute, those
+  nobody was told of first, then oldest ids first), and records each alert in `worker.alert_sends`,
+  in the same transaction as the job that carries it to the connectors.
 - **An alert that could not be delivered** (the SMTP server refused it, the webhook answered an
-  error) is sent again 5 minutes later, up to 6 attempts while the incident lasts; the worker logs
-  `an alert was not delivered`, then, at the last, an error that it gave the alert up: check the
-  endpoint of the channel. Each alert carries the incident's id (`Libredi-Event-Id`,
-  `Idempotency-Key`), so a receiver can drop a repeat. A channel is known by its recipients or its
-  URL: changing only its `endpoint` sends nothing again.
+  error) is sent again after 5 minutes, then 10, 20, 40, and every hour for as long as the incident
+  lasts (#748). The worker logs `an alert was not delivered` each time, with when it is sent again,
+  as an error from the fifth failure on: check the endpoint of the channel. Each alert carries the
+  incident's id (`Libredi-Event-Id`, `Idempotency-Key`), so a receiver can drop a repeat. A channel
+  is known by its recipients or its URL: changing only its `endpoint` sends nothing again.
 - **Check** what was sent:
 
   ```bash
