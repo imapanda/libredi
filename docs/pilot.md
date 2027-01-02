@@ -77,6 +77,8 @@ yours, which is what makes the connectors able to move a file once taken.
 **Libredi**, with the [install script](install.md#install-with-the-script), checked against the
 release's `SHA256SUMS`: no `--domain` and no `--sftp`, since nothing reaches it from outside.
 
+<!-- x-release-please-start-version -->
+
 ```bash
 sh install.sh --version v1.0.0-rc.1 --dir /srv/pilot/libredi
 ```
@@ -88,6 +90,8 @@ git clone --depth 1 --branch v1.0.0-rc.1 https://github.com/imapanda/libredi.git
 cd /srv/pilot/cli && pnpm install --frozen-lockfile
 alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
 ```
+
+<!-- x-release-please-end -->
 
 **The folders**, for the connectors, in `libredi/compose.override.yaml` (the file of your
 changes, which upgrades keep), replacing its `services: {}`:

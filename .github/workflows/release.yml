@@ -2,7 +2,9 @@
 #
 # Each push to main updates a "chore(main): release x.y.z" pull request that
 # bumps the version and the changelog from the Conventional Commit messages.
-# Merging that pull request tags the commit and publishes the GitHub Release.
+# It stops there (`skip-github-release` in release-please-config.json): a release is immutable once
+# published, so a maintainer tags the commit and publishes the release with its signed files and its
+# images ready (docs/release-checklist.md, "Cutting the release").
 #
 # The job uses a GitHub App token, not GITHUB_TOKEN: pull requests opened with
 # GITHUB_TOKEN do not trigger workflows, so the release pull request could

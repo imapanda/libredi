@@ -33,6 +33,7 @@ export {
   type MessageIncidentKind,
   type MessageSnapshot,
   type MessageState,
+  undeliveredAcknowledgements,
 } from "./incidents.ts";
 export {
   channelKey,

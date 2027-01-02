@@ -1,5 +1,6 @@
 import type { CharacterSet } from "./charset.ts";
 import type { IssueCode, IssueDraft } from "./issues.ts";
+import { MAX_KEPT_TEXT, MAX_PARTS } from "./limits.ts";
 import { DEFAULT_SEPARATORS, type Separators } from "./separators.ts";
 import type { Envelope, Message, MessageInterchange, Segment } from "./tree.ts";
 import type { Position } from "./types.ts";
@@ -23,7 +24,7 @@ export interface ErrorNote {
 }
 
 export interface MessageSummary {
-  /** The message reference number (UNH, first element). */
+  /** The message reference number (UNH, first element). This, as every text here, has 100 characters at most. */
   readonly reference: string;
   /** The message identifier as written: type, version, release, agency, association code. */
   readonly identifier: readonly string[];
@@ -53,6 +54,8 @@ export interface InterchangeSummary {
   readonly una: boolean;
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
+  /** UNB marks the interchange as a test: its element 0035 is 1. */
+  readonly testIndicator: boolean;
   readonly start: number;
   readonly end: number;
   /** The interchange was read to its UNZ. False for one that is cut off or has no UNZ. */
@@ -73,11 +76,14 @@ type InterchangeRecord = { -readonly [K in keyof InterchangeSummary]: Interchang
 };
 
 const components = (segment: Segment, element: number): string[] | null => {
-  const view = segment.element(element);
-  if (view === undefined) {
-    return null;
+  const out: string[] = [];
+  for (let c = 1; c <= MAX_PARTS; c++) {
+    const text = segment.excerpt(element, c, MAX_KEPT_TEXT);
+    if (text === undefined) {
+      break;
+    }
+    out.push(text);
   }
-  const out = view.components.map((component) => component.text());
   while (out.length > 0 && out[out.length - 1] === "") {
     out.pop();
   }
@@ -87,6 +93,8 @@ const components = (segment: Segment, element: number): string[] | null => {
 /** Collects the summary while the file is read. */
 export class Summaries {
   readonly list: InterchangeRecord[] = [];
+  /** Interchanges and messages recorded: what the memory of a summary depends on. */
+  records = 0;
   #interchange: InterchangeRecord | null = null;
   #target: Counting | null = null;
   /** Issues found in values since the last item was handed out: they belong to that item. */
@@ -108,13 +116,19 @@ export class Summaries {
     }
   }
 
+  /** How many records the next item adds: one for a message, and one for a new interchange. */
+  adds(item: Message | Envelope): number {
+    const known = this.#interchange?.index === item.interchange.index;
+    return (item.kind === "message" ? 1 : 0) + (known ? 0 : 1);
+  }
+
   /** The next item of the file: a message or the segments between messages. */
   begin(item: Message | Envelope): void {
     const interchange = this.#enter(item.interchange, item);
     if (item.kind === "message") {
       const unh = item.unh;
       const record: MessageRecord = {
-        reference: unh.text(1) ?? "",
+        reference: unh.excerpt(1, 1, MAX_KEPT_TEXT) ?? "",
         identifier: components(unh, 2) ?? [],
         firstSegment: unh.number,
         start: item.start,
@@ -123,6 +137,7 @@ export class Summaries {
         firstError: null,
       };
       interchange.messages.push(record);
+      this.records++;
       this.#target = record;
     } else {
       this.#target = interchange;
@@ -191,6 +206,7 @@ export class Summaries {
       separators: DEFAULT_SEPARATORS,
       una: false,
       acknowledgementRequest: false,
+      testIndicator: false,
       start: offset,
       end: offset,
       closed: false,
@@ -199,6 +215,7 @@ export class Summaries {
       firstError: null,
     };
     this.list.push(record);
+    this.records++;
     this.#interchange = record;
     this.#target = record;
     return record;
@@ -212,7 +229,7 @@ export class Summaries {
     const unb = interchange.unb;
     const record: InterchangeRecord = {
       index: interchange.index,
-      reference: unb?.text(5) ?? null,
+      reference: unb?.excerpt(5, 1, MAX_KEPT_TEXT) ?? null,
       sender: unb === null ? null : components(unb, 2),
       recipient: unb === null ? null : components(unb, 3),
       syntaxIdentifier: interchange.syntaxIdentifier,
@@ -221,6 +238,7 @@ export class Summaries {
       separators: interchange.separators,
       una: interchange.una !== null,
       acknowledgementRequest: unb?.text(9) === "1",
+      testIndicator: unb?.text(11) === "1",
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,
@@ -229,6 +247,7 @@ export class Summaries {
       firstError: null,
     };
     this.list.push(record);
+    this.records++;
     this.#interchange = record;
     return record;
   }

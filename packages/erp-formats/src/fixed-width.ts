@@ -154,6 +154,10 @@ function fit(column: FixedColumn, cell: string, encoding: TextEncoding, where: P
       where,
     );
   }
+  // A record is one line: whatever reads the file takes what follows a line break for another one.
+  if (/[\r\n]/.test(text)) {
+    throw new FormatError("holds a line break, and a fixed-width record is one line", where);
+  }
   let chars = [...text];
   if (chars.length > column.width) {
     if (column.overflow !== "truncate") {

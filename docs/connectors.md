@@ -441,9 +441,9 @@ bytes of UTF-8: the temporary names a file is written under add up to 36 bytes t
 255 of most file systems. The media type, when there is one, is `type/subtype` with parameters,
 of at most 255 characters; a mail attachment keeps its parameters (`charset`). The schema says
 it, the connectors check it again (the schema counts characters, not bytes), and the worker
-checks the jobs it sends against the same schema. A flow whose file names break it fails at the
-worker, before anything is sent: the message is `failed`, with a reason that says which rule the
-name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
+checks the jobs it sends against the same schema. The worker runs no flow whose file names break it:
+its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, with the one rule the
+name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
 Retries do not duplicate: the SFTP and FTP pushes and the drop
@@ -523,9 +523,9 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
-`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `REJECTED`, `UNREACHABLE`,
-`WORKER_STOPPED`) and a generic text: no data from the file or the partner's answer, which
-stays in the debug logs.
+`FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
+`REJECTED`, `UNREACHABLE`, `WORKER_STOPPED`) and a generic text: no data from the file or the
+partner's answer, which stays in the debug logs.
 A job given back for a retry has no result yet.
 
 ## Certificates and host keys
@@ -549,8 +549,9 @@ subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to
 endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
-the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint and environment.
+the alerts of the platform take endpoint incidents.
+`libredi_connector_certificate_expiry_timestamp_seconds` gives the time of the expiry per endpoint and
+environment, `libredi_connector_certificate_days_left` the days that were left at the last check.
 
 A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
 the next check: the service checks that endpoint at once, at most once a minute, and alerts.
@@ -650,24 +651,35 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
-| `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` |
-| `libredi_connector_files_received_total` | counter | `endpoint` |
-| `libredi_connector_files_delivered_total` | counter | `endpoint` |
-| `libredi_connector_poll_errors_total` | counter | `endpoint` |
-| `libredi_connector_files_too_large_total` | counter | `endpoint` |
-| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
-| `libredi_connector_mails_refused_total` | counter | `endpoint`, `reason` ([files in](#files-in)) |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
+| `libredi_queue_depth` | gauge | `queue`: jobs ready to be taken (read every 15 s) |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue`: how long the one ready the longest has waited |
+| `libredi_connector_files_received_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment`: each attempt that failed (alert `LibrediDeliveriesFailing`) |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll that went through its whole listing, or the start (alert `LibrediEndpointNotPolled`) |
+| `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last one in which no file failed (alert `LibrediEndpointFilesFailing`) |
+| `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
+| `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
+| `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
-| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose polling stopped (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_sweep_errors_total` | counter | none |
 | `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
-`endpoint` is the name from the configuration, never a value a partner sends; a job type
-that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
+`endpoint` is the name from the configuration, never a value a partner sends, and always goes with
+its environment, as a name may be used in both. Their
+series exist from the start, at zero, so that an alert sees the first error. A job type that does not
+match the envelope's pattern is counted as `unknown`. A metric by endpoint keeps every endpoint of the
+configuration (500 partners, in and out, are 15,000 series and 1.5 MB a reading); any other keeps at
 most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
 
 ## Testing an endpoint

@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
+import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -58,6 +60,8 @@ async function example(name: string, overrides: Partial<FlowRecord> = {}): Promi
     },
     enabled: true,
     destinationEndpoint: "erp-orders",
+    destinationShared: false,
+    acknowledgementsShared: false,
     mappings,
     ...overrides,
   };
@@ -120,6 +124,113 @@ describe("a stored flow", () => {
       [],
     );
     expect(flow).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+  });
+
+  it("names what goes to a partner per message when its settings ask, or another partner's go there (#608)", async () => {
+    const outbound = await example("csv-to-desadv");
+    const asked = (record: FlowRecord, fileNames: string) => ({
+      ...record,
+      settings: { ...record.settings, fileNames },
+    });
+    expect(flowOfRecord(outbound, [])).not.toHaveProperty("fileNames");
+    expect(flowOfRecord(asked(outbound, "as-configured"), [])).not.toHaveProperty("fileNames");
+    expect(flowOfRecord(asked(outbound, "per-message"), [])).toMatchObject({
+      fileNames: "per-message",
+    });
+    expect(
+      flowOfRecord(asked({ ...outbound, destinationShared: true }, "as-configured"), []),
+    ).toMatchObject({ fileNames: "per-message" });
+
+    const inbound = await example("orders-to-csv", { acknowledgement: "contrl" });
+    const contrls = (fileNames?: string, acknowledgementsShared = false) => {
+      const acknowledgements = { endpoint: "partner-in", ...(fileNames ? { fileNames } : {}) };
+      const settings = { ...inbound.settings, acknowledgements };
+      return flowOfRecord({ ...inbound, settings, acknowledgementsShared }, []);
+    };
+    expect(contrls()).toMatchObject({ acknowledgements: { endpoint: "partner-in" } });
+    expect(contrls()).not.toHaveProperty("acknowledgements.fileNames");
+    expect(contrls("per-message")).toHaveProperty("acknowledgements.fileNames", "per-message");
+    expect(contrls(undefined, true)).toHaveProperty("acknowledgements.fileNames", "per-message");
+    // The names of the ERP files are another setting.
+    expect(contrls(undefined, true)).not.toHaveProperty("fileNames");
+  });
+
+  it("is refused, before any file is accepted, when its files could not be delivered under their names (#654)", async () => {
+    const record = await example("orders-to-csv");
+    const named = (name: string, more: Record<string, unknown> = {}) => {
+      const format = structuredClone(record.settings["format"]) as { files: { name: string }[] };
+      (format.files[0] as { name: string }).name = name;
+      return { ...record, settings: { ...record.settings, format, ...more } };
+    };
+    expect(refusal(named("orders: daily.csv"))).toBe(
+      "Flow 7: the file name of the delivery has a character Windows refuses (/ \\ : * ? \" < > |): change the file names of the flow's format, or its outputName.",
+    );
+    // As delivered, with the id of the message: CON-<id>.txt is no reserved name, CON.txt is.
+    expect(flowOfRecord(named("CON.txt"), [])).toMatchObject({ direction: "inbound" });
+    expect(refusal(named("CON.txt", { fileNames: "as-configured" }))).toContain("Windows reserves");
+    expect(refusal(named(`${"a".repeat(180)}.csv`))).toContain("221 bytes of UTF-8");
+    const json = await yaml("contracts/erp-formats/v1/examples/order.json.yaml");
+    expect(
+      refusal({ ...record, settings: { format: json, outputName: "orders?.json" } }),
+    ).toContain("a character Windows refuses");
+  });
+
+  it("takes the partner's rules of its settings, and refuses those that would change nothing (#711)", async () => {
+    const record = await example("orders-to-csv");
+    const directory = { agency: "UN", version: "D", release: "96A" };
+    const document = (rules: Record<string, unknown>, of = directory) => ({
+      schemaVersion: 1,
+      directory: of,
+      ...rules,
+    });
+    const ruled = (overrides: unknown) => ({
+      ...record,
+      settings: { ...record.settings, overrides },
+    });
+    expect(flowOfRecord(record, corpusRegistries)).not.toHaveProperty("overrides");
+    const rules = [
+      document({
+        codeLists: { "3035": { closed: true, add: { ZZ: { name: "A party of ours" } } } },
+      }),
+      // The second sees what the first added.
+      document({ codeLists: { "3035": { remove: ["ZZ"] } } }),
+    ];
+    expect(flowOfRecord(ruled(rules), corpusRegistries).overrides).toEqual(rules);
+    const refused = (overrides: unknown) => {
+      try {
+        flowOfRecord(ruled(overrides), corpusRegistries);
+      } catch (error) {
+        expect(error).toBeInstanceOf(FlowNotConfigured);
+        return (error as Error).message;
+      }
+      throw new Error("the flow was not refused");
+    };
+    expect(refused({})).toContain("they are a list of documents");
+    expect(refused([document({ dataElements: { "1004": { maxLen: 12 } } })])).toMatch(
+      /^Flow 7: its partner overrides \(settings\.overrides, contracts\/overrides\) cannot be used: document 1, \/dataElements\/1004: /,
+    );
+    expect(
+      refused([document({}), document({ dataElements: { "9999": { maxLength: 3 } } })]),
+    ).toContain(
+      'document 2, /dataElements/9999: data element "9999" does not exist in the registry',
+    );
+    expect(refused([null])).toContain("document 1, /: ");
+    for (const other of [
+      { ...directory, release: "01B" },
+      { ...directory, agency: "ZZ" },
+    ]) {
+      expect(
+        refused([document({}), document({ severity: { UNKNOWN_CODE: "off" } }, other)]),
+      ).toContain("document 2 is for");
+    }
+  });
+
+  it("leaves the test indicator to the environment, whatever its envelope says (#604)", async () => {
+    const record = await example("csv-to-desadv");
+    const envelope = { ...(record.settings["envelope"] as object), test: true };
+    const flow = flowOfRecord({ ...record, settings: { ...record.settings, envelope } }, []);
+    expect(flow).toHaveProperty("envelope.sender");
+    expect(flow).not.toHaveProperty("envelope.test");
   });
 
   it("names the file of a JSON format as its settings say, and its files as configured", async () => {
@@ -242,7 +353,7 @@ describe("the stored flows of a worker", () => {
     const reads: (readonly string[] | undefined)[] = [];
     let now = 0;
     let onRead: (() => void) | undefined;
-    const flows = new StoredFlows([], {
+    const flows = new StoredFlows(corpusRegistries, {
       maxAgeMs: 1_000,
       maxEntries: 3,
       now: () => now,
@@ -346,6 +457,24 @@ describe("the stored flows of a worker", () => {
   });
 });
 
+describe("a flow of a directory the worker has no registry of (#748)", () => {
+  it("fails its messages at once, and says what to build", async () => {
+    const record = await example("orders-to-csv");
+    const read = async () => record;
+    const client = { query: async () => ({ rows: [] }) };
+    for (const registries of [[], corpusRegistries.slice(1)]) {
+      const flows = new StoredFlows(registries, { read });
+      await expect(flows.get("7", { client })).rejects.toThrow(FlowNotConfigured);
+      await expect(flows.get("7", { client })).rejects.toThrow(
+        "the worker has no registry of the directory D.96A (UN)",
+      );
+    }
+    expect(await new StoredFlows(corpusRegistries, { read }).get("7", { client })).toMatchObject({
+      id: "7",
+    });
+  });
+});
+
 describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", () => {
   let database: TestDatabase;
   let owner: pg.Pool;
@@ -428,4 +557,116 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
     );
     expect(fields(rows[0].document)).not.toEqual(fields(record.mappings[0]?.document ?? {}));
   });
+
+  it("is listed by the check before an upgrade when the worker would refuse its file names (#654)", async () => {
+    const check = await readFile(new URL("scripts/upgrade-checks/file-names.sql", repo), "utf8");
+    const record = await example("orders-to-csv");
+    const format = record.settings["format"] as { files: object[] };
+    const json = await yaml("contracts/erp-formats/v1/examples/order.json.yaml");
+    const one = async (sql: string, values: unknown[] = []) =>
+      (await owner.query(sql, values)).rows[0]?.id as string;
+    await owner.query("DELETE FROM api.flow_mappings; DELETE FROM api.flows");
+    const environment =
+      (await one("SELECT id FROM api.environments WHERE key = 'test'")) ??
+      (await one("INSERT INTO api.environments (key, name) VALUES ('test', 'Test') RETURNING id"));
+    const characters = [
+      ..."/\\:*?\"<>|%_'$",
+      "\t",
+      "\u0085",
+      "\u00a0",
+      "\u061c",
+      "\u200b",
+      "\u202e",
+      "\u2069",
+      "\ufeff",
+    ];
+    const names = [
+      ...characters.flatMap((c) => [`a${c}b.csv`, `${c}a.csv`, `a.csv${c}`]),
+      ...[
+        "orders.csv",
+        "ORDERS",
+        ".csv",
+        "a.",
+        "a ",
+        " a",
+        "a .csv",
+        "a. .csv",
+        "a.b.csv",
+        "..",
+        ".",
+      ],
+      ...[
+        "CON",
+        "con.txt",
+        "NUL .csv",
+        "com1",
+        "LPT\u00b2.a.b",
+        "com0",
+        "console",
+        "CONIN$",
+        "aux.",
+      ],
+      ...[159, 160, 196, 197, 200, 201].map((length) => "a".repeat(length)),
+      `${"\u00e9".repeat(80)}.csv`,
+      `${"\u00e9".repeat(90)}.csv`,
+    ];
+    const refusedByTheWorker: string[][] = [];
+    for (const [i, name] of names.entries()) {
+      // A partner for each, as one flow handles a message of a partner.
+      const partner = await one(
+        "INSERT INTO api.partners (environment_id, name) VALUES ($1, $2) RETURNING id",
+        [environment, `Partner ${i}`],
+      );
+      for (const settings of [
+        { format: { ...format, files: [{ ...format.files[0], name }] } },
+        {
+          format: { ...format, files: [{ ...format.files[0], name }] },
+          fileNames: "as-configured",
+        },
+        { format: json, outputName: name },
+        { format: json },
+      ]) {
+        const flow = `${i} ${settings.format["format" as never]} ${"fileNames" in settings}`;
+        await owner.query(
+          `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, association_code)
+            VALUES ($1, $2, $3, 'inbound', 'ORDERS', 'D.96A', $4::jsonb, $5)`,
+          [environment, partner, flow, JSON.stringify(settings), randomUUID()],
+        );
+        try {
+          flowOfRecord({ ...record, settings }, []);
+        } catch (error) {
+          const { message } = error as Error;
+          if (message.includes("the file name of the delivery")) {
+            refusedByTheWorker.push([flow, name]);
+          } else {
+            // A name its format refuses too: no version ever ran this flow.
+            expect(message).toContain("its ERP format (settings.format) is not valid");
+            await owner.query("DELETE FROM api.flows WHERE name = $1", [flow]);
+          }
+        }
+      }
+    }
+    // Nor what no version runs or reads: an outbound flow, which names what it sends itself, one
+    // without a format, a disabled one, and a name that is not a text.
+    await owner.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, enabled)
+        SELECT $1::smallint, min(id), 'disabled', 'inbound', 'DESADV', 'D.96A', $2::jsonb, false FROM api.partners
+        UNION ALL SELECT $1::smallint, min(id), 'object', 'inbound', 'ORDRSP', 'D.96A', $3::jsonb, true FROM api.partners`,
+      [
+        environment,
+        JSON.stringify({ format: json, outputName: "a:b" }),
+        JSON.stringify({ format: json, outputName: { "a:b": 1 } }),
+      ],
+    );
+    await owner.query(
+      `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings)
+        SELECT $1::smallint, min(id), 'outbound', 'outbound', 'DESADV', 'D.96A', $2::jsonb FROM api.partners
+        UNION ALL SELECT $1::smallint, min(id), 'bare', 'inbound', 'INVOIC', 'D.96A', '{}' FROM api.partners`,
+      [environment, JSON.stringify({ format: { format: "csv", files: [{ name: "a:b" }] } })],
+    );
+    const { rows } = await owner.query({ text: check, rowMode: "array" });
+    const listed = (rows as string[][]).map((row) => [row[2], row[4]]);
+    expect(refusedByTheWorker.length).toBeGreaterThan(50);
+    expect(listed.sort()).toEqual(refusedByTheWorker.sort());
+  }, 30_000);
 });

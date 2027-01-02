@@ -76,9 +76,9 @@ a time per environment (an advisory lock), each job one short transaction:
 
 A row of `api.archive_objects` recorded again cancels the removal of its file, and is refused
 while the worker removes it, so the writer's retry stores the bytes again. Each job of the
-pipeline also stores again, before it commits, the files it stored or read if they are no longer
-there (`src/pipeline/archive-guard.ts`), as the api's intake does in its transaction. A file the
-worker cannot remove is put off an hour.
+pipeline also looks, before it commits, for the files it stored or read
+(`src/pipeline/archive-guard.ts`): when one is no longer there, the job fails and is tried again,
+which stores it again. A file the worker cannot remove is put off an hour.
 
 A policy is written by document type (`invoice`); the database knows message types (`INVOIC`):
 `MESSAGE_TYPES` maps one to the other, for EDIFACT and X12. A message's retention counts from when
@@ -133,8 +133,8 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, one message at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
-| `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried |
+| `message.parse` | `received` → `parsed` → `validated` | Validates the file with the registries of its flow. An error of syntax or envelope fails it at `received`, an error of structure or data at `parsed`, a message of another type than the flow reads too. Each message of the file is read as a document ([`readMessage`](../../packages/edifact/README.md)) and archived, a few messages at a time. A file of more than 10,000 messages (`MOST_MESSAGES_PER_FILE`) fails at `received` with `TOO_MANY_MESSAGES` before it is validated, without a CONTRL; its interchanges and groups count too. One whose interchanges ask for more than 500 CONTRLs (`MOST_ACKNOWLEDGEMENTS_PER_FILE`) fails there too, with `TOO_MANY_INTERCHANGES`, before any is written. A valid file claims its interchanges first (#556): one whose interchanges were all received already, in any file, moves to `duplicate` of the original, and one that repeats some of them fails with `INTERCHANGE_RECEIVED_ALREADY`; neither is processed, and their CONTRL rejects the repeated interchanges with 26 (duplicate detected) and the others with the file |
+| `message.map` | `validated` → `mapped` | Runs the mappings of the flow on each document through the translator, by archive reference. The transition records the flow and the mapping versions. A mapping that fails on the document fails the message; a translator that does not answer is retried. Documents are mapped four at a time, and a job that has worked for 10 s leaves the rest to another (see "A file of many messages") |
 | `message.render` | `mapped` | Writes the ERP files with [`@libredi/erp-formats`](../../packages/erp-formats/README.md), archives them, records them on the message, and sends one `transport.deliver` job per file to the connectors (`connectors_deliver` queue, #311) |
 
 - **Idempotent.** A job delivered again (a retry, a lease that ended after the commit) finds the
@@ -144,6 +144,27 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
   and the queue removes the job in that transaction, fenced by its attempt: a step commits with
   its next job, or not at all. The stores of the data model will write through the same client;
   the in-memory stores of `src/pipeline/memory.ts`, for the tests, cannot.
+- **A file of many messages.** A file of the 10,000 messages it may have goes through like any
+  other, in a memory and a time that grow with its size and no faster:
+  - a message of more than 100 documents does each step in a job of its own, and its
+    `message.map` jobs work for about 10 s each (`MAPPING_SLICE_MS`; longer with a slow translator,
+    so that 64 jobs are enough): each commits what it mapped and sends the next (version 2 of the
+    job) with the documents left, so that no time limit bounds the file, a crash redoes one job, and
+    the messages of other partners are taken in between. All are mapped by the same versions: if
+    the flow's change meanwhile, the new ones start from the first document. A call to the
+    translator that fails is made once more; a job that then fails keeps its work if it did its
+    share;
+  - 8 files are written or read and 4 documents mapped at a time (`src/pipeline/in-parallel.ts`).
+    The jobs of a replica have as many calls to the translator in hand together as it runs jobs, so
+    a large file takes the places that the others leave. A translator that has all it can take is
+    waited for as it asks (`Retry-After`), which is no failure of the job. A job asks the translator
+    for 2 minutes at most, its waits included;
+  - what writes the files holds one document at a time as an object, the others compressed
+    (`src/pipeline/packed-documents.ts`), and a job keeps the addresses of its files, not their
+    bytes;
+  - the jobs of a replica have at most 64 MiB of received files in hand together, those under
+    1 MiB not counted, and a larger one alone (`src/pipeline/room.ts`): the next waits for 5 s,
+    then comes back 10 s later.
 - **Ports.** `MessageStore`, `Archive`, `Translator` and `Flows` (`src/pipeline/ports.ts`) are
   what the pipeline needs of the rest of Libredi; `LocalTranslator` runs the same evaluator as
   the translator service, in the process.
@@ -156,9 +177,9 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
 
 | Job | From → to | Does |
 | --- | --- | --- |
-| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed` |
+| `message.parse` | `received` → `parsed` → `validated` | Reads the ERP file with the format of the flow (CSV or fixed width) into documents, and archives them. A file the format cannot read fails at `received`, a file without a document at `parsed`, and so does one of more than 10,000 (`TOO_MANY_DOCUMENTS`) |
 | `message.map` | `validated` → `mapped` | The mappings of the flow (the ERP mappings, then the partner's), through the translator |
-| `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it as `<reference>.edi`, and sends it to the connectors with `transport.deliver` |
+| `message.render` | `mapped` | Builds one interchange ([`buildInterchange`](../../packages/edifact/README.md)) with the envelope of the flow, the next control reference and the time, checks it with the registries, archives it, and sends it to the connectors with `transport.deliver` as `<reference>.edi` ([names](#what-goes-to-a-partner)) |
 
 - **Numbering without gaps.** The interchange is first built and checked with a provisional
   reference; only one that will leave takes the next control reference from the `References`
@@ -166,6 +187,21 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   transaction), so a refused interchange, or a step that rolls back, spends no number.
 - **Nothing invalid leaves.** An interchange that the registries refuse, or that the mapping
   cannot make, fails the message at `mapped` with the reason.
+
+## What goes to a partner
+
+- **Marked as a test in test only** (#604). The environment of the message gives the test indicator
+  (UNB 0035) of its interchange or CONTRL: always in test, never in production, whatever the flow's
+  settings say, since flows reach production with the settings they had in test. The CONTRL of an
+  interchange marked as a test is one too, in production as well.
+- **Named so that no two files meet** (#608). `<reference>.edi` and `<reference>.contrl.edi`, with
+  `.test` after the reference in the test environment, whose endpoint may be the folder of
+  production's. Where another partner's files go to the same endpoint, whose references are
+  numbered apart, the id of the message follows the reference: `12-<message id>.edi`.
+  `api.worker_flow` says it (`destination_shared`, `acknowledgements_shared`, migration 0036), and
+  the setting `fileNames` asks for it
+  ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
+  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
 
 ## Results of deliveries
 
@@ -177,8 +213,11 @@ in the transaction that ends the delivery job. `createEventHandler` applies it:
 - `delivered`: the file is marked delivered; once every output of the message is, `mapped` →
   `delivered`, at the time the connectors give;
 - `failed`: `mapped` → `failed`, with the connectors' error;
-- a result for a file that is not an output of the message (the CONTRL sent back), a result given
-  twice, or one for a message already past `mapped`, changes no state;
+- a result for the CONTRL sent back changes no state: it is kept with the record of that CONTRL
+  ([below](#when-an-acknowledgement-goes-wrong)), and a failure alerts
+  (`acknowledgement-not-delivered`);
+- a result for a file the message does not have, a result given twice, or one for a message already
+  past `mapped`, changes nothing;
 - a result that does not follow the contract, or for a message the worker does not know, goes to
   the dead-letter queue.
 
@@ -197,26 +236,58 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
   `TOO_MANY_SENDERS`. A CONTRL with no partner fails with `CONTRL_NO_PARTNER`. In all these cases
   nothing else is touched. A partner that sends under an
   identifier it does not have yet gets it added, then its CONTRL replayed;
-- it is matched only with the delivered messages sent to that partner that wait for one
+- it is matched only with the messages sent to that partner
   ([`correlate`](../../packages/edifact/README.md), by reference and parties). Only the
   interchanges it names are read, in one query on an index of their control references
-  (`api.worker_awaiting_acknowledgement_of`, migration `0017`, #426): the cost of a CONTRL does not
-  grow with the number of messages ever delivered;
+  (`api.worker_sent_interchanges`, migration `0037`, #426): the cost of a CONTRL does not grow with
+  the number of messages ever delivered;
+- it is matched **whatever the state of the message** (#607). The partner that answers an
+  interchange has it, though the result of its delivery waits in another queue, or says that the
+  delivery failed. So a message still `mapped`, or `failed` by its delivery, moves to `delivered`
+  first, its file marked, then on with the answer; the result that comes later changes nothing. The
+  messages are locked for the transaction, in the order of their ids, so a result applied at the
+  same moment goes before or after, never in between;
 - accepted: the message moves `delivered` → `acknowledged`;
 - rejected, wholly or in part: `delivered` → `failed`, with the partner's reasons in plain words
   (the syntax error codes 0085, the segment and element at fault);
-- a CONTRL that only says it was received changes nothing;
+- one that only says it was received stops at `delivered`;
+- the same answer again changes nothing, and the CONTRL is `acknowledged`: a CONTRL can be replayed.
+  The contrary of an answer already applied fails the CONTRL with `CONTRL_NOT_MATCHED`, and leaves
+  the first;
+- a file is read whole or not at all (#651). One that holds a CONTRL and other messages, in any
+  order, fails with `CONTRL_MIXED`: no acknowledgement is applied, and the other interchanges are
+  rejected to the partner when they ask for a CONTRL. One damaged or cut fails with the place of the
+  damage, and applies nothing either: what is left of it may accept an interchange and no longer
+  name the message of it that it rejects. That includes a control count or reference (UNT, UNZ) that
+  does not match, as for any file. One whose action is not 4, 7 or 8 fails with
+  `CONTRL_NOT_UNDERSTOOD`, and an interchange only received (8) with a message rejected is a
+  rejection;
 - the CONTRL itself is `acknowledged` once read (`validated → acknowledged`, ADR 12), and
-  `failed` when it is not a CONTRL or names an interchange that was not sent and delivered
-  (nothing else is touched).
+  `failed` when a person must look at it: the cases are
+  [below](#when-an-acknowledgement-goes-wrong).
+
+What each CONTRL said is kept with the message it is about (`api.acknowledgements`, migration
+`0038`): its outcome, its file, the message that carried it, and whether the answer was taken. The
+file is kept as long as the message it acknowledges, even when retention has removed the CONTRL's
+own message.
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by
 [`acknowledge`](../../packages/edifact/README.md) with the registries of the flow (accepted, or
 rejected with the syntax error codes), numbered by the `References` port (only interchanges that
-will be answered take a number), archived as `<reference>.contrl.edi`, and sent with
-`transport.deliver` to the flow's `acknowledgements.endpoint`, in the transaction of the step. A
-flow without that endpoint sends none.
+will be answered take a number), archived, and sent as `<reference>.contrl.edi`
+([names](#what-goes-to-a-partner)) with `transport.deliver` to the flow's
+`acknowledgements.endpoint`, in the transaction of the step. A flow without that endpoint sends
+none.
+
+**An interchange is answered once** (#606). A replay reads the file again for the ERP, and its
+partner, which sent it once, had its CONTRL: a replay sends none, even when it now accepts what was
+rejected (tell the partner, which may have sent a corrected copy since). It answers only when no
+message of the file did: the original, and its other replays, all left `received` refused before
+the answer, for their sender, their flow (`FLOW_NOT_CONFIGURED`), their size, or a job given up.
+The worker reads that in their history (`api.worker_earlier_readings`, migration 0037), which locks
+the first message of the file, so that two replays read at the same moment send one CONTRL. So a
+flow that is given an acknowledgement endpoint answers new files only.
 
 A file is processed whole or not at all: one message of the lifecycle for the file, mapped,
 delivered and replayed whole. So the CONTRL says the same (#540): when the file fails at
@@ -233,10 +304,49 @@ structure against the flow's registries, and the type of its messages. What come
 mapping, the ERP format, the delivery) is not in it: a failure there is the operator's to fix and
 replay, and the partner is not told again.
 
-A CONTRL that does not come: the alert sweep (`api.worker_alert_messages`) gives the delivered
-outbound messages as [`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
+Each CONTRL sent is recorded in the same transaction, with the interchange it answers, its outcome
+and its file (`api.acknowledgements`), then the result of its own delivery. The database refuses a
+second one for the same interchange of a message, and a replay sends none when the partner had its
+answer (#606).
+
+A CONTRL that does not come: the worker records with each interchange it sends whether it asked for
+one (UNB 0031, `api.interchanges.acknowledgement_requested`, #653), and since when it is awaited
+(`acknowledgement_awaited_since`, while its message is `delivered`). One that did not ask waits for
+none. The alert sweep (`api.worker_alert_messages`) gives the delivered outbound messages as
+[`@libredi/alerts`](../../packages/alerts/README.md) reads them, and its rule
 `missing-acknowledgement` alerts once the delay of the environment has passed. An inbound message
 stays `delivered` once its file is written for the ERP: it waits for no acknowledgement (#499).
+
+### When an acknowledgement goes wrong
+
+Each case has its test in `src/runtime/acknowledgement-cases.test.ts` or
+`src/runtime/acknowledgements.test.ts`, on PostgreSQL (the `duplicate` of the intake has its own in
+the api's).
+
+| What the partner sends | What Libredi does |
+| --- | --- |
+| A CONTRL for an interchange never sent, sent in the other environment or to another partner | The CONTRL fails (`CONTRL_NOT_MATCHED`), nothing else is touched |
+| One that answers several interchanges, of which one is not known | The others are applied, and the CONTRL fails for that one |
+| One read before the delivery result is applied, or for a file the connectors said had failed | The partner has the file, since it answers it: the message is `delivered`, then takes the answer |
+| The same file again | A `duplicate` at the intake, never read |
+| The same answer under another reference | Kept, and changes nothing |
+| An accepted interchange with a message, a segment or an element rejected | The message fails (`CONTRL_REJECTED`) with the partner's reasons: an interchange is one message here, sent again whole |
+| A rejection after an acceptance, or the other way round | The first answer stays, the second is kept as not applied, and the CONTRL fails (`CONTRL_NOT_MATCHED`): two files may arrive in another order than they were written, so a person asks the partner. Two read at the same moment by two replicas: one is taken, the other fails |
+| "Received", without accepting or rejecting (action 8) | Kept; the message still waits for the answer |
+| An action code that is not known | The CONTRL fails whole (`CONTRL_NOT_UNDERSTOOD`): nothing is taken for accepted |
+| A file cut or damaged, or that holds other messages too | It fails whole, and applies nothing: what is lost may be a rejection |
+| One weeks late, after retention removed the message | The CONTRL fails (`CONTRL_NOT_MATCHED`), and says that retention may be why |
+| Nothing | `missing-acknowledgement` alerts once, and ends when the CONTRL comes |
+| Nothing, or an APERAK, by agreement | The flow asks for no CONTRL (`acknowledgementRequest` left out): the message ends `delivered`, and waits for nothing. Libredi does not read APERAK: one that comes to an endpoint fails as a message its flow does not read (`UNEXPECTED_MESSAGE`) |
+| One CONTRL for an interchange, one for its replay | Each is matched with its own: a replay is a message of its own, under a new reference |
+
+| What Libredi sends | What it does |
+| --- | --- |
+| The CONTRL of a file it refuses | Rejected, with the code of the fault: the character set (21), the interchange or a message (28, 29, 32), a segment or an element (12, 13...), a type it does not take (17), an interchange received already (26) |
+| The CONTRLs of a file whose interchanges ask for more than 500 | None: the file is refused (`TOO_MANY_INTERCHANGES`) before one is written |
+| The same interchange twice, in two files, read at the same moment | One is accepted, the other rejected with 26 |
+| The step stops after the CONTRL is written, before it commits | Nothing of it stays, nor its number: the next attempt writes the one CONTRL |
+| The CONTRL cannot be delivered | The order goes on to the ERP. The failure is kept with the CONTRL and alerts (`acknowledgement-not-delivered`): the same file is sent again [from the dead-letter queue](../../docs/operations.md#the-dead-letter-queue), never another one |
 
 ## When a job is given up
 
