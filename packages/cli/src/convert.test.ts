@@ -257,7 +257,7 @@ describe("libredi convert", () => {
     const ran = await convert(`${ORDRSP}fixtures/ors-1000.csv`, "--flow", path, "--reference", "R");
     expect(ran.status).toBe(1);
     expect(ran.err).toBe(
-      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2: no number (D3137)\n`,
+      `libredi: The mapping "Canonical order response to the distributor's ORDRSP (EDIFACT D.96A)" failed: EXPRESSION_FAILED in BGM.e2: no number\n`,
     );
   });
 
