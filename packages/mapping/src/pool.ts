@@ -45,7 +45,7 @@ export interface PoolOptions {
    * Longest a document may be in a worker by the clock, in milliseconds. `timeoutMs` counts the time
    * the processor gives to a document, where the system says it (a process, on Linux), so that a
    * machine with too much to do does not fail the documents it is slow on. Past ten times its
-   * `timeoutMs`, or this if it is less, the document fails with `WORKER_FAILED`, to be sent again
+   * `timeoutMs` (5 s at least), or this if it is less, the document fails with `WORKER_FAILED`, to be sent again
    * when the machine is free. Default: no more than the ten times.
    */
   readonly longestMs?: number;
@@ -107,6 +107,12 @@ const SEMI_SPACE_MB = 16;
 /** The most a worker process of a pool takes, in MiB, for a heap of `memoryMb`: to size a service. */
 export const processMemoryMb = (memoryMb: number): number => memoryMb + OUTSIDE_THE_HEAP_MB;
 
+/**
+ * The least the clock gives a document, whatever its time: a machine may stop for a second, and a
+ * document that was given 50 ms is not to be blamed for it, nor given back.
+ */
+const LEAST_PATIENCE_MS = 5_000;
+
 /** A document this quick is not worth a look at its memory: most end within a few milliseconds. */
 const WATCH_EVERY_MS = 25;
 
@@ -141,6 +147,17 @@ export interface WorkerCounts {
   /** Told to stop, and not gone yet: they still have their memory and their place. */
   readonly stopping: number;
 }
+
+/** What a limit of time is given for: most documents are smaller, and have it whole. */
+const TIMED_BYTES = 1024 * 1024;
+
+/**
+ * The time of a document of so many bytes: `timeoutMs` for each MiB, and for one at least. Mapping
+ * takes as long as the document is long. With one limit for all, either an honest file of 20,000
+ * lines fails for good, or a small one may loop for as long as that takes.
+ */
+export const timeFor = (bytes: number, timeoutMs: number = DEFAULT_LIMITS.timeoutMs): number =>
+  Math.ceil(timeoutMs * Math.max(1, bytes / TIMED_BYTES));
 
 export interface DocumentOptions {
   /** The time of this document, in milliseconds, when it is not that of the limits of the pool. */
@@ -616,7 +633,7 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     const timeoutMs = slot.current?.job.timeoutMs ?? limits.timeoutMs;
     const since = performance.now();
     const longestMs = Math.min(
-      timeoutMs * 10,
+      Math.max(timeoutMs * 10, LEAST_PATIENCE_MS),
       options.longestMs ?? Number.POSITIVE_INFINITY,
       Math.max(0, (slot.current?.until ?? Number.POSITIVE_INFINITY) - since),
     );
@@ -624,9 +641,11 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
     const look = () => {
       const now = slot.worker.processorMs?.();
       // Known before and not now: the process is gone, and its end, which says why, comes next.
-      const used = before === undefined ? timeoutMs : (now ?? before) - before;
+      // Not known at all (a thread, or not Linux): the clock is all there is.
+      const clocked = performance.now() - since;
+      const used = before === undefined ? clocked : (now ?? before) - before;
       const left = timeoutMs - used;
-      const clock = longestMs - (performance.now() - since);
+      const clock = longestMs - clocked;
       if (left <= 0) {
         discard(slot, overLimit("timeoutMs", { ...limits, timeoutMs }), "time");
       } else if (clock > 0) {
@@ -668,6 +687,14 @@ export function createMappingPool(options: PoolOptions = {}): MappingPool {
   const dispatch = (): void => {
     for (let i = 0; i < queue.length; ) {
       const pending = queue[i] as Pending;
+      if (pending.until <= performance.now()) {
+        // Nobody waits for it any more: a worker would be stopped for it, and have to start again.
+        queue.splice(i, 1);
+        pending.reject(
+          failure("WORKER_FAILED", "No worker was free before the document was given up."),
+        );
+        continue;
+      }
       let slot = [...slots].find(
         ({ current, given }) => current === undefined && (given === 0 || !pending.alone),
       );

@@ -6,6 +6,7 @@ import {
   type MappingPool,
   type MappingSource,
   mappingSource,
+  timeFor,
 } from "@libredi/mapping/pool";
 import {
   createHealthServer,
@@ -129,12 +130,10 @@ export function createApp(
 /** A document of this size takes about 100 ms of a worker, where most take a few. */
 const LARGE_BYTES = 512 * 1024;
 /**
- * The time of a document: the one of the settings for each MiB, and for one at least. Mapping takes
- * as long as the document is long. With one limit for all, either an honest file of 20,000 lines,
- * well within the size accepted, fails for good, or a small one may loop for as long as that takes.
+ * The longest a document may have, whatever its size: a second less than its call, so that one that
+ * uses it all is told so, and not given back to be sent again.
  */
-export const timeFor = (bytes: number, timeoutMs: number): number =>
-  Math.min(LONGEST_MS, Math.ceil(timeoutMs * Math.max(1, bytes / (1024 * 1024))));
+const LONGEST_DOCUMENT_MS = LONGEST_MS - 1000;
 /** What a document costs a worker, in milliseconds, as far as its size says (ADR 11). */
 const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
@@ -325,7 +324,7 @@ async function runMeasured(
   let started: number | undefined;
   try {
     return await pool.runJson(mapping, bytes, {
-      timeoutMs: timeFor(bytes.length, config.timeoutMs),
+      timeoutMs: Math.min(LONGEST_DOCUMENT_MS, timeFor(bytes.length, config.timeoutMs)),
       until,
       onStart() {
         started ??= performance.now();

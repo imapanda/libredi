@@ -1,5 +1,10 @@
 import { type Mapping, MappingError } from "@libredi/mapping";
-import { createMappingPool, type MappingSource, mappingSource } from "@libredi/mapping/pool";
+import {
+  createMappingPool,
+  type MappingSource,
+  mappingSource,
+  timeFor,
+} from "@libredi/mapping/pool";
 import { type Archive, MappingFailed, type Translator } from "../pipeline/ports.ts";
 
 /**
@@ -14,9 +19,9 @@ export class ProcessTranslator implements Translator {
   /** Each mapping as the pool takes it, written once: the worker keeps its flows. */
   readonly #sources = new WeakMap<Mapping, MappingSource>();
 
-  constructor(archive: Archive, processUrl?: URL) {
+  constructor(archive: Archive, processUrl?: URL, createPool = createMappingPool) {
     this.#archive = archive;
-    this.#pool = createMappingPool({
+    this.#pool = createPool({
       size: 1,
       isolation: "process",
       ...(processUrl === undefined ? {} : { processUrl }),
@@ -32,7 +37,7 @@ export class ProcessTranslator implements Translator {
     const input = await this.#archive.get(inputSha256);
     let output: Uint8Array;
     try {
-      output = await this.#pool.runJson(source, input);
+      output = await this.#pool.runJson(source, input, { timeoutMs: timeFor(input.length) });
     } catch (error) {
       // A process that ended by itself, or a pool that is closed, says nothing of the document: the
       // job is tried again, as on a 503 of the service.

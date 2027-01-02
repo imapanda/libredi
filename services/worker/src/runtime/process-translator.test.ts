@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Mapping } from "@libredi/mapping";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { MappingPool } from "@libredi/mapping/pool";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Archive, MappingFailed } from "../pipeline/ports.ts";
 import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 
@@ -38,6 +39,18 @@ describe("the worker without the translator service", () => {
   it("maps a document of the archive, and gives the reference of the output", async () => {
     const output = await translator.runMapping(mapping("n * 2"), await put('{"n":21}'));
     expect(archive.text(output)).toBe('{"a":42}');
+  });
+
+  it("gives a large document the time that the service would give it", async () => {
+    const run = vi.fn(async () => new TextEncoder().encode("{}"));
+    const pool = { runJson: run, close: async () => undefined };
+    const given = new ProcessTranslator(archive, undefined, () => pool as unknown as MappingPool);
+    await given.runMapping(mapping("1"), await put(`"${"x".repeat(3 * 1024 * 1024 - 2)}"`));
+    await given.runMapping(mapping("1"), await put("{}"));
+    expect(run.mock.calls.map((call) => (call as unknown[])[2])).toEqual([
+      { timeoutMs: 3000 },
+      { timeoutMs: 1000 },
+    ]);
   });
 
   it("is not held by a mapping that never comes back, which fails its message only", async () => {

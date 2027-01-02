@@ -63,7 +63,7 @@ that stays unavailable makes the promotion answer 503 with the reason, never a p
 | `TRANSLATOR_POOL_SIZE` | cores of the container, as far as its memory goes | Workers: documents mapped at the same time, 1 to 64 |
 | `TRANSLATOR_ISOLATION` | `process` | `process`: each worker is a process of its own; `thread`: a worker thread, lighter, for mappings you trust |
 | `TRANSLATOR_IDLE_MS` | `30000` | A worker that has had nothing to do for this long is stopped (0 keeps it); the next document starts another |
-| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time of a processor for a document of 1 MiB or less, 10 to 25000; a larger one has it in proportion to its size (2,500 ms for 2.5 MiB), 25 s at most. A worker that does not end is stopped |
+| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time of a processor for a document of 1 MiB or less, 10 to 25000; a larger one has it in proportion to its size (2,500 ms for 2.5 MiB), 24 s at most. A worker that does not end is stopped |
 | `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker, 16 to 2048; the worker as a whole may take 160 MiB more |
 | `TRANSLATOR_ARCHIVE_TIMEOUT_MS` | `10000` | Most time for one read or one write of the archive, 10 to 25000 |
 | `TRANSLATOR_MAX_IN_FLIGHT` | 32 × pool size | Calls held at once, running or waiting for their turn, 1 to 1024; the next one is a 503 |

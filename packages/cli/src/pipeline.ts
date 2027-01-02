@@ -5,6 +5,7 @@ import {
   type Message,
   parseInterchanges,
   type RegistryView,
+  readingRegistry,
   readMessage,
   SerializeError,
   serializeData,
@@ -20,7 +21,7 @@ import {
   renderXml,
 } from "@libredi/erp-formats";
 import { MappingError } from "@libredi/mapping";
-import type { MappingPool } from "@libredi/mapping/pool";
+import { type MappingPool, mappingSource, timeFor } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
 
 /*
@@ -60,12 +61,19 @@ export interface OutboundOptions {
   readonly preparedAt: string;
 }
 
+const overridesOf = (flow: Flow) => flow.overrides.map(({ overrides }) => overrides);
+
+/** The registries the messages of a flow are read and built with, the partner's rules included. */
+const readingWith = (flow: Flow, registries: readonly RegistryView[]): RegistryView[] =>
+  registries.map((registry) => readingRegistry(registry, overridesOf(flow)));
+
 function checked(
   bytes: Uint8Array,
+  flow: Flow,
   registries: readonly RegistryView[],
   stage: "input" | "output",
 ) {
-  const report = validate(bytes, { registries: [...registries] });
+  const report = validate(bytes, { registries: [...registries], overrides: overridesOf(flow) });
   if (report.valid) return;
   const errors = report.issues.filter((issue) => issue.severity === "error");
   const listed = errors.slice(0, SHOWN_ISSUES).map((issue) => formatIssue(issue));
@@ -85,7 +93,11 @@ async function mapped(flow: Flow, pool: MappingPool, documents: readonly unknown
     let current = document;
     for (const mapping of flow.mappings) {
       try {
-        current = await pool.run(mapping, current);
+        // As the translator does: a file, which has the time that its size asks for.
+        const file = new TextEncoder().encode(JSON.stringify(current));
+        const time = { timeoutMs: timeFor(file.length) };
+        const output = await pool.runJson(mappingSource(mapping), file, time);
+        current = JSON.parse(new TextDecoder().decode(output));
       } catch (error) {
         if (!(error instanceof MappingError)) throw error;
         const which = documents.length === 1 ? "" : ` (document ${i + 1})`;
@@ -121,7 +133,8 @@ export async function convertInbound(
   registries: readonly RegistryView[],
   pool: MappingPool,
 ): Promise<ConvertedFile[]> {
-  checked(bytes, registries, "input");
+  checked(bytes, flow, registries, "input");
+  const reading = readingWith(flow, registries);
   const messages = messagesOf(bytes);
   if (messages.length === 0) throw new ConvertError("input", "The EDIFACT file holds no message.");
   const { type, version, release, agency } = flow.message;
@@ -136,7 +149,7 @@ export async function convertInbound(
       );
     }
     try {
-      return readMessage(message, registries);
+      return readMessage(message, reading);
     } catch (error) {
       if (error instanceof DocumentError) throw new ConvertError("input", error.message);
       throw error;
@@ -188,7 +201,7 @@ export async function convertOutbound(
     const data = buildInterchange(
       { ...(flow.envelope as NonNullable<Flow["envelope"]>), ...options },
       outputs.map((document, i) => ({ ...flow.message, reference: String(i + 1), document })),
-      registries,
+      readingWith(flow, registries),
     );
     bytes = serializeData(data);
   } catch (error) {
@@ -203,6 +216,6 @@ export async function convertOutbound(
     }
     throw error;
   }
-  checked(bytes, registries, "output");
+  checked(bytes, flow, registries, "output");
   return bytes;
 }
