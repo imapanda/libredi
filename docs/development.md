@@ -377,7 +377,9 @@ directory.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between
-services lives in `packages/*` and language-neutral interfaces in `contracts/`.
+services lives in `packages/*` and language-neutral interfaces in `contracts/`. One exception is
+proposed there, until it has a package: the api reads a flow with the worker's function
+(`@libredi/worker/flows`) before it promotes it.
 
 To add a service, copy `services/api` (or `services/connectors`), then:
 
