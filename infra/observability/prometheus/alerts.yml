@@ -131,8 +131,8 @@ groups:
           summary: "Jobs of type {{ $labels.type }} in {{ $labels.queue }} failed on their last attempt"
           description: "They will not be retried: read the logs of the worker, fix the cause, and replay the messages."
 
-      # A day by default: set the delay that your partners agreed to. A partner that never sends a
-      # CONTRL leaves its messages `delivered`: silence this alert for it (docs/operations.md).
+      # A day by default: set the delay that your partners agreed to. Only the interchanges that asked
+      # for a CONTRL are counted (#653).
       - alert: LibrediAcknowledgementsOverdue
         expr: max by (environment) (libredi_acknowledgement_oldest_wait_seconds) > 24 * 3600
         for: 15m

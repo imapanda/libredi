@@ -64,14 +64,14 @@ them in a query of your own:
 - **A job dead-lettered before its handler ran** (unreadable, or read too often) has the type
   `unknown`.
 
-The figures of the messages are close to the conditions of the in-app alerts of `@libredi/alerts`
-(failed, stuck, not acknowledged): they reach the operator through Alertmanager when the worker or the
-connectors, which send the in-app alerts, are down. One differs: the acknowledgements awaited also
-count the interchanges that did not ask for one, which the in-app alert leaves out (#653).
+The figures of the messages are those of the in-app alerts of `@libredi/alerts` (failed, stuck, not
+acknowledged): they reach the operator through Alertmanager when the worker or the connectors, which
+send the in-app alerts, are down.
 
-Each count reads the whole of `api.messages` (no index has `state`, on purpose): cheap at the
-pilot's volumes, every minute and per replica of the api; watch its time past a few million
-messages.
+Each figure reads what is outstanding and no more, whatever the size of `api.messages`: the messages in
+progress (`api.messages_in_progress`), those that failed and the acknowledgements awaited, by indexes
+that hold nothing else. So the messages that are done with (`delivered`, `acknowledged`, `duplicate`)
+have no gauge: the console counts them, and `GET /messages/counts` of the api.
 
 ## Checks
 
