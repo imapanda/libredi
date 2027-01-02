@@ -39,7 +39,7 @@ Three things differ from Holodeck's default configuration:
 | `interop` | Holodeck to Holodeck both ways, the library to Holodeck, Holodeck to the library: content identical, receipt signed, digests checked |
 | `security` | a certificate of another authority, a certificate of another partner, a message encrypted for somebody else, a payload and a header changed in transit, a message without the protections its P-Mode asks for |
 | `names` | identifiers made like a path, one of 600 characters, one that another partner has used: no file outside the inbox, and nothing acknowledged that is not delivered |
-| `reliability` | the same message twice, a receipt lost once, a receiver down for a few seconds, a receiver that never comes back |
+| `reliability` | the same message twice, a receipt lost once, a receiver down for a few seconds, a receiver that never comes back, a partner that does not answer while another is served |
 | `volume` | 200 orders, 1, 10 and 50 MiB, memory and processor time |
 | `restarts` | the sender, then the receiver, stopped with SIGTERM and SIGKILL in the middle of a 50 MiB transfer |
 
@@ -73,6 +73,9 @@ of 1,024 MB. What Holodeck B2B 8.1.1 did:
   384 MB it did not pass at all.
 - **Memory**: 307 MiB at rest, 1.25 GiB for the receiver after 50 MiB.
 
+**Not run yet in their present form**: the phase `restarts` (a stopped receiver is not known at all)
+and the last case of `reliability`, a partner that does not answer. The output has no line for them.
+
 Five things it does not do. A gateway has to add them:
 
 - **It does not tie a signature to the partner it names.** A message that named one partner, signed
@@ -84,9 +87,9 @@ Five things it does not do. A gateway has to add them:
 - **It recognises a duplicate by its identifier, whoever sent the first message.** The standard asks
   for detection on that identifier (AS4 §3.2). A new message under an identifier that another
   partner had used was acknowledged and not delivered: its sender believes it has arrived.
-- **It does not send again what a stop cut off.** A transfer of 50 MiB, cut by
-  a stop of its sender (SIGTERM, then SIGKILL), was not sent again in the two minutes that followed
-  the restart, and no error was reported.
+- **It does not send again what a stop cut off.** In a run of the previous version of the script, a
+  transfer of 50 MiB was cut by stopping its sender, once with SIGTERM and once with SIGKILL. The
+  message was not sent again in the two minutes that followed the restart, and no error was reported.
 - **It sends one message at a time** as it ships: one for another partner waited 107 seconds while
   the station waited for the receipt of a large one. An attribute of its worker, `concurrent`,
   changes that; the bench sets it to 4.
