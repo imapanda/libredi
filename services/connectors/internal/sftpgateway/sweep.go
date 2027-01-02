@@ -81,8 +81,9 @@ type Sweeper struct {
 	stale map[string]map[string]bool  // user -> what a person must look at, reported already
 	// ahead is when the files whose modification time is still to come were first seen: a client
 	// that keeps the times of its files, with its clock ahead, must not hide them from the sweep.
-	ahead map[string]map[string]time.Time
-	calls callState
+	ahead   map[string]map[string]time.Time
+	calls   callState
+	folders Folders
 }
 
 // SweepIntake is the Intake of the sweeper, which also looks for the files the hook recorded.
@@ -161,6 +162,23 @@ type SweepReport struct {
 	Unswept int
 }
 
+// Folders is what the last sweep found in the in folders, whatever it did with it.
+type Folders struct {
+	// Listed counts the users whose in folder SFTPGo told of: none, when it does not answer.
+	Listed int
+	// Left counts the files that have stayed there for more than a day (StaleTemporary), whatever
+	// keeps them: a temporary name, a name that is refused, the partner's quota, a move that fails.
+	// A person must look at them.
+	Left int
+}
+
+// Folders says what the last sweep found.
+func (s *Sweeper) Folders() Folders {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.folders
+}
+
 // Sweep looks at the in folder of every user once. The error joins what failed; the files
 // that did not fail are handled whatever happened to the others. A user SFTPGo refuses is
 // logged once and counted in the report, not an error; neither is a user the intake asked to
@@ -170,6 +188,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (SweepReport, error) {
 	var errs []error
 	s.mu.Lock()
 	s.calls.full = false
+	s.folders = Folders{}
 	s.mu.Unlock()
 	s.recall(ctx)
 	for _, user := range s.turns() {
@@ -490,11 +509,26 @@ func (s *Sweeper) report(user string, files []left, folders map[string]bool) {
 	s.stale[user] = seen
 }
 
+// found counts a folder that SFTPGo told of, and the files that have stayed in it.
+func (s *Sweeper) found(files []left) {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folders.Listed++
+	for _, f := range files {
+		// A hidden file is SFTPGo's own: an upload in progress.
+		if !strings.HasPrefix(f.Name, ".") && now.Sub(f.at) >= StaleTemporary {
+			s.folders.Left++
+		}
+	}
+}
+
 func (s *Sweeper) sweepUser(ctx context.Context, user string, report *SweepReport) error {
 	listed, folders, found, err := s.list(ctx, user)
 	if err != nil {
 		return err
 	}
+	s.found(listed)
 	if !found && s.API.Account != "" {
 		s.noFolder(user)
 		return nil

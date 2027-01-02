@@ -4,6 +4,11 @@ export interface Limits {
   readonly timeoutMs: number;
   /** Deepest nesting of JSONata evaluations, which recursion makes grow. */
   readonly maxDepth: number;
+  /**
+   * Most evaluations under way at once, in an expression that cannot recurse: JSONata starts the
+   * groups of `rows{key: value}` together, each in a few evaluations.
+   */
+  readonly maxAtOnce: number;
   /** Longest sequence an expression may build, the range operator `[1..n]` included. */
   readonly maxSequence: number;
   /** Most characters `$pad()` may add: it builds its padding in one allocation. */
@@ -37,6 +42,7 @@ export interface Limits {
 export const DEFAULT_LIMITS: Limits = {
   timeoutMs: 1000,
   maxDepth: 500,
+  maxAtOnce: 100_000,
   maxSequence: 1_000_000,
   maxPadLength: 100_000,
   maxPictureLength: 1_000,
