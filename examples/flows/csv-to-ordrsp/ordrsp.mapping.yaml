@@ -90,8 +90,11 @@ fields:
               ? {"e1": {"c1": "113", "c2": confirmedQuantity.value, "c3": confirmedQuantity.unit}}
           ]
       SG30:
-        expression: 'unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount}}}]'
-        note: In D.96A the price of a line is a group of its own, SG30, which PRI opens.
+        expression: >-
+          unitPrice ? [{"PRI": {"e1": {"c1": "AAA", "c2": unitPrice.amount, "c5": unitPrice.basisQuantity}}}]
+        note: >-
+          In D.96A the price of a line is a group of its own, SG30, which PRI opens. Its fifth
+          component is how many units the price is for, when it is not one.
   UNS:
     fields:
       e1: { expression: '"S"' }

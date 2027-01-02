@@ -37,7 +37,7 @@ export interface InterchangeInfo {
   readonly una: ServiceStringAdvice | null;
   readonly separators: Separators;
   /**
-   * The first component of S001, read as ISO 646: UNOA, UNOB, UNOC, UNOW or whatever was written,
+   * The first component of S001, read as ISO 646: UNOA, UNOC, UNOW or whatever was written,
    * at most 32 characters (anything not printable ASCII shown as `?`, `...` after a cut).
    */
   readonly syntaxIdentifier: string | null;
@@ -54,8 +54,14 @@ export interface InterchangeInfo {
 export const ParseIssueCode = {
   /** A value has a character that the character set of the interchange does not allow. */
   InvalidCharacter: "INVALID_CHARACTER",
-  /** UNB names a character set that is not supported. */
+  /** UNB names a character set, or an encoding of it, that is not supported. */
   UnsupportedCharset: "UNSUPPORTED_CHARSET",
+  /** UNB names a character set of Western Europe, and a value is probably UTF-8. A warning. */
+  SuspectEncoding: "SUSPECT_ENCODING",
+  /** A UTF-8 byte order mark stands before the interchange, and UNB names another set. */
+  WrongEncoding: "WRONG_ENCODING",
+  /** A release character stands before a character that needs none. A warning. */
+  UnneededRelease: "UNNEEDED_RELEASE_CHARACTER",
 } as const;
 
 export type ParseIssueCode = (typeof ParseIssueCode)[keyof typeof ParseIssueCode];

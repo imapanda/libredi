@@ -74,7 +74,7 @@ describe("generated operations", () => {
     expect(source).toContain(
       'upload(input: { headers?: { "Idempotency-Key"?: string }; body: Blob | Uint8Array<ArrayBuffer> | string }',
     );
-    expect(source).toContain('statuses: [201], body: "binary" }');
+    expect(source).toContain('statuses: [201], body: "binary", idempotent: true }');
   });
 
   it("give the bytes of a binary response", () => {

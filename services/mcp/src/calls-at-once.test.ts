@@ -39,10 +39,10 @@ describe("the calls of the MCP server to the api", () => {
     const late = new AbortController();
     const waiting = limited("http://api/messages", { signal: late.signal });
     late.abort(new Error("too late"));
-    await expect(waiting).rejects.toThrow("too late");
+    await expect(waiting).rejects.toMatchObject({ notSent: true, cause: new Error("too late") });
     await expect(
       limited("http://api/messages", { signal: AbortSignal.abort(new Error("left")) }),
-    ).rejects.toThrow("left");
+    ).rejects.toMatchObject({ notSent: true });
     ends[0]?.();
     await first;
     expect(seen.most).toBe(1);

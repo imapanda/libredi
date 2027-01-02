@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { connectionStillWorks, inTransaction as inOneOfItsOwn } from "@libredi/db";
 import type pg from "pg";
 
 /*
@@ -47,8 +48,8 @@ export function sharedPool(pool: pg.Pool): pg.Pool {
 /**
  * Runs `work` in one transaction: that of the caller when one is open, of which a failure undoes
  * only what `work` did (a savepoint), else one of its own on a connection of the pool. What `work`
- * throws is what the caller gets, also when the connection was lost and ROLLBACK fails in turn; the
- * pool then drops that connection rather than hand it to the next request.
+ * throws is what the caller gets, also when the connection was lost or does not answer; the pool then
+ * drops that connection rather than hand it to the next request (@libredi/db).
  */
 export async function inTransaction<T>(
   pool: pg.Pool,
@@ -62,33 +63,22 @@ export async function inTransaction<T>(
       await outer.query("RELEASE SAVEPOINT nested");
       return result;
     } catch (error) {
-      // Lost connection: the outer transaction fails on its own, and says so.
-      await outer.query("ROLLBACK TO SAVEPOINT nested").catch(() => undefined);
+      // A connection that is lost, or still busy with a statement that got no answer: the outer
+      // transaction fails on its own, and says so.
+      if (connectionStillWorks(error)) {
+        await outer.query("ROLLBACK TO SAVEPOINT nested").catch(() => undefined);
+      }
       throw error;
     }
   }
-  const client = await pool.connect();
-  const store: Open = { pool: behind.get(pool) ?? pool, client, ended: false };
-  let broken: Error | undefined;
-  try {
-    await client.query("BEGIN");
-    const result = await open
+  return inOneOfItsOwn(pool, (client) => {
+    const store: Open = { pool: behind.get(pool) ?? pool, client, ended: false };
+    return open
       .run(store, () => work(client))
       .finally(() => {
         store.ended = true;
       });
-    await client.query("COMMIT");
-    return result;
-  } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch (rollback) {
-      broken = rollback as Error;
-    }
-    throw error;
-  } finally {
-    client.release(broken);
-  }
+  });
 }
 
 /** How PostgreSQL refuses a change for another made at the same moment. */
