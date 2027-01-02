@@ -1,0 +1,22 @@
+{
+  "sample": "invalid-data-type.x12",
+  "kind": "invalid",
+  "description": "The number of segments is a word.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "INVALID_DATA_TYPE",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 9,
+        "tag": "SE",
+        "element": 1,
+        "component": null
+      },
+      "expected": "a whole number",
+      "found": "SEVEN"
+    }
+  ]
+}
