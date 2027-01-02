@@ -437,6 +437,11 @@ def many_at_once(bench):
                                   ("a request that is no message", ["--lines", "POST / HTTP/1.1\\r\\nContent-Length: 5\\r\\n\\r\\n"], 400)):
         got = bench.json_line("tools", "as2send.py", "/files/case-crowd.edi", *options)["http"]
         bench.record(group, "openssl", case, f"refused with HTTP {status} (rule 10)", f"HTTP {got}", got == status)
+    digest = new_file("case-chunks.edi", 2 * MB)
+    result = bench.json_line("tools", "as2send.py", "/files/case-chunks.edi", "--chunks")
+    bench.record(group, "openssl", "a body of 2 MB in chunks of one byte", "taken, within 30 seconds",
+                 "taken" if result["ok"] else json.dumps(result), result["ok"] and len(bench.received("openssl", digest)) == 1
+                 and result["ms"] < 30000, result.get("ms"))
     restarts = starts(bench) - before
     bench.record(group, "openssl, go", "after all of them", "the gateway never stopped", f"{restarts} restarts", restarts == 0)
 

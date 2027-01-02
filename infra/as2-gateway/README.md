@@ -2,8 +2,8 @@
 
 The image of Libredi's `as2-gateway`: [OpenAS2](https://github.com/OpenAS2/OpenAs2App) 4.15.0,
 built from its tagged commit, with a configuration of our own, modules that connect it to the
-connectors and keep it standing under load, and two small patches. Why OpenAS2, and under which rules: [ADR
-13](../../docs/adr/0013-as2-gateway.md). What proves that it holds them: the
+connectors and keep it standing under load, and two small patches. Why OpenAS2, and under which
+rules: [ADR 13](../../docs/adr/0013-as2-gateway.md). What proves that it holds them: the
 [matrix](../as2-eval/README.md), run on this image.
 
 The gateway signs, encrypts, sends, receives and answers receipts. It knows nothing else: it has no
@@ -62,8 +62,8 @@ one writes is for its owner only, and the gateway renames the files it takes.
 | `LOG_LEVEL` | `INFO` | The log is JSON, on the standard output |
 
 What a container needs: a tmpfs on `/tmp`, where the private keys are (the gateway does not start
-without it); 512 MiB more than the heap; 35 seconds to stop, as it ends what it is sending; and, with
-hundreds of partners, a limit of processes that allows three threads for each.
+without it); 512 MiB more than the heap; 35 seconds to stop, as it ends what it is sending; and,
+with hundreds of partners, a limit of processes that allows three threads for each.
 
 Ports: 10080 (messages), 10081 (asynchronous receipts, of the replica that sends), both for the
 reverse proxy only, and 10099 on the loopback for the health check. Publish none of them.

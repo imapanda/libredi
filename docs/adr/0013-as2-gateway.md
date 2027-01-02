@@ -127,9 +127,10 @@ hundreds of partners. This is what Libredi sets or adds, and what proves it:
 | A configuration that lacks a certificate it names is refused, the one before stays in use | `Configuration` | none | matrix |
 | The REST API, the console, the tracking database and their libraries are not there | configuration, image | none | scan of the image |
 
-In numbers: **1,350 lines of Java**, without the comments, on the extension points OpenAS2 documents, which an upgrade
-compiles against the new version, and **two patches of 33 lines in all**, which stop the build when
-they no longer apply. The matrix then says whether the rules still hold.
+In numbers: **1,350 lines of Java**, without the comments, on the extension points OpenAS2
+documents, which an upgrade compiles against the new version, and **two patches of 33 lines in
+all**, which stop the build when they no longer apply. The matrix then says whether the rules still
+hold.
 
 #### At volume
 
@@ -238,7 +239,8 @@ the measurements above, under the rules below; every deployment and every upgrad
    critical and high findings) and without the web console. Its scan runs in CI.
 3. **Every delivery ends with an outcome**: delivered, failed with its cause, or interrupted when
    nobody can say, as after a hard stop. OpenAS2 says nothing of some of its failures: the gateway
-   looks for the deliveries that nothing holds any more. The connectors send an interrupted one again.
+   looks for the deliveries that nothing holds any more. The connectors send an interrupted one
+   again.
 4. **The intake's deduplication by SHA-256 stays the guarantee** against duplicates: OpenAS2 does
    not detect a Message-ID received twice.
 5. **A separate container**, never linked into Libredi's code, because of its GPL-3.0 licence;

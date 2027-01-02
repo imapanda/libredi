@@ -43,8 +43,8 @@ python3 matrix.py --stations openssl,go    # some of them
 - the gateway stopped (SIGTERM, SIGKILL) in the middle of a 50 MB transfer, both ways.
 
 A case that expects a failed delivery names its cause, and checks that the partner had the message:
-a station that is down does not pass for a refusal. A new version of OpenAS2 is taken once the matrix
-passes on it.
+a station that is down does not pass for a refusal. A new version of OpenAS2 is taken once the
+matrix passes on it.
 
 The CI runs it with the stations `openssl`, `go` and `phase2` when this folder, the gateway or the
 Go station changes (job "AS2 interoperability matrix"). `mendelson` is left to the runs by hand:

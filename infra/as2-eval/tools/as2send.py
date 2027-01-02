@@ -7,6 +7,7 @@ one rule, for the security cases of the matrix. Prints one JSON line.
 """
 import argparse
 import glob
+import http.client
 import json
 import os
 import select
@@ -105,6 +106,7 @@ def main():
     p.add_argument("--announce-chunk", type=int, help="only announce a chunk of this length")
     p.add_argument("--odd", choices=["parts", "headers", "elements"], help="send 60 MB made of these only, the smallest there are")
     p.add_argument("--lines", help="only send headers, the lines given here (with \\r and \\n)")
+    p.add_argument("--chunks", action="store_true", help="send the body in chunks of one byte")
     p.add_argument("--head", type=int, help="only send headers of this length, without an end")
     p.add_argument("--drip", action="store_true", help="only send a body that comes a byte a second")
     p.add_argument("--crowd", type=int, default=0, help="send while this many connections announce 60 MB each")
@@ -165,6 +167,17 @@ def main():
         return
     held = crowd(a.url, a.crowd, 60 << 20)
     result["crowd"] = len(held)
+    if a.chunks:
+        frames, body = b"".join(b"1\r\n" + body[i:i + 1] + b"\r\n" for i in range(len(body))) + b"0\r\n\r\n", None
+        at = urllib.parse.urlsplit(a.url)
+        connection = http.client.HTTPConnection(at.hostname, at.port, timeout=a.wait)
+        connection.request("POST", "/", body=frames, headers={**headers, "Transfer-Encoding": "chunked"}, encode_chunked=False)
+        answer = connection.getresponse()
+        report = as2kit.read_mdn(answer.headers.get("Content-Type", ""), answer.read(), a.receiver_cert)
+        result.update(http=answer.status, disposition=report["disposition"], ok=report["signed"] and report["mic"] == mic,
+                      ms=round((time.time() - began) * 1000))
+        print(json.dumps(result))
+        return
     try:
         request = urllib.request.Request(a.url, data=body, headers=headers, method="POST")
         try:
