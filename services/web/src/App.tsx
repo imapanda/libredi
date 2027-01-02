@@ -1,10 +1,12 @@
 import { ApiError } from "@libredi/api-client";
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RouterHistory, RouterProvider } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { I18nProvider, type Language, useI18n } from "./i18n/i18n.tsx";
 import { LoginPage } from "./LoginPage.tsx";
+import { readAgainAfter } from "./recovery.ts";
 import { createAppRouter } from "./router.tsx";
+import { rememberMessagesSearch } from "./search.ts";
 import { type ApiToken, SessionProvider, useSession } from "./session.tsx";
 
 export interface AppProps {
@@ -29,8 +31,12 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
       mutationCache: new MutationCache({ onError }),
       defaultOptions: {
         queries: {
-          retry: (count, error) =>
-            !(error instanceof ApiError && error.status >= 400 && error.status < 500) && count < 2,
+          // The client of the api makes a read again when that can help, and when the api says
+          // (packages/api-client/src/retry.ts): once more here would multiply the calls.
+          retry: false,
+          // A page that could not be read because the api was not able to answer reads again by
+          // itself: whoever left it open finds it up to date once the api is back.
+          refetchInterval: (query) => readAgainAfter(query.state.error),
         },
       },
     });
@@ -38,10 +44,18 @@ function Gate({ history }: { history: RouterHistory | undefined }) {
   const [router] = useState(() => createAppRouter(history));
   // Nothing fetched for one token may be shown to the next one.
   useEffect(() => {
-    if (status === "anonymous") queryClient.clear();
+    if (status !== "anonymous") return;
+    queryClient.clear();
+    rememberMessagesSearch({});
   }, [status, queryClient]);
 
-  if (status === "anonymous") return <LoginPage />;
+  // Signed out, or the session ended: not the first page of a visit.
+  const signedIn = useRef(false);
+  useEffect(() => {
+    if (status === "signed-in") signedIn.current = true;
+  }, [status]);
+
+  if (status === "anonymous") return <LoginPage returned={signedIn.current} />;
   if (status === "restoring") return <p role="status">{t("dashboard.loading")}</p>;
   if (status === "unreachable") {
     return (

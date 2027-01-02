@@ -253,8 +253,8 @@ The worker runs the flows the api stores, in each environment, never files (#452
 marked as a test (UNB 0035 = 1, and `.test` in its file name), and none of production is, but the
 CONTRL of an interchange that the partner marked itself. A partner with one inbox for both tells
 them apart by it: check in test that it does, before you promote. The other way round, a test
-interchange that the partner sends to production is refused (`TEST_IN_PRODUCTION`), unless the flow
-takes them (`acceptTests`).
+interchange or CONTRL that the partner sends to production is refused (`TEST_IN_PRODUCTION`),
+unless the flow takes them (`acceptTests`).
 
 **Optional: check the parties of a message against the flow's expected parties.** When a partner's
 messages must always name the same buyer, supplier or delivery party (NAD segments), list them in
@@ -285,5 +285,6 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
   the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
   milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
-- **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
-  comes with milestone 6 ([roadmap](roadmap.md)).
+- **The same on a running instance**: an assistant connected to the
+  [remote MCP server](mcp-remote.md#from-a-specification-to-a-flow) goes from the specification to a
+  flow that runs in test, without files or a command line; a person promotes it.

@@ -3,6 +3,7 @@ import { errorDetails, errorFields } from "@libredi/service-kit";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { ZodError } from "zod";
 import type { Problem, ValidationIssue } from "./schemas.ts";
+import { retryAfterSeconds, unavailable } from "./unavailable.ts";
 
 /** What a caller reads of a failure of the api: the log says the rest, under the request id. */
 const FAILED = "The server could not process the request. Quote the request id to report it.";
@@ -55,6 +56,17 @@ function validationIssues(error: ZodError, location: Location): ValidationIssue[
         : issue.message,
   }));
 }
+
+/** The codes of a connection that the other side closed. */
+const CLOSED = new Set(["ECONNRESET", "EPIPE", "ECONNABORTED"]);
+
+/**
+ * Whether an error is that of the caller's own connection, which it closed: writing to it fails as
+ * writing to the database does. Any other error stays what it is, though the caller has left: one
+ * that did not wait for a database that hangs must not hide it.
+ */
+const leftByItsClient = (request: FastifyRequest, error: unknown): boolean =>
+  request.socket?.destroyed === true && CLOSED.has(String((error as { code?: unknown }).code));
 
 /**
  * A path that Fastify refuses before it finds a route: percent-encoding that is no text, or a part
@@ -122,6 +134,20 @@ export function registerProblemHandlers(app: FastifyInstance): void {
         ...(status === 429 ? { code: "RATE_LIMITED" } : {}),
         ...codeOf(error),
         detail: error.message,
+      });
+    }
+    const down = leftByItsClient(request, error) ? undefined : unavailable(error);
+    if (down !== undefined) {
+      const { dependency, fault, detail } = down;
+      request.log.error(
+        { dependency, fault, ...errorFields(error) },
+        "request refused: a dependency is unavailable",
+      );
+      request.log.debug(errorDetails(error), "request refused: a dependency is unavailable");
+      reply.header("retry-after", String(retryAfterSeconds()));
+      return sendProblem(request, reply, 503, {
+        code: dependency === "database" ? "DATABASE_UNAVAILABLE" : "ARCHIVE_UNAVAILABLE",
+        detail,
       });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a

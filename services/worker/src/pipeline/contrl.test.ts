@@ -75,32 +75,39 @@ const drain = async () => {
   }
 };
 
-const send = (type: string, messageId: string, fileSha256: string) =>
+const send = (
+  type: string,
+  messageId: string,
+  fileSha256: string,
+  environment: "test" | "production" = "test",
+) =>
   sendJob(db, pipelineJobs, MESSAGES_QUEUE, {
     type,
     version: 1,
     messageId,
-    environment: "test",
+    environment,
     enqueuedAt: new Date().toISOString(),
     payload: { fileSha256 },
   });
 
 /** An order confirmation sent to the distributor and delivered by the connectors: its interchange. */
-async function sentAndDelivered(): Promise<{ id: string; edifact: Uint8Array }> {
+async function sentAndDelivered(
+  environment: "test" | "production" = "test",
+): Promise<{ id: string; edifact: Uint8Array }> {
   const id = randomUUID();
   const fileSha256 = await archive.put(
     new Uint8Array(await read("examples/flows/csv-to-ordrsp/fixtures/ors-1000.csv")),
   );
   store.add({
     id,
-    environment: "test",
+    environment,
     flowId: "csv-to-ordrsp",
     state: "received",
     fileSha256,
     fileName: "order-confirmation.csv",
     partner: "Sample Retail",
   });
-  await send("message.parse", id, fileSha256);
+  await send("message.parse", id, fileSha256, environment);
   await drain();
   // The connectors confirm the delivery.
   await store.record(db, id, move("mapped", "delivered", { component: "connectors" }));
@@ -117,24 +124,29 @@ async function sentAndDelivered(): Promise<{ id: string; edifact: Uint8Array }> 
 async function receiveContrl(
   contrl: Uint8Array,
   partner: string | null = "Sample Retail",
+  environment: "test" | "production" = "test",
 ): Promise<string> {
   const id = randomUUID();
   const fileSha256 = await archive.put(contrl);
   store.add({
     id,
-    environment: "test",
+    environment,
     flowId: "contrl-from-distributor",
     state: "received",
     fileSha256,
     ...(partner === null ? {} : { partner }),
   });
-  await send("contrl.receive", id, fileSha256);
+  await send("contrl.receive", id, fileSha256, environment);
   await drain();
   return id;
 }
 
-const partnerContrl = (interchange: Uint8Array) => {
+const partnerContrl = (
+  interchange: Uint8Array,
+  options: { test?: boolean; rejected?: boolean } = {},
+) => {
   const answer = acknowledge(interchange, {
+    ...options,
     reference: "CT000001",
     always: true,
     validate: { registries: [...corpusRegistries] },
@@ -143,6 +155,18 @@ const partnerContrl = (interchange: Uint8Array) => {
 };
 
 const history = (id: string) => store.transitions.get(id)?.map((t) => `${t.from}>${t.to}`);
+
+/** The worker with the flow of the order confirmations, and what a test changes in it. */
+async function workerWith(changes: Partial<OutboundFlow> = {}): Promise<void> {
+  handler = createPipeline({
+    store,
+    archive,
+    translator: new LocalTranslator(archive),
+    flows: new MemoryFlows([{ ...(await ordrspFlow()), ...changes }]),
+    references: new MemoryReferences({ first: 900 }),
+    now: () => new Date("2030-10-16T09:00Z"),
+  });
+}
 
 beforeEach(async () => {
   db = await databaseWithPgmq();
@@ -153,14 +177,7 @@ beforeEach(async () => {
   // The recipient of the order confirmations (the flow's envelope): the sender of their CONTRL.
   store.identifiers.set("Sample Retail", [{ value: "9520000000011", qualifier: "14" }]);
   store.identifiers.set("Other Retail", [{ value: "9520000000028", qualifier: "14" }]);
-  handler = createPipeline({
-    store,
-    archive,
-    translator: new LocalTranslator(archive),
-    flows: new MemoryFlows([await ordrspFlow()]),
-    references: new MemoryReferences({ first: 900 }),
-    now: () => new Date("2030-10-16T09:00Z"),
-  });
+  await workerWith();
 }, 20_000);
 afterEach(() => db.close());
 
@@ -174,6 +191,81 @@ describe("acknowledgements (CONTRL) of what the worker sent", () => {
       "parsed>validated",
       "validated>acknowledged",
     ]);
+  });
+
+  it("applies none marked as a test in production, which sends no test (#919)", async () => {
+    // The numbers of both environments start at 1: this one answers a test of the same number.
+    for (const rejected of [false, true]) {
+      const sent = await sentAndDelivered("production");
+      const contrl = await receiveContrl(
+        partnerContrl(sent.edifact, { test: true, rejected }),
+        "Sample Retail",
+        "production",
+      );
+      expect(store.transitions.get(contrl)?.at(-1)).toMatchObject({
+        to: "failed",
+        error: {
+          code: "TEST_IN_PRODUCTION",
+          message: expect.stringMatching(/Interchange 1 .* test environment/),
+        },
+      });
+      expect(store.messages.get(sent.id)?.state).toBe("delivered");
+      // The partner's answer for production, which comes after.
+      await receiveContrl(partnerContrl(sent.edifact), "Sample Retail", "production");
+      expect(store.messages.get(sent.id)?.state).toBe("acknowledged");
+    }
+  });
+
+  it("applies one marked as a test in test, and where the flow that sent says so (#919)", async () => {
+    for (const [environment, acceptTests] of [
+      ["test", false],
+      ["production", true],
+    ] as const) {
+      await workerWith({ acceptTests });
+      const sent = await sentAndDelivered(environment);
+      await receiveContrl(
+        partnerContrl(sent.edifact, { test: true }),
+        "Sample Retail",
+        environment,
+      );
+      expect([environment, store.messages.get(sent.id)?.state]).toEqual([
+        environment,
+        "acknowledged",
+      ]);
+    }
+  });
+
+  it("applies nothing of a file with a test when a flow it answers takes none, or none is known (#919)", async () => {
+    const flow = await ordrspFlow();
+    handler = createPipeline({
+      store,
+      archive,
+      translator: new LocalTranslator(archive),
+      flows: new MemoryFlows([flow, { ...flow, id: "takes-tests", acceptTests: true }]),
+      references: new MemoryReferences({ first: 900 }),
+      now: () => new Date("2030-10-16T09:00Z"),
+    });
+    const one = await sentAndDelivered("production");
+    const two = await sentAndDelivered("production");
+    const taking = store.messages.get(two.id);
+    store.messages.set(two.id, {
+      ...(taking as NonNullable<typeof taking>),
+      flowId: "takes-tests",
+    });
+    const code = async (contrl: Uint8Array) => {
+      const id = await receiveContrl(contrl, "Sample Retail", "production");
+      return store.transitions.get(id)?.at(-1)?.error?.code ?? "applied";
+    };
+    const marked = partnerContrl(two.edifact, { test: true });
+    const both = new Uint8Array([...partnerContrl(one.edifact), ...marked]);
+    expect(await code(both)).toBe("TEST_IN_PRODUCTION");
+    expect(store.messages.get(two.id)?.state).toBe("delivered");
+    expect(await code(marked)).toBe("applied");
+    expect(store.messages.get(two.id)?.state).toBe("acknowledged");
+    // For an interchange that production never sent: no setting would change that.
+    const unknown = new TextDecoder().decode(marked).replace("UCI+IC000901+", "UCI+IC000777+");
+    expect(unknown).toContain("IC000777");
+    expect(await code(new TextEncoder().encode(unknown))).toBe("CONTRL_NOT_MATCHED");
   });
 
   it("recognises a CONTRL that comes with the first job of any received file, as the intake sends it", async () => {

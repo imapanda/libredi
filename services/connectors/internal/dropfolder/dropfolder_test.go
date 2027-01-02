@@ -290,7 +290,7 @@ func TestAFileIsOpenedOnlyWhenItIsOne(t *testing.T) {
 		Deliver: func(context.Context, Received) error { delivered = true; return nil }}
 	for _, name := range []string{"fifo.edi", "link.edi", "folder.edi"} {
 		done := make(chan error, 1)
-		go func() { _, err := w.take(t.Context(), root, nil, name, observation{size: 4}); done <- err }()
+		go func() { done <- w.take(t.Context(), root, nil, name, observation{size: 4}, nil, &Received{}) }()
 		select {
 		case err := <-done:
 			if delivered || err == nil && name != "link.edi" {
@@ -304,7 +304,7 @@ func TestAFileIsOpenedOnlyWhenItIsOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.take(t.Context(), root, nil, "real.edi", observation{info.Size(), info.ModTime()}); err != nil || !delivered {
+	if err := w.take(t.Context(), root, nil, "real.edi", observation{info.Size(), info.ModTime()}, nil, &Received{}); err != nil || !delivered {
 		t.Errorf("the file: %v, delivered %v", err, delivered)
 	}
 }

@@ -174,3 +174,41 @@ func TestPollTakesARealFolderOf10000Files(t *testing.T) {
 		}
 	}
 }
+
+// A real folder of 60,000 files (/in/huge), more than a listing may hold: its first files are taken, on
+// the connection that read them, and the next listing goes on (#793).
+func TestPollTakesARealFolderOverTheLimitOfAListing(t *testing.T) {
+	proxied, _, ok := containerConfig(t)
+	if !ok {
+		t.Skip("scripts/test-connectors-resilience.sh runs it against a real server")
+	}
+	proxied.Timeout = connconfig.Duration(10 * time.Second)
+	dial, err := proxied.Dialer(os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delivered atomic.Int32
+	p := resiliencePoller(dial, "/in/huge", &delivered)
+	p.PollTimeout = 2 * time.Minute
+	var told []int
+	p.Cut = func(entries int) { told = append(told, entries) }
+	for poll := 1; poll <= 3; poll++ {
+		runtime.GC()
+		start := time.Now()
+		got, err := p.PollOnce(t.Context())
+		elapsed := time.Since(start)
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		t.Logf("poll %d: %d files in %v, %d MiB in use, told of %v", poll, len(got), elapsed, m.HeapInuse>>20, told)
+		if err != nil || len(got) != DefaultMaxFiles {
+			t.Fatalf("poll %d: %d files, %v; want %d", poll, len(got), err, DefaultMaxFiles)
+		}
+		if m.HeapInuse > 128<<20 {
+			t.Fatalf("poll %d: %d MiB in use", poll, m.HeapInuse>>20)
+		}
+		p.rest = nil // list again
+	}
+	if len(told) != 1 || told[0] < 10_000 || told[0] >= 60_000 {
+		t.Errorf("told of %v, want once, of a part of the folder", told)
+	}
+}

@@ -9,21 +9,163 @@ import { migrate } from "./migrate.ts";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
 
 /*
- * scripts/upgrade-checks/senders.sql, the check run before the upgrade that brings migration 0019
- * (the worker refuses an inbound file whose sender is not one of its partner's identifiers) or
- * 0034 (nor one another partner could own too). It runs on the database of the version upgraded
- * from, so it is tried on the schema before 0019, then after it.
+ * The checks that scripts/check-upgrade.sh runs on the database of the version upgraded from. Each
+ * is tried on the schema of that version, then on the latest. file-names.sql is tested with the
+ * worker, which has the rules it repeats.
  */
 
 const MIGRATIONS = fileURLToPath(new URL("../migrations/", import.meta.url));
-const CHECK = fileURLToPath(
-  new URL("../../../scripts/upgrade-checks/senders.sql", import.meta.url),
-);
+const check = (name: string) =>
+  readFile(new URL(`../../../scripts/upgrade-checks/${name}.sql`, import.meta.url), "utf8");
 
+/** The rows of a check, run as scripts/check-upgrade.sh runs it: where nothing can be written. */
+async function rowsOf(pool: pg.Pool, name: string): Promise<unknown[][]> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN READ ONLY");
+    const { rows } = await client.query({ text: await check(name), rowMode: "array" });
+    await client.query("ROLLBACK");
+    return rows;
+  } finally {
+    client.release();
+  }
+}
+
+/** A database with the migrations before `first`, as an older version left it. */
+async function databaseBefore(first: string): Promise<TestDatabase> {
+  const database = await freshDatabase();
+  const directory = await mkdtemp(join(tmpdir(), `libredi-before-${first}-`));
+  try {
+    for (const name of await readdir(MIGRATIONS)) {
+      if (name.endsWith(".sql") && name < first)
+        await cp(join(MIGRATIONS, name), join(directory, name));
+    }
+    await migrate({ connection: database.url, directory });
+  } catch (error) {
+    await database.drop();
+    throw error;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+  return database;
+}
+
+describe.skipIf(TEST_DATABASE_URL === "")("the check of the files a partner gets", () => {
+  let database: TestDatabase;
+  let pool: pg.Pool;
+
+  const EXPECTED = [
+    [
+      "Partner A",
+      "on trial",
+      "its interchanges are marked as tests, and would be real ones",
+      "envelope.test",
+    ],
+    [
+      "Partner A",
+      "on trial, in words",
+      "its interchanges are marked as tests, and would be real ones",
+      "envelope.test",
+    ],
+    [
+      "Partner A",
+      "renamed",
+      "the names of its files would take the id of the message",
+      "fileNames",
+    ],
+    [
+      "Partner B",
+      "orders",
+      "the names of its CONTRLs would take the id of the message",
+      "acknowledgements.fileNames",
+    ],
+  ].map((row) => ["production", ...row]);
+
+  beforeAll(async () => {
+    // 1.0.0-rc.1, the version whose flows change, had the migrations before 0022.
+    database = await databaseBefore("0022");
+    pool = new pg.Pool({ connectionString: database.url, max: 2 });
+    await pool.query(
+      `INSERT INTO api.environments (key, name)
+        SELECT key, key FROM unnest(ARRAY['test', 'production']) AS key ON CONFLICT DO NOTHING`,
+    );
+    for (const environment of ["test", "production"]) {
+      for (const partner of ["Partner A", "Partner B"]) {
+        await pool.query(
+          "INSERT INTO api.partners (environment_id, name) SELECT id, $2 FROM api.environments WHERE key = $1",
+          [environment, partner],
+        );
+      }
+    }
+    let type = 0;
+    const flow = (
+      environment: string,
+      partner: string,
+      name: string,
+      direction: "inbound" | "outbound",
+      settings: unknown,
+      columns: { enabled?: boolean; acknowledgement?: string } = {},
+    ) =>
+      pool.query(
+        `INSERT INTO api.flows (environment_id, partner_id, name, direction, message_type, message_version, settings, enabled, acknowledgement)
+          SELECT p.environment_id, p.id, $3, $4, $5, 'D.96A', $6::jsonb, $7, $8
+          FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+          WHERE e.key = $1 AND p.name = $2`,
+        [
+          environment,
+          partner,
+          name,
+          direction,
+          `TYPE${type++}`,
+          JSON.stringify(settings),
+          columns.enabled ?? true,
+          columns.acknowledgement ?? "none",
+        ],
+      );
+    const trial = { envelope: { test: true } };
+    const contrl = { acknowledgements: { endpoint: "partner", fileNames: "per-message" } };
+    await flow("production", "Partner A", "on trial", "outbound", trial);
+    await flow("production", "Partner A", "on trial, in words", "outbound", {
+      envelope: { test: "yes" },
+    });
+    await flow("production", "Partner A", "renamed", "outbound", { fileNames: "per-message" });
+    await flow("production", "Partner B", "orders", "inbound", contrl, {
+      acknowledgement: "contrl",
+    });
+    // Nothing of these changes: in test, turned off, or said otherwise.
+    await flow("test", "Partner A", "trial of test", "outbound", trial);
+    await flow("production", "Partner A", "stopped", "outbound", trial, { enabled: false });
+    await flow("production", "Partner A", "live", "outbound", {
+      envelope: { test: false },
+      fileNames: "as-configured",
+    });
+    await flow("production", "Partner A", "no mark", "outbound", { envelope: { test: null } });
+    await flow("production", "Partner B", "answers nothing", "inbound", contrl);
+    // Inbound, the setting is of the ERP's files, and did the same in that version.
+    await flow("production", "Partner B", "to the ERP", "inbound", { fileNames: "per-message" });
+  }, 60_000);
+  afterAll(async () => {
+    await pool?.end();
+    await database?.drop();
+  });
+
+  it("lists the production flows of 1.0.0-rc.1 that would send something else", async () => {
+    expect(await rowsOf(pool, "partner-files")).toEqual(EXPECTED);
+  });
+
+  it("reads the same once the database is migrated to the latest version", async () => {
+    await migrate({ connection: database.url });
+    expect(await rowsOf(pool, "partner-files")).toEqual(EXPECTED);
+  });
+});
+
+/*
+ * The upgrade that brings migration 0019 (the worker refuses an inbound file whose sender is not
+ * one of its partner's identifiers) or 0034 (nor one another partner could own too).
+ */
 describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", () => {
   let database: TestDatabase;
   let pool: pg.Pool;
-  let before: string;
   let made = 0;
 
   const one = async <T extends Record<string, unknown>>(sql: string, values: unknown[] = []) =>
@@ -94,29 +236,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
       )
     ).id;
 
-  const check = async () => {
-    const sql = await readFile(CHECK, "utf8");
-    const client = await pool.connect();
-    try {
-      // As scripts/check-upgrade.sh runs it: in a transaction that may not write.
-      await client.query("BEGIN READ ONLY");
-      const { rows } = await client.query<Record<string, string>>(sql);
-      await client.query("ROLLBACK");
-      return rows.map((row) => [row["environment"], row["partner"], row["problem"], row["detail"]]);
-    } finally {
-      client.release();
-    }
-  };
-
   beforeAll(async () => {
-    database = await freshDatabase();
-    // The schema of the version upgraded from: every migration before 0019.
-    before = await mkdtemp(join(tmpdir(), "libredi-before-0019-"));
-    for (const name of await readdir(MIGRATIONS)) {
-      if (name.endsWith(".sql") && name < "0019")
-        await cp(join(MIGRATIONS, name), join(before, name));
-    }
-    await migrate({ connection: database.url, directory: before });
+    database = await databaseBefore("0019");
     pool = new pg.Pool({ connectionString: database.url, max: 2 });
 
     const test = await environment("test");
@@ -165,12 +286,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
     await file(test, null, [["X", ""]]);
     await file(test, null, []);
     await file(production, null, [["Y", ""]], 1, await endpoint(production, "gateway", null));
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await pool?.end();
     await database?.drop();
-    if (before !== undefined) await rm(before, { recursive: true, force: true });
   });
 
   const NO_IDENTIFIERS = "add the identifier its interchanges give as sender (UNB)";
@@ -238,14 +358,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the pre-upgrade check of senders", ()
   const sorted = (rows: unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
 
   it("lists, on the schema before 0019, what the worker will refuse after it", async () => {
-    expect(sorted(await check())).toEqual(sorted(EXPECTED));
+    expect(sorted(await rowsOf(pool, "senders"))).toEqual(sorted(EXPECTED));
   });
 
   // 0019 changes none of the tables the check reads: this keeps a later migration from doing so
   // without the check being looked at again.
   it("reads the same once the database is migrated to the latest version", async () => {
     await migrate({ connection: database.url });
-    expect(sorted(await check())).toEqual(sorted(EXPECTED));
+    expect(sorted(await rowsOf(pool, "senders"))).toEqual(sorted(EXPECTED));
   });
 });
 

@@ -29,8 +29,11 @@ interface CompiledNode {
 export interface CompiledMapping {
   /** The output for one input document, as JSON data. Throws a {@link MappingError}. */
   run(input: unknown): Promise<Record<string, unknown>>;
-  /** The same output as JSON text, for a caller that writes it to a file. */
-  runToJson(input: unknown): Promise<string>;
+  /**
+   * The same output as JSON text, for a caller that writes it to a file. `inspect` sees the output
+   * before it is text, and throws to refuse it.
+   */
+  runToJson(input: unknown, inspect?: (output: unknown) => void): Promise<string>;
   /** How many expressions it holds, which is what it weighs. */
   readonly expressions: number;
 }
@@ -231,7 +234,7 @@ export function compileMapping(
       return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
     },
 
-    async runToJson(input) {
+    async runToJson(input, inspect) {
       const run: Run = {
         time: new Allowance(limits.timeoutMs, spent),
         scale: new Scale(limits),
@@ -294,9 +297,9 @@ export function compileMapping(
         return objects.length > 0 ? objects : undefined;
       };
 
-      const text = JSON.stringify(
-        (await build(root, "", { context: input, index: 0, from: "" })) ?? {},
-      );
+      const output = (await build(root, "", { context: input, index: 0, from: "" })) ?? {};
+      inspect?.(output);
+      const text = JSON.stringify(output);
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.
       if (text.length > limits.maxOutputSize) throw overLimit("maxOutputSize", limits);

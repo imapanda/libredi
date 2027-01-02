@@ -15,6 +15,7 @@ import {
   MemoryProcessingQueue,
   NO_ENDPOINTS,
   type ProcessingQueue,
+  processingGroup,
 } from "./ports.ts";
 import {
   ContentTaken,
@@ -28,6 +29,7 @@ import {
   needsNoFlow,
   ReplayRefused,
   type ReplayVersion,
+  type ResendOutcome,
   type StateCount,
   type StoredMessage,
   type TakenOver,
@@ -668,15 +670,19 @@ export class IntakeService {
     await file.ensureArchived?.();
     // A duplicate is recorded, never processed: only an original starts the pipeline.
     if (message.state === "received" && isJobEnvironment(message.environment)) {
-      await ports.queue.send(MESSAGES_QUEUE, {
-        type: "message.parse",
-        version: 1,
-        messageId: message.id,
-        environment: message.environment,
-        enqueuedAt: this.#now().toISOString(),
-        ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
-        payload: { fileSha256: message.fileSha256 },
-      });
+      await ports.queue.send(
+        MESSAGES_QUEUE,
+        {
+          type: "message.parse",
+          version: 1,
+          messageId: message.id,
+          environment: message.environment,
+          enqueuedAt: this.#now().toISOString(),
+          ...(file.traceparent === undefined ? {} : { traceparent: file.traceparent }),
+          payload: { fileSha256: message.fileSha256 },
+        },
+        processingGroup(message),
+      );
     }
     return { message, replayed: false };
   }
@@ -827,15 +833,19 @@ export class IntakeService {
       });
       const { message } = result;
       if (!result.replayed && isJobEnvironment(message.environment)) {
-        await ports.queue.send(MESSAGES_QUEUE, {
-          type: "message.parse",
-          version: 1,
-          messageId: message.id,
-          environment: message.environment,
-          enqueuedAt: now.toISOString(),
-          ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
-          payload: { fileSha256: message.fileSha256 },
-        });
+        await ports.queue.send(
+          MESSAGES_QUEUE,
+          {
+            type: "message.parse",
+            version: 1,
+            messageId: message.id,
+            environment: message.environment,
+            enqueuedAt: now.toISOString(),
+            ...(request.traceparent === undefined ? {} : { traceparent: request.traceparent }),
+            payload: { fileSha256: message.fileSha256 },
+          },
+          processingGroup(message),
+        );
       }
       return result;
     });
@@ -913,6 +923,11 @@ export class IntakeService {
     return this.#messages.history(id);
   }
 
+  /** Sends again a CONTRL of ours whose delivery was given up: the same file, never a new one. */
+  resendAcknowledgement(environment: string, id: string, sha256: string): Promise<ResendOutcome> {
+    return this.#messages.resendAcknowledgement(environment, id, sha256);
+  }
+
   /**
    * A file of a message, from the archive: a form of one of its documents, or a file of one of its
    * outputs, with the name it is downloaded under. Undefined when the message has no such file:
@@ -945,6 +960,9 @@ function fileNameIn(history: MessageHistory, id: string, sha256: string): string
   for (const output of history.outputs) {
     const file = output.files.find((candidate) => candidate.sha256 === sha256);
     if (file !== undefined) return file.fileName;
+  }
+  for (const { direction, position, file } of history.acknowledgements.items) {
+    if (file.sha256 === sha256) return file.fileName ?? `${id}-${position}.${direction}.contrl.edi`;
   }
   return undefined;
 }

@@ -6,8 +6,8 @@ import {
   type EmailMessage,
   type Senders,
 } from "@libredi/alerts";
-import { type SqlClient, sendJob } from "@libredi/queue";
-import { DELIVER_QUEUE, deliverJobs, MAX_DELIVERY_NAME_BYTES } from "./jobs.ts";
+import { type Job, type SqlClient, sendJob } from "@libredi/queue";
+import { DELIVER_QUEUE, deliverJobs, endpointGroup, MAX_DELIVERY_NAME_BYTES } from "./jobs.ts";
 import type { Archive } from "./ports.ts";
 
 /*
@@ -125,7 +125,7 @@ export function alertSenders(options: AlertSendersOptions): Senders {
       throw new Error("the channel names no endpoint of the connectors to send it through");
     }
     const archiveSha256 = await archive.put(bytes);
-    await sendJob(client, deliverJobs, DELIVER_QUEUE, {
+    const delivery: Job = {
       type: "transport.deliver",
       version: 1,
       messageId: alertDeliveryId(eventId, channel),
@@ -138,7 +138,9 @@ export function alertSenders(options: AlertSendersOptions): Senders {
         contentType,
         ...(subject === undefined ? {} : { subject: mailSubject(subject) }),
       },
-    });
+    };
+    const group = endpointGroup(environment, channel.endpoint);
+    await sendJob(client, deliverJobs, DELIVER_QUEUE, delivery, { group });
   };
   return {
     mail: {
