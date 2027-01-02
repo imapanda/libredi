@@ -747,7 +747,8 @@ service restarted; this check then reads the key the server presents and alerts 
 - **A server that stops answering** (a network partition, a half-open connection, a firewall
   that drops packets) ends what was under way within the endpoint's `timeout` (30 s by
   default):
-  - the connection and the handshake, then every read and write;
+  - the connection and the handshake (twice the `timeout` for an FTP login, which takes several
+    exchanges), then every read and write;
   - SFTP sessions send keepalives, so a healthy but idle session is not cut.
 
   The file stays at its source, nothing is delivered or set aside, and the next poll connects
@@ -842,6 +843,9 @@ service restarted; this check then reads the key the server presents and alerts 
   holds once the api has recorded the first file. An ERP that may export again before that, such as
   while the api is down, removes the marker before it writes the file again (#987).
 
+`services/connectors/internal/outages/outages_test.go` puts every transport in front of a server that
+refuses, says nothing, answers something else, resets, or sends a byte now and then for ever: each
+call ends in its time, and leaves no goroutine behind.
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a
 download or an upload. The `*fault_test.go` files serve FTP, IMAP, SMTP and webhook servers
