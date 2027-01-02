@@ -122,6 +122,8 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   message_statistics: () => ({}),
   replay_messages: (of, n) => ({
     messageIds: [of.messageId],
+    // Each token replays the same one.
+    deliverAgain: [of.messageId],
     mappings: [{ mappingId, version: 1 }],
     idempotency_key: `key-${n}`,
   }),

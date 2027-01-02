@@ -461,6 +461,23 @@ describe("messages", () => {
     const [item] = dataOf(replayed) as { replayId: string }[];
     const replay = dataOf(await ok(operator, "get_message", { id: item?.replayId }));
     expect(replay).toMatchObject({ replayOf: failed, state: "received" });
+
+    // Its replay is on its way: a second one would deliver the file twice, and waits for a person.
+    const second = { ...call, messageIds: [failed], idempotency_key: "fix-2" };
+    expect(await refused(operator, "replay_messages", second)).toMatch(
+      /^0 replayed, .* 1 refused[\s\S]*WOULD_DELIVER_AGAIN/,
+    );
+    expect(await ok(operator, "replay_messages", { ...second, deliverAgain: [failed] })).toMatch(
+      /^1 replayed/,
+    );
+    const delivered = messageId(9);
+    await instance.api.message({ id: delivered, state: "delivered" }, new Uint8Array([1]));
+    const plan = async (more: object) =>
+      (await operator.call("replay_messages", { ...second, ...more, dry_run: true })).text;
+    expect(await plan({ messageIds: [delivered] })).toContain("would be delivered again");
+    expect(await plan({ messageIds: [delivered], deliverAgain: [delivered] })).not.toContain(
+      "would be delivered again",
+    );
   });
 });
 
