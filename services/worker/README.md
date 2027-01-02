@@ -1,8 +1,8 @@
 # worker
 
 Moves messages through their lifecycle ([architecture](../../docs/architecture.md),
-[#85](https://github.com/imapanda/libredi/issues/85)). Today the service starts, answers its health
-check and stops cleanly; with a database (below) it runs the pipeline of `src/pipeline`.
+[#85](https://github.com/imapanda/libredi/issues/85)): with a database (below) it runs the pipeline
+of `src/pipeline`; without one it only answers its health check.
 
 ## Running it
 
@@ -144,7 +144,7 @@ One job per step, on the `messages` queue of [`@libredi/queue`](../../packages/q
   expects, and the ERP files only once.
 - **One transaction per step.** The next job is sent with the client of the job's transaction,
   and the queue removes the job in that transaction, fenced by its attempt: a step commits with
-  its next job, or not at all. The stores of the data model will write through the same client;
+  its next job, or not at all. The stores of the data model write through the same client;
   the in-memory stores of `src/pipeline/memory.ts`, for the tests, cannot.
 - **A file of many messages.** A file of the 10,000 messages it may have goes through like any
   other, in a memory and a time that grow with its size and no faster:
@@ -226,7 +226,8 @@ in the transaction that ends the delivery job. `createEventHandler` applies it:
 ## Acknowledgements (CONTRL)
 
 What the render step sends is recorded on the message (`SentInterchange`: reference, parties,
-messages). A CONTRL from a partner is a message of its own, with a `contrl.receive` job:
+messages). A CONTRL from a partner is a message of its own, which `message.parse` recognizes (a
+`contrl.receive` job, which nothing sends today, does the same):
 
 - it answers for its own partner: the partner of the message, as the intake gave it (that of the
   endpoint it came through). The sender (UNB) of each of its interchanges must be one of that

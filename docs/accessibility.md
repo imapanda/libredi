@@ -8,7 +8,8 @@ change of layout, colours or interaction.
 
 `services/web/src/a11y.test.tsx` runs [axe-core](https://github.com/dequelabs/axe-core)
 (MPL-2.0) with the rules of WCAG 2.0, 2.1 and 2.2 at levels A and AA, and the best practices of
-axe, on every page of the console, in each language. It is a test of the web service, so the CI
+axe, on most pages of the console, in each language (not yet *Validate a sample*, *Usage* and the
+promotion page). It is a test of the web service, so the CI
 runs it with the others, and a violation fails the build.
 
 | State | Pages |

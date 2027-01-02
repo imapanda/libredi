@@ -1,6 +1,7 @@
 import type { Outcome } from "@libredi/queue";
+import { runWithContext } from "@libredi/service-kit";
 import { describe, expect, it } from "vitest";
-import { leveled, outcomeEntries } from "./log.ts";
+import { leveled, logLine, outcomeEntries } from "./log.ts";
 
 // Values of a partner's document, as an engine quotes them in an error (#400).
 const QUOTED = /12\.50|5412345000013|Example Retail/;
@@ -56,6 +57,42 @@ describe("the worker's log lines", () => {
     expect(outcomeEntries("messages", { msgId: "11", result: "released" })).toEqual([
       { level: "info", msg: "job", queue: "messages", msgId: "11", result: "released" },
     ]);
+  });
+
+  it("have the format of every service, with the trace and the message of the job that runs", () => {
+    const context = {
+      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
+      spanId: "00f067aa09a902b7",
+      sampled: true,
+      messageId: "0190f4a0-0000-7000-8000-000000000001",
+    };
+    const [entry = {}] = outcomeEntries("messages", retry);
+    const line = JSON.parse(runWithContext(context, () => logLine("worker", entry)));
+    expect(Object.keys(line).slice(0, 7)).toEqual([
+      "time",
+      "level",
+      "msg",
+      "service",
+      "traceId",
+      "spanId",
+      "messageId",
+    ]);
+    expect(line).toMatchObject({
+      level: "warn",
+      msg: "job",
+      service: "worker",
+      traceId: context.traceId,
+      messageId: context.messageId,
+      queue: "messages",
+      result: "retry",
+    });
+    // The message that an entry names is the one it is about; without a job, no id.
+    const other = { msg: "given up", messageId: "0190f4a0-0000-7000-8000-000000000002" };
+    expect(JSON.parse(runWithContext(context, () => logLine("worker", other)))).toMatchObject({
+      level: "info",
+      messageId: other.messageId,
+    });
+    expect(JSON.parse(logLine("worker", { msg: "consuming" }))).not.toHaveProperty("traceId");
   });
 
   it("say when what a job given up should have recorded was not, by the kind of error only", () => {

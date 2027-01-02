@@ -1,11 +1,17 @@
 import { existsSync } from "node:fs";
 import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
-import { FORWARDERS_VARIABLE, readMetricsPort, trustedForwarders } from "@libredi/service-kit";
+import {
+  errorFields,
+  FORWARDERS_VARIABLE,
+  readLogLevel,
+  readMetricsPort,
+  trustedForwarders,
+} from "@libredi/service-kit";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { AlertIncidentService } from "./alerts/incidents.ts";
 import { AlertSettingsService } from "./alerts/service.ts";
-import { buildApp, ShutdownSignal } from "./app.ts";
+import { buildApp, SERVICE, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
 import { MappingChecker } from "./configuration/document-checker.ts";
@@ -24,7 +30,7 @@ import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
 
-export { SERVICE } from "./app.ts";
+export { SERVICE };
 
 export interface ApiServer {
   readonly server: Server;
@@ -80,9 +86,15 @@ const requestOfLog = (request: FastifyRequest) => ({
   remoteAddress: request.ip,
 });
 
-/** How the api logs, unless a test says otherwise. */
+/**
+ * How the api logs, unless a test says otherwise: the fields of every service
+ * (docs/observability.md), so that one search finds the lines of all of them.
+ */
 export const logOptions = (env: NodeJS.ProcessEnv) => ({
-  level: env["LOG_LEVEL"] || "info",
+  level: readLogLevel(env),
+  base: { service: SERVICE },
+  timestamp: () => `,"time":"${new Date().toISOString()}"`,
+  formatters: { level: (label: string) => ({ level: label }) },
   // Never write a credential to the logs, whatever a serializer decides to include.
   redact: ["req.headers.authorization", "req.headers.cookie"],
   serializers: { req: requestOfLog },
@@ -212,7 +224,7 @@ export async function createApiServer(
       : startMessageMetrics({
           source: storage.figures,
           onError: (error) =>
-            app.log.warn({ err: error }, "cannot count the messages for the metrics"),
+            app.log.warn(errorFields(error), "cannot count the messages for the metrics"),
         });
   return {
     server: app.server,

@@ -35,7 +35,7 @@ LIBREDI_UPDATE_DOCS=1 pnpm --filter @libredi/mcp exec vitest run src/permissions
   is read through a message of the token's environments; recording a file by its hash does not
   say the size of one it does not find. That route, `POST /messages/archived`, is for the services
   of the deployment on its private network: through the reverse proxy or from outside the private
-  networks it is 403, whatever the token (#480). Archive references are not scoped to an
+  networks it is 403, whatever the token (#519). Archive references are not scoped to an
   environment yet: see the [threat model](threat-model.md).
 - **Denied by default.** A route of the api cannot be declared without a role (the api does not
   start); every route is an operation of the contract with the same role

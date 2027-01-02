@@ -949,8 +949,8 @@ export interface MessageTransition {
 }
 /**
  * A document of a message, in its two forms. Inbound, the EDIFACT message read from the file
- * and the canonical document the mappings gave; outbound, the canonical document read from
- * the ERP file and the EDIFACT message the mappings wrote.
+ * and the canonical document the mappings gave; outbound, what the ERP format read from the
+ * ERP file, and the EDIFACT message the mappings wrote.
  *
  */
 export interface MessageDocument {
@@ -969,7 +969,9 @@ export interface MessageDocument {
     size: number;
   } | null;
   /**
-   * The canonical document, in the archive.
+   * Inbound, the canonical document, in the archive. Outbound, the document as read from the
+   * ERP file, before the mappings: its rows, or a canonical document when the file holds one.
+   *
    */
   canonical: {
     sha256: string;

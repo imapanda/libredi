@@ -46,7 +46,7 @@ In Claude Code, for example:
 
 ```bash
 claude mcp add --transport http libredi https://edi.example.com/mcp/ \
-  --header "Authorization: Bearer $LIBREDI_TOKEN"
+  --header "Authorization: Bearer $LIBREDI_API_TOKEN"
 ```
 
 ## Tools
@@ -141,10 +141,10 @@ Administrators see them on the console's Audit log page, or with `GET /api/audit
 - The service passes on to the api the address of each client, as the reverse proxy found it: the
   api's limit per address (`LIBREDI_API_REQUESTS_PER_MINUTE`) counts each client of the service on
   its own, not the service as one client.
-- A token may make 300 tool calls a minute, and every request counts against the api's limit per
-  token (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the
-  api's explanation, and a request the api limits before the tools gets 429 with the api's
-  `Retry-After`.
+- A token may make 300 calls of the api a minute through the server (a tool makes one or more),
+  and every request counts against the api's limit per token
+  (`LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN`). Beyond, a tool answers an error with the api's
+  explanation, and a request the api limits before the tools gets 429 with the api's `Retry-After`.
 - The service remembers for 30 seconds a token the api refused, and refuses it again without asking
   the api; a client that retries a revoked token is checked once every 30 seconds. At most 20
   tokens it does not know of one address reach the api in a minute, however many come at once;
@@ -180,8 +180,8 @@ data, and the api treats them as such:
   size and SHA-256.
 - **Bounded**: 500 per environment and 256 MiB in all, so that one token cannot fill the database.
 
-The api takes a specification of 4 MiB and a sample of 1 MiB; a call to this server is 1 MiB, JSON
-included, so a longer guide is kept in parts, and a larger sample goes through the api.
+The api takes a specification of 4 MiB and a sample of 1 MiB; a call to this server takes 1,000,000
+characters, so a longer guide is kept in parts, and a larger sample goes through the api.
 
 ## Data from partners is not instructions
 

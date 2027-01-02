@@ -8,6 +8,7 @@ import {
   mappingSource,
 } from "@libredi/mapping/pool";
 import {
+  contextFields,
   createHealthServer,
   createLogger,
   defaultRegistry,
@@ -132,20 +133,19 @@ const LARGE_BYTES = 512 * 1024;
 const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
 const JSON_MEDIA_TYPE = /^application\/json\s*(;.*)?$/i;
-const TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
 
-function logFailure(problem: Problem, request: IncomingMessage, error?: unknown): void {
-  const traceparent = request.headers["traceparent"];
+/** A failure, with the trace and the message of the call: the context of the request has them. */
+function logFailure(problem: Problem, error?: unknown): void {
   console.error(
     JSON.stringify({
       time: new Date().toISOString(),
       // A replica that is full says so, as it must: the metrics count it, and nothing is wrong with it.
       level: problem.type === "overloaded" ? "warn" : "error",
-      service: SERVICE,
       msg: "request failed",
+      service: SERVICE,
+      ...contextFields(),
       status: problem.status,
       problem: problem.type,
-      ...(typeof traceparent === "string" && TRACEPARENT.test(traceparent) ? { traceparent } : {}),
       // The kind of error only: its text can quote the document it failed on (#400, ADR 14).
       ...(error === undefined ? {} : errorFields(error)),
     }),
@@ -155,8 +155,9 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
       JSON.stringify({
         time: new Date().toISOString(),
         level: "debug",
-        service: SERVICE,
         msg: "request failed",
+        service: SERVICE,
+        ...contextFields(),
         ...errorDetails(error),
       }),
     );
@@ -452,7 +453,7 @@ function routes(app: App) {
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
       if (problem.status >= 500) {
-        logFailure(problem, request, unexpected ? error : undefined);
+        logFailure(problem, unexpected ? error : undefined);
       }
       sendProblem(response, problem);
     } finally {

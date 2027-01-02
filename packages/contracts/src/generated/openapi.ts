@@ -4095,7 +4095,7 @@ export const openapi: { readonly [key: string]: unknown } = {
       },
       "MessageDocument": {
         "type": "object",
-        "description": "A document of a message, in its two forms. Inbound, the EDIFACT message read from the file\nand the canonical document the mappings gave; outbound, the canonical document read from\nthe ERP file and the EDIFACT message the mappings wrote.\n",
+        "description": "A document of a message, in its two forms. Inbound, the EDIFACT message read from the file\nand the canonical document the mappings gave; outbound, what the ERP format read from the\nERP file, and the EDIFACT message the mappings wrote.\n",
         "required": [
           "position",
           "reference",
@@ -4152,7 +4152,7 @@ export const openapi: { readonly [key: string]: unknown } = {
             }
           },
           "canonical": {
-            "description": "The canonical document, in the archive.",
+            "description": "Inbound, the canonical document, in the archive. Outbound, the document as read from the\nERP file, before the mappings: its rows, or a canonical document when the file holds one.\n",
             "type": [
               "object",
               "null"

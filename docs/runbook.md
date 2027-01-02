@@ -219,7 +219,8 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: the connectors refuse the server of an endpoint: its certificate is not trusted, or
   its SFTP host key is not the pinned one. Its transfers are refused until it is fixed.
-- **Confirm**: the in-app alert of that endpoint (certificate-untrusted, host-key-changed), or
+- **Confirm**: the `error` line of the connectors' log that names the endpoint
+  (`docker compose logs connectors | grep -E 'certificate-untrusted|host-key-changed'`), or
   `libredi_connector_endpoint_untrusted{endpoint="<id>"}` in Prometheus.
 - **Do**: [a certificate or a host key](operations.md#a-certificate-or-a-host-key): check with the
   partner, by another channel, before trusting a new certificate or host key.
@@ -259,7 +260,7 @@ names the endpoint and its environment, as `connectors.json` does.
 
 - **Means**: for an hour, the connectors' sweeper has not been able to look at the files of one or
   more users of `sftpGateway`. Uploads still go through the hook; one whose hook call fails waits in
-  the user's `in/`.
+  the user's `in/.waiting/`.
 - **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
   - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
     folder is elsewhere;
@@ -368,7 +369,8 @@ names the endpoint and its environment, as `connectors.json` does.
 ### LibrediAlertsNotDelivered
 
 - **Means**: in-app alerts were refused by their mail relay or webhook, or the worker could not
-  hand them to the connectors. They are tried again 6 times while the incident lasts.
+  hand them to the connectors. They are tried 6 times in all, 5 minutes apart, while the incident
+  lasts.
 - **Confirm**: `docker compose logs --since 1h worker | grep 'not delivered'`;
   `docker compose logs --since 1h connectors`: the answer of the relay or the webhook.
 - **Do**: fix the endpoint of the channel in `connectors/connectors.json` (server, password,
@@ -434,7 +436,7 @@ names the endpoint and its environment, as `connectors.json` does.
 
 ### In-app test
 
-- **Means**: an administrator asked for a test alert (console, *Settings > Alerts*) to check that
+- **Means**: an administrator asked for a test alert (console, *Alerts*) to check that
   a channel reaches someone. Nothing needs a person.
 - **Do**: nothing; if the test did not arrive on a channel, check that channel's settings and
   [LibrediAlertsNotDelivered](#libredialertsnotdelivered).

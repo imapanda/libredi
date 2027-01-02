@@ -51,8 +51,8 @@ can read anything.
 
 ## In the database
 
-Flows are configuration of the api service from M3. The record of a flow (`api.flows` and
-`api.flow_mappings` in the data model, draft PR #237) says the same as this file, with the
+Flows are configuration of the api service. The record of a flow (`api.flows` and
+`api.flow_mappings` in the data model) says the same as this file, with the
 references a database has instead of paths:
 
 | File | Record |

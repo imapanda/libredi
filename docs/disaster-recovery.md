@@ -80,7 +80,7 @@ address, and nothing reaches a database that is not restored yet.
    sends a file before the restore. A run again does the same until the restore is done.
 
    ```bash
-   sh install.sh --version v1.0.0 --dir ~/libredi --sftp --domain edi.example.org --email ops@example.org
+   sh install.sh --version v1.0.0-rc.1 --dir ~/libredi --sftp --domain edi.example.org --email ops@example.org
    ```
 
 4. **Restore**, with the numbering moved past what may have been sent since the backup.
@@ -162,7 +162,7 @@ PostgreSQL, loses less ([backup](backup.md#not-yet)).
 machines:
 
 ```bash
-flock /home/ubuntu/.cache/libredi/heavy.lock e2e/disaster-drill.sh --messages 20000
+e2e/disaster-drill.sh --messages 20000
 ```
 
 1. `install.sh` installs the old machine from the checkout, with the SFTP gateway.

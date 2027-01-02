@@ -99,7 +99,7 @@ fields:
     fields:
       buyer:
         fields:
-          gln: { expression: rows[0].buyer_gln }
+          gln: { expression: 'rows[0].buyer_gln' }
   lines:                           # an array: one object per item that forEach selects
     forEach: rows
     fields:
@@ -191,8 +191,8 @@ unitPrice:
     location: Column UNIT_PRICE
 ```
 
-- `confidence` says how sure the author is. The console is to show every `medium` and `low` field to
-  the reviewer.
+- `confidence` says how sure the author is. The console shows it to the reviewer, and filters the
+  `low` ones.
 - **A field of `low` confidence blocks promotion** to production, like a failing fixture. A
   person reviews it, then raises `confidence` or removes it.
 - `specRef` points at the passage of the specification that explains the field: `source` (a
@@ -208,7 +208,8 @@ unitPrice:
 - Do not use YAML anchors or merge keys (`&`, `*`, `<<`): parsers disagree on them, and repeated
   data is clearer in a fixture than a clever one.
 - Quote an expression that starts with a backtick, a quote, `%` or `*`, or that contains a
-  colon followed by a space, a `#` or, in flow style, a comma; or write it with `>-` over
+  colon followed by a space, a `#` or, in flow style, a comma or a bracket (`[ ] { }`); or write it
+  with `>-` over
   several lines.
 - A column name with a hyphen or a space needs backticks in JSONata: `` `order-number` ``;
   without them `order-number` is a subtraction and gives nothing.

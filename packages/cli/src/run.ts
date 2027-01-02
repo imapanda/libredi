@@ -55,6 +55,7 @@ async function registryCommand(argv: readonly string[], context: CliContext): Pr
   const line = (text: string): string => (text.endsWith("\n") ? text : `${text}\n`);
   const status = await registry([...argv], {
     env: { ...context.env },
+    ...(context.cwd === undefined ? {} : { cwd: context.cwd }),
     stdout: (text) => {
       const done = context.stdout(line(text));
       if (done !== undefined) {

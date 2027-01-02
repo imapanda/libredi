@@ -22,7 +22,7 @@ described by [`retention.schema.json`](retention.schema.json) (JSON Schema 2020-
 | `documents` | The retention by canonical document type, such as `invoice` ([all of them](#the-messages-of-each-document-type)) |
 
 A duration is an ISO 8601 duration in whole years, months or days (`P10Y`, `P18M`, `P90D`),
-counted on the calendar in UTC from the moment the file was archived.
+counted on the calendar in UTC from when the message was received.
 
 ## Rules
 
@@ -35,7 +35,8 @@ counted on the calendar in UTC from the moment the file was archived.
   during which the tax administration may ask for them (Livre des procédures fiscales, article
   L102 B). Test: 90 days. These are defaults, not legal advice: check them with whoever is in
   charge of your legal obligations, and for other countries.
-- **Shorter than the defaults is allowed, with a warning** in the plan, so that a person decides.
+- **Shorter than the defaults is allowed, with a warning** in the plan, so that a person decides;
+  but not under the floor of the environment (below).
 - **An environment with no policy keeps everything**, and the plan says so.
 - **Dry run first.** The worker sweeps each environment every hour and only reports what is past
   its retention until `LIBREDI_RETENTION_APPLY=on`

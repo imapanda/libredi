@@ -1,7 +1,7 @@
 # Upgrades and migrations
 
-> Status: **policy proposed for review**, ahead of the first release. It sets the rules that
-> releases and pull requests follow from now on; the procedure is written for the Compose stack,
+> Status: **policy**, in use since the first release candidate (v1.0.0-rc.1). It sets the rules
+> that releases and pull requests follow; the procedure is written for the Compose stack,
 > the only supported way to run Libredi today.
 
 Libredi moves business messages, so an upgrade must not lose a message, process one twice, or
@@ -63,7 +63,10 @@ run. So:
 - **Going back** to a version before it restores the database from the backup taken before the
   upgrade (the row above); running the earlier images on the upgraded database does not work.
 - **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
-  until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
+  in the database but no longer open. Every endpoint secret stored by rc.1 is one: the connectors
+  stop at start-up on an endpoint that names it, with 'store it again', so store each again after
+  the upgrade, then remove `LIBREDI_MASTER_KEYS` from `.env` (`scripts/init-env.sh` warns while it
+  is there). The list and the steps: [operations](operations.md#the-sealing-keys-of-the-secrets).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
 **ERP files of more than 10,000 documents** (outbound flows) now fail with `TOO_MANY_DOCUMENTS`, as
@@ -117,6 +120,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Interchanges received again** (#556, migration 0031): an interchange that the worker of the
+  new version received before, with the same sender, recipient and control reference in the
+  environment, is recorded as a `duplicate` and not processed; the partner gets a CONTRL that
+  rejects it (26). A partner that starts its control references again, or sends old files again,
+  is refused from the upgrade on ([what to do](operations.md#interchanges-received-again)).
 - **Two deployments of the connectors on one database** (#872), one per environment: each tells the
   others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
   nothing: upgrade both together, or the jobs of the other environment go on failing after
@@ -129,6 +137,11 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Retention** (migration 0029, #456): the database refuses a retention policy under the floor
+  of its environment: 6 years for a production one (rc.1 accepted 1 year), a day elsewhere. With
+  `LIBREDI_RETENTION_APPLY=on` and a production policy under 6 years, the worker removes no
+  message and says so at each sweep, until the owner of the database sets the floor
+  ([retention](operations.md#retention)).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
@@ -399,9 +412,10 @@ upgrade with Libredi, so every contract is read by the version before and after 
 
 ### Flows from files to the database (#452)
 
-Until v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
-`LIBREDI_FLOW_FOLDERS` naming each flow's folder). It now runs the flows the api stores, and
-ignores those variables with a warning at start. Before upgrading, import each folder into its
+Before v1.0.0-rc.1, the worker read flow folders (`LIBREDI_FLOWS_DIR`, `config/flows`, with
+`LIBREDI_FLOW_FOLDERS` naming each flow's folder). From v1.0.0-rc.1 it runs the flows the api
+stores, and ignores those variables with a warning at start: an upgrade from rc.1 needs nothing
+here. Before upgrading from an earlier version, import each folder into its
 test environment, with its endpoints, then promote it, as [partner onboarding](partner-onboarding.md)
 says:
 
@@ -436,6 +450,23 @@ Upgrade the api before using `libredi flow import` of this version against it: a
 earlier version gives the versions in jsonb's order, so the command, which compares them as
 written, makes a new version at every import until then. The `sha256` of a version stays that of
 its document with the keys sorted: two versions whose fields only moved have the same one.
+
+### The files a partner sent (migration 0027)
+
+Migration 0027 (#479) adds a column to `api.messages` and builds an index on it, under a lock that
+every reader and writer of the table waits for. It waits 5 seconds at most to get that lock, then
+fails with nothing changed (run the upgrade again), but the build itself has no limit: `migrate`
+takes longer the more messages there are. The services that take files are stopped meanwhile by the
+steps above; in a rolling upgrade, the intake waits. From it, the files that count towards what a
+partner may send in a day or a minute are those received after the upgrade
+([what a partner may send](operations.md#what-a-partner-may-send)).
+
+### The log lines of the api (#714)
+
+From this version, the api writes its log lines as the other services do
+([logs](observability.md#logs)): the `level` is a word (`"level":"error"`, it was `"level":50`), the
+`time` is an ISO date (it was a number of milliseconds), and `service` replaces `pid` and `hostname`.
+Change what reads them: a search, a filter or an alert of your log collector.
 
 ### PostgreSQL itself
 

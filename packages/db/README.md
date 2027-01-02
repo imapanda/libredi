@@ -2,11 +2,9 @@
 
 The PostgreSQL schema of Libredi, as plain SQL migrations, and the runner that applies them. It
 is the data model of milestone 3: configuration (environments, partners, endpoints, mappings,
-flows), messages and their history, gap-free numbering, and the audit log. The services that use
-it (api, worker, connectors) come with their own issues; this package has no service code.
-
-> **Draft for review.** The schema is foundational and is meant to be read and changed before
-> anything depends on it. The questions still open are listed at the end.
+flows), messages and their history, gap-free numbering, and the audit log. The api, the worker and
+the connectors use it; this package has no service code. A merged migration never changes
+([upgrades](../../docs/upgrades.md#database-migrations)). The questions still open are at the end.
 
 ## Migrations
 
@@ -164,7 +162,7 @@ queue was last notified, nor how often it may be.
   are the narrow, versioned interface between the two services, in SQL so that the state change
   and the job it triggers (`pgmq.send`) commit in one transaction (ADR 10, section 3). One call
   per state change also saves round trips (load-test question 3). The reads the worker needs (a
-  message, its flow) will be functions of the same kind, added with the worker.
+  message, its flow) are functions of the same kind.
 - **No object in `public`**, which every role could otherwise create objects in.
 - Even the api changes a message's state only through the function, so the lifecycle has one
   gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
@@ -188,7 +186,8 @@ queue was last notified, nor how often it may be.
 | `flow_mappings` | the mapping chain of a flow, in order | As `mappings` in a flow file (`examples/README.md`): partner mapping first inbound, last outbound, ERP mappings around it |
 
 What a flow file says beyond that (the ERP format, the envelope of outbound interchanges) is in
-`flows.settings` for now. Issue #228 turns the flow into a contract; the columns can follow it.
+`flows.settings`, as the contract of a flow describes it
+([contracts/flow](../../contracts/flow/README.md)).
 
 ### Messages ([`0003`](migrations/0003_messages.sql))
 
@@ -561,7 +560,8 @@ that no code uses fails it, so a later migration adds its own line there.
 
 ## What the load test of PR #201 changed
 
-The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
+The exploratory load test (pull request
+[#201](https://github.com/imapanda/libredi/pull/201), closed without merging) measured a throwaway
 schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
@@ -597,9 +597,8 @@ and the numbered reference, which the fixture kept on `messages`; one more state
 3. **Multi-tenancy.** There is no tenant column: an instance is one customer, as the hosted offer
    (M10) was planned with row-level security later. Adding a tenant to every table later is a
    large migration; adding it now costs a column on each row.
-4. **Who runs the migrations**: the api at startup (simple, one less container) or a one-shot
-   `migrate` service in Compose that the others wait for (clearer rights: the services' login
-   roles would then not need to create roles).
+4. **Who runs the migrations**: decided, the one-shot `migrate` service of Compose, which the others
+   wait for (#430).
 5. **Measure before tuning**: re-run the load test on this schema (with `record_transition` and the
    duplicate indexes) on the target PostgreSQL, then decide fillfactor and whether the content-hash
    index stays unique. Autovacuum per table is measured: its defaults keep up with a sweep, and old

@@ -33,8 +33,8 @@ In the release candidate:
   [overrides](docs/partner-overrides.md).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
   ([mapping reference](docs/mapping-reference.md)), and
-  [reference flows](examples/README.md) for orders in, and for order responses, despatch advices
-  and invoices both ways.
+  [reference flows](examples/README.md) for orders in, and for order responses and changes,
+  despatch and receiving advices, and invoices both ways.
 - **ERP formats**: CSV, fixed width, JSON and XML, described once and read and written by the
   same code ([`contracts/erp-formats`](contracts/erp-formats/README.md)).
 - **Processing end to end**: a received file is archived first and recorded once, then parsed,
@@ -72,16 +72,12 @@ configure. Libredi aims to be the simple, reliable one.
 
 ## Planned features
 
-- **Formats**: UN/EDIFACT and EANCOM first, then ANSI X12; CSV, JSON and XML on the ERP side.
-- **Transports**: SFTP/FTP folders, HTTP API, AS2, email; more later.
-- **Reliability first**: every raw message archived, idempotent processing, retries,
-  replay, acknowledgements (CONTRL, APERAK), full audit trail.
-- **Environments**: separate test and production setups per partner, so you can validate
-  a new flow before going live.
-- **AI-assisted onboarding**: an MCP server that lets an AI assistant read a partner's
-  specification sheet (message implementation guide) and draft the matching mapping.
-- **Self-hosted or hosted**: run it on your own server with Docker Compose, or use a
-  managed instance (not available yet).
+- **Formats**: ANSI X12, whose envelope a package already reads and writes
+  ([x12](packages/x12/README.md)).
+- **Transports**: AS2, after v1.0.
+- **Acknowledgements**: APERAK, beside the CONTRL written and matched today.
+- **Several machines**: Kubernetes, a managed PostgreSQL, an S3 archive.
+- **A hosted offer**: a managed instance, for who does not want to run one.
 
 ## Contributing
 
@@ -94,8 +90,8 @@ the [code of conduct](CODE_OF_CONDUCT.md).
 Libredi runs some proven open-source servers unmodified, as their own containers, under
 their own licences ([ADR 3](docs/adr/0003-reuse-before-build.md)):
 
-- **SFTPGo** serves file transfers over SFTP and FTPS (the `sftp-gateway` service). SFTPGo
-  is by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with
+- **SFTPGo** serves file transfers over SFTP (the `sftp-gateway` service; FTPS is off by default).
+  SFTPGo is by Nicola Murino and contributors, licensed under the GNU AGPL v3.0 with
   [additional terms](https://github.com/drakkan/sftpgo/blob/v2.8.0/NOTICE). Libredi is not
   affiliated with or endorsed by the SFTPGo project. Source code of the SFTPGo version in
   use: <https://github.com/drakkan/sftpgo/tree/v2.8.0>. See

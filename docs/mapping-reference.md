@@ -58,7 +58,7 @@ Each property of `fields` is one of three things:
 | Array | `forEach` and `fields` | One object per item that `forEach` selects; inside, `$` is the item |
 
 Any field may also carry review metadata: `confidence` (`high`, `medium`, `low`; a `low` field
-blocks promotion until a person reviews it), `specRef` (`source`, `location`, optional `url`) and
+blocks promotion until a person reviews it), `specRef` (`source`, optional `location` and `url`) and
 `note`.
 
 What an expression can use:
@@ -220,8 +220,9 @@ Each result below was computed by the runner on the message above, with
 
 Pitfalls:
 
-- **`$sum` and arithmetic go through floating point.** `$sum(...)` of quantities gives the number
-  `10`, and `0.1 + 0.2` is not `0.3`. Copy amounts from the message; compute totals only where a
+- **`$sum` and arithmetic go through floating point.** `$sum($number(...))` of
+  quantities gives the number `10` (`$sum` of text is an error), and `0.1 + 0.2` is not `0.3`. Copy
+  amounts from the message; compute totals only where a
   rounding error cannot reach an invoice, or check them in a fixture.
 - **Looking for the rows of each line among all the rows is quadratic**: `$root.taxes[line = $n]` in
   a `forEach` of 2,000 lines reads 2,000 rows 2,000 times, and a document has one second. Group

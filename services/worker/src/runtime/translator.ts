@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError } from "@libredi/queue";
+import { propagationHeaders } from "@libredi/service-kit";
 import { unlessAborted } from "../pipeline/in-parallel.ts";
 import { MappingFailed, type Translator } from "../pipeline/ports.ts";
 
@@ -82,7 +83,8 @@ export class HttpTranslator implements Translator {
     }
     const answer = await fetch(this.#url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      // With the trace and the message of the job, which the translator's log lines then carry.
+      headers: { "content-type": "application/json", ...propagationHeaders() },
       body: `{"mapping":${json},"input":${JSON.stringify({ sha256: inputSha256 })}}`,
       signal:
         signal === undefined

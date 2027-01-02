@@ -153,7 +153,7 @@ function DocumentItem({
 /**
  * The documents of a message in their two forms, side by side, in the order the data flows:
  * inbound, the EDIFACT message read from the file, then the canonical document the mappings gave;
- * outbound, the canonical document read from the ERP file, then the EDIFACT message written.
+ * outbound, the document read from the ERP file, then the EDIFACT message written.
  */
 export function DocumentsPanel({ message, history }: { message: Message; history: History }) {
   const dt = useDetailText();

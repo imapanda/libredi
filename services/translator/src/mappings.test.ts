@@ -332,6 +332,7 @@ describe("a replica that cannot do the work", () => {
     try {
       const response = await post(replica, body("0".repeat(64)), {
         traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        baggage: "libredi.message_id=0190f4a0-0000-7000-8000-000000000001",
       });
       expect(response.status).toBe(503);
       expect(response.headers.get("retry-after")).toBe("1");
@@ -345,7 +346,8 @@ describe("a replica that cannot do the work", () => {
         service: "translator",
         status: 503,
         problem: "archive-unavailable",
-        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        traceId: "0af7651916cd43dd8448eb211c80319c",
+        messageId: "0190f4a0-0000-7000-8000-000000000001",
       });
     } finally {
       await replica.stop();
@@ -490,8 +492,9 @@ describe("a replica that cannot do the work", () => {
       expect(errors.mock.calls).toHaveLength(1);
       const logged = JSON.parse(String(errors.mock.calls[0]?.[0])) as Record<string, unknown>;
       expect(logged).toMatchObject({ level: "error", errorName: "TypeError" });
-      expect(JSON.stringify(logged)).not.toMatch(/12\.50|5412345000013/);
-      expect(logged).not.toHaveProperty("traceparent");
+      expect(JSON.stringify(logged)).not.toMatch(/12\.50|5412345000013|not a trace/);
+      // A trace of its own, since the call's is none.
+      expect(logged["traceId"]).toMatch(/^[0-9a-f]{32}$/);
     } finally {
       await replica.stop();
     }

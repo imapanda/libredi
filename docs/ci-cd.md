@@ -41,6 +41,8 @@ flowchart LR
 | [`bundle.yml`](../.github/workflows/bundle.yml)               | on demand, before a release    | The signed files of a release                 |
 | [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) | nightly, on demand             | The EDIFACT engine against StAEDI             |
 | [`upgrade.yml`](../.github/workflows/upgrade.yml)             | migrations, weekly, on demand  | The previous release upgraded to the change   |
+| [`e2e.yml`](../.github/workflows/e2e.yml)                     | nightly, on demand, backup PRs | The whole chain on Compose, fictitious data   |
+| [`docs.yml`](../.github/workflows/docs.yml)                   | docs PRs, `main`, on demand    | The documentation site, published on `main`   |
 
 `ci.yml` runs these jobs in parallel:
 
@@ -81,10 +83,10 @@ flowchart LR
   typecheck and tests of the shared packages, including the checks of the files in
   `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
   `samples/`. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
-  them, to check how the containers run and that pages such as the runbook, the
-  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
-  code does.
-- **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
+  them, to check how the containers run, that what the pages name exists (`docs.test.ts`), and that
+  pages such as the runbook, the [permissions](permissions.md) and the limits of the
+  [threat model](threat-model.md) say what the code does.
+- **Service (api, worker, translator, mcp, web)**: one job per TypeScript service, run when the
   service or a shared package changed. Typecheck, tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
   its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
@@ -94,14 +96,26 @@ flowchart LR
   `scripts/generate-go.sh` produces from `contracts/` (the job also runs when `contracts/openapi` or
   `contracts/jobs` changes), then `gofmt`, `go vet`, `go test -race`, then the image smoke test and
   the image scan.
-- **Compose (3 workers)**: `scripts/smoke-compose.sh` starts PostgreSQL with pgmq, the five
-  services and the proxy with `--scale worker=3`, and checks that everything is healthy, that
-  no service publishes a host port, that the proxy routes work, that the translator cannot
-  reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
-  of the stack that are not services: PostgreSQL, and the reverse proxy.
+- **Compose (3 workers)**: `scripts/smoke-compose.sh` starts PostgreSQL with pgmq, the six
+  services, the SFTP gateway and the proxy with `--scale worker=3`, and checks that everything is
+  healthy, that only the proxy and the SFTP gateway publish a host port, on 127.0.0.1, that the
+  proxy routes work, that the translator cannot reach PostgreSQL and that a message goes through a
+  pgmq queue. It also scans the two images of the stack that are not services: PostgreSQL, and the
+  reverse proxy.
 - **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
   scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
   checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
+- **EN 16931 invoices**: the UBL and CII invoices of `packages/einvoice` against the official
+  Schematron rules (`scripts/en16931-validate.sh`), when that package changes.
+- **AS2 test partner**: gofmt, vet and tests of the Go test tool of ADR 13, never in an image.
+- **Queue chaos**: `scripts/chaos-queue.sh`, 3000 jobs while worker replicas are killed and
+  restarted at random on a real PostgreSQL: none lost, none applied twice (#101).
+- **Archive (S3 driver)**: the conformance suite of `@libredi/archive` through the AWS SDK
+  against a real S3 server (`scripts/test-archive-s3.sh`).
+- **SFTP gateway (partners kept apart)**: a second partner tries to reach the first one's
+  folder (`scripts/test-sftp-isolation.sh`, #399).
+- **Database (migrations)**: `scripts/test-database.sh`, the migrations, constraints and
+  numbering, with the worker and the api, on the image of `infra/postgres`.
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
 
@@ -296,10 +310,11 @@ token are readable by their owner only, and that no password or token of `.env` 
   images, as a user installs it; a step of the [release checklist](release-checklist.md).
 - **By hand with images** (`edge`, `sha-<commit>`): this commit's files with the published images
   of that tag, to try the images of `main` on a fresh machine before a release.
-- **By hand with `upgrade_from`** (a tag of images): an upgrade test instead. It installs those
-  images, adds a partner, then runs `install.sh --upgrade` to the images of `images` (or to this
-  commit, built), and checks that the partner is still there, that a backup was taken, and that
-  the upgrade completed. The upgrade drill of [upgrades](upgrades.md) covers more data.
+- **By hand with `upgrade_from`** (a release `vX.Y.Z` or a tag of images): an upgrade test
+  instead. It installs that release or those images, adds a partner, then runs
+  `install.sh --upgrade` to the images of `images` (or to this commit, built), and checks that the
+  partner is still there, that a backup was taken, and that the upgrade completed. The upgrade drill
+  of [upgrades](upgrades.md) covers more data.
 
 The unit test of the script (`packages/service-kit/src/install.script.test.ts`, with stand-ins for
 `docker` and `curl`) runs in **Workspace** on every pull request: options, prerequisites, dry run,

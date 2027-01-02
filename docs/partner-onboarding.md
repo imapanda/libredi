@@ -187,9 +187,12 @@ The worker runs the flows the api stores, in each environment, never files (#452
    and its CONTRL too. An identifier without a qualifier takes any, so it cannot share its value
    with another partner's: give the qualifier whenever the partner has one
    ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)).
-2. **Endpoints**, in the console: how its files come and go, secrets by name only, and the endpoint
-   the worker delivers to (the ERP's folder for an inbound flow, the partner's for an outbound one).
-   Their names are those of the connectors' endpoints.
+2. **Endpoints**, in the console: how its files come and go, a secret stored sealed in the
+   endpoint's *Secrets* or named, and the endpoint the worker delivers to (the ERP's folder for an
+   inbound flow, the partner's for an outbound one). **That alone moves no file**: the connectors
+   read `connectors.json`, where each has its entry, under the same name
+   ([connectors](connectors.md#endpoints)). One source endpoint for each flow, today
+   ([why](starting-flows.md#one-endpoint-for-each-flow-today)).
 3. **Import the flow**: an administrator imports the flow file, its mappings and its ERP format
    through the api. Each mapping becomes a new version, unless one has the same document; the flow
    of the same partner and message is updated, or created. `--acknowledgements <endpoint>` sends
@@ -217,14 +220,17 @@ The worker runs the flows the api stores, in each environment, never files (#452
    answers with the version, a draft:
 
    ```bash
-   curl -s -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/yaml' \
+   (umask 077; rm -f .auth; read -rsp 'Admin token: ' t; printf 'Authorization: Bearer %s\n' "$t" >.auth)
+   curl -s -H @.auth -H 'content-type: application/yaml' \
      --data-binary @mappings/retailer-orders.mapping.yaml \
      http://127.0.0.1:8080/api/mappings/<id>/versions      # the id: GET /api/mappings
+   rm .auth
    ```
 
    Then the flow runs it once its chain names it: `PATCH /api/environments/test/flows/<id>` with
    its `mappings` (`[{"mappingId": "<id>", "version": <n>}]`).
-4. **Flows**, in the console: run test files through the flow. A test flow runs its current
+4. **Test files**: put them where the partner's files come (its `in/` folder, its server, the
+   mailbox), and follow them in *Messages*. A test flow runs its current
    versions, drafts included; a new version runs from the next message, without a restart.
 
    **A test file failed?** Fix the cause (an identifier of the partner, an endpoint, the flow or
@@ -274,5 +280,5 @@ writing; the [pilot exit criteria](pilot-exit-criteria.md) say when the pilot en
 - **The partner's transport**: SFTP through the gateway, remote servers, mail and webhooks are in
   the connectors, and the console tests the connection to an endpoint (#349, #357); AS2 comes with
   milestone 8, through OpenAS2 ([ADR 13](adr/0013-as2-gateway.md)).
-- **Drafting from a specification inside Libredi**, with the onboarding tools of the `mcp` service,
-  comes with milestone 6 ([roadmap](roadmap.md)).
+- **A specification and samples kept on an instance**, in test, for the assistant of whoever drafts
+  the flow: the [remote MCP server](mcp-remote.md) has the tools.

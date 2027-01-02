@@ -34,8 +34,8 @@ SSCC. Everything in them is fictitious.
   `estimatedDeliveryDate`, `receivedDate`) a date-time with a UTC offset is also accepted: a
   mapping adds the offset of the partner when its message has none.
 - **Identifiers** are GLN (13 digits), GTIN (8, 12, 13 or 14) and SSCC (18). The schemas check
-  the shape, not the check digit nor arithmetic such as "the lines add up to the total"; the
-  validator does.
+  the shape, not the check digit nor arithmetic such as "the lines add up to the total"; nothing
+  else does yet ([#638](https://github.com/imapanda/libredi/issues/638)).
 - **Codes** are short upper-case strings (`EUR`, `FR`, `PCE`). The schemas do not list them:
   they are not ours to copy (see the
   [standards licensing decision](../../docs/adr/0007-standards-licensing.md)). Concepts that

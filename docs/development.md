@@ -52,11 +52,11 @@ a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by def
 nothing outside the machine until `LIBREDI_TLS_BIND` says so ([install guide](install.md#https-with-the-tls-profile)).
 
 Every container has a limit on memory (swap included), on CPU and on processes, so that one service
-cannot take the whole machine: 512 MiB and one CPU for `api`, `worker`, `mcp`, `web` and
-`sftp-gateway` (the budget at rest of the first three is 150 MiB,
+cannot take the whole machine: 512 MiB for `api`, `worker`, `mcp`, `web` and `sftp-gateway`, and one
+CPU for each, half a CPU for `mcp` (the budget at rest of the first three is 150 MiB,
 [ADR 10](adr/0010-service-boundaries-and-communication.md)), 768 MiB and two CPUs for the
 `translator` (a worker process of the mapping pool takes about 77 MiB, and the pool has one per
-CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 128 MiB for
+CPU), 256 MiB for `connectors` (50 MiB at rest), 1 GiB and two CPUs for PostgreSQL, 256 MiB for
 the proxy. A service over its memory limit is stopped and restarted. A host that needs other figures
 puts them in a `compose.override.yaml` (`services: { api: { mem_limit: 1g, memswap_limit: 1g } }`:
 set the two together). `packages/contracts/src/compose.test.ts` checks that every service has all
@@ -71,7 +71,6 @@ containers have them.
 | `services/web` | The console: a React single-page app (Vite, TanStack Router and Query, the generated API client, English and French), built into static files that a small Node.js server on the service kit serves (`server/`: `/healthz`, the files, the page for every other path, security headers). `e2e/` holds its browser specs (Playwright, `E2E_CONSOLE=1`). The proxy sends it every path but `/api` and `/mcp`. |
 | `services/connectors` | Go service, with its own `go.mod` and `Dockerfile`. |
 | `packages/service-kit` | Shared runtime of the TypeScript services: `/healthz`, port handling, graceful shutdown. |
-| `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`). Each service tests its own responses against the contracts. |
 | `packages/duplicates` | Duplicate detection at intake by content hash and by interchange reference: the rules as keys, claimed all or nothing in a store. See its [README](../packages/duplicates/README.md). |
 | `packages/contracts` | Tests that check that the files in `contracts/` are valid, and the TypeScript types generated from them (`@libredi/contracts/canonical/v1`, `/api`, `/jobs`), plus the OpenAPI document as data (`/openapi`). Each service tests its own responses against the contracts. |
 | `packages/api-client` | The TypeScript client of the REST API, generated from the OpenAPI contract: one typed method per operation, bearer token, request id, `traceparent`, timeouts, and an `ApiError` that carries the problem document. For the web console and the MCP server. |
@@ -84,7 +83,6 @@ containers have them.
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/lifecycle` | The lifecycle of a message: its states and moves as types and data, refused at compile time and at run time. See its [README](../packages/lifecycle/README.md). |
 | `examples/flows` | The reference flows, such as ORDERS to CSV and CSV to DESADV: mappings, ERP formats and fixtures that the CI runs end to end. See its [README](../examples/README.md). |
-| `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
@@ -110,8 +108,10 @@ service fail at start-up. `scripts/init-env.sh` writes a bootstrap admin token t
 it: create your own admin token first, then the others.
 
 ```bash
-curl -H "Authorization: Bearer $LIBREDI_ADMIN_TOKEN" -H 'content-type: application/json' \
+(umask 077; sed -n 's/^LIBREDI_ADMIN_TOKEN=/Authorization: Bearer /p' .env >.auth)
+curl -H @.auth -H 'content-type: application/json' \
   -d '{"name":"alice","role":"admin"}' http://127.0.0.1:8080/api/tokens
+rm .auth
 ```
 
 Tokens expire after 90 days unless `expiresInDays` asks otherwise (up to 3650), and the last
@@ -125,13 +125,13 @@ environment it has, and the audit log shows a token the entries of its environme
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
 was lost), run `scripts/new-admin-token.sh` and restart the api.
-The secret is in that response only: the service stores a SHA-256 hash of it. Tokens live in
-memory until the PostgreSQL repository lands with the M3 schema, so tokens created through the API
-are lost when the api restarts, and the bootstrap token of `.env` is registered again, for a new
-24 hours: only the PostgreSQL repository will remember that it was used up. Each replica also has
-its own tokens: run one api replica until then. The schema already has the column:
-`api.tokens.environments` (migration 0010, #411), never empty, `test` by default, both for the
-bootstrap token and the tokens created before it.
+The secret is in that response only: the service stores a SHA-256 hash of it. Tokens are in
+PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in `compose.yaml`: they survive a restart, every
+api replica sees them, and the bootstrap token of `.env` is registered once, so it stays unusable
+after it expires or is used up. Without a database (the api run from source with no
+`LIBREDI_DATABASE_URL`) they are in memory, lost at a restart, and each replica has its own. The
+column `api.tokens.environments` (migration 0010, #411) is never empty, `test` by default, both for
+the bootstrap token and the tokens created before it.
 `POST /api/messages?environment=test&partnerId=<id>` (operator role) receives a file of that
 partner: the body is the file as is, whatever its content type, up to 50 MiB, 60 files a minute
 per token and 4 at once per replica (429 and 503 with `Retry-After` beyond). The api archives
@@ -146,7 +146,8 @@ the file to the archive itself posts a reference instead (`POST /api/messages/ar
 records it the same way. Its `endpointId` gives the direction: a file from an endpoint of a partner
 is inbound, from an endpoint of the ERP (no partner) outbound, such as a shipping CSV that becomes a
 DESADV; without an endpoint, inbound, of the partner it names. Archive, duplicate keys and
-records are in memory until `@libredi/archive`, `@libredi/duplicates` and the M3 schema plug in.
+records are in the archive folder and PostgreSQL when `LIBREDI_DATABASE_URL` is set, as in
+`compose.yaml`, and in memory only without it.
 Configuration (`/environments/{environment}/partners`, `/environments/{environment}/endpoints`,
 `/mappings` and their versions, `/environments/{environment}/flows`) is read by any token and
 changed by an admin, each in the environments of the token. Partners belong to one environment, so
@@ -168,8 +169,7 @@ Without `TRANSLATOR_URL`, fixtures run in a worker process of `@libredi/mapping/
 1 s per fixture, 128 MiB, started when a mapping needs it), so a mapping that loops or fills its heap
 fails its fixture and the api keeps answering. Either way, the fixtures of a mapping have a minute
 together: those left after it fail. `compose.yaml` does not set `TRANSLATOR_URL` yet: the api would
-have to join the `work` network and share an archive volume with the translator. All of it is in
-memory until the M3 schema lands.
+have to join the `work` network and share an archive volume with the translator.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
@@ -192,15 +192,15 @@ only, in memory until the M3 schema has a table.
 The `mcp` service is the remote MCP server: tools over the api that read everywhere and act in test,
 behind an API token ([Remote MCP server](mcp-remote.md)). Every operation of the api has a tool, or
 the reason it has none, in `services/mcp/src/permissions.ts`: a new route comes with one or the
-other. The other services are stubs that answer `GET /healthz` only. Business logic comes with the
-milestones of the [roadmap](roadmap.md).
+other. The `worker`, `translator`, `connectors` and `web` services are real services too: see the
+[architecture](architecture.md).
 
 ### Who may send a file as a partner
 
 A partner's files come through its endpoints, which name it. A token that names the partner itself
 (`partnerId` of `POST /messages`, or of `POST /messages/archived` without `endpointId`) sends a file
 as that partner: it counts against what the partner may send, and the worker checks its sender
-against the partner's identifiers. So (#480):
+against the partner's identifiers. So (#519):
 
 - the partner must be one of the environment (422), and a file names one: `POST /messages` without
   `partnerId` is 400, and `POST /messages/archived` without an endpoint or a partner is 422;
@@ -243,9 +243,9 @@ against the partner's identifiers. So (#480):
 | `pnpm --filter @libredi/api-client generate` | Regenerate the API client after `pnpm --filter @libredi/contracts generate`. |
 | `scripts/check-pins.sh` | Check that the Node.js, pnpm, Go and Biome versions agree across files. |
 | `scripts/check-derived-data.sh` | Check that Git tracks no UN/EDIFACT directory file and no registry built from one ([ADR 7](adr/0007-standards-licensing.md)). |
-| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md). |
+| `pnpm --filter @libredi/cli libredi inspect <file>` | Show an EDIFACT file, validate it (`--json`, `--registry <path>`, exit status 0 to 4): see the [README](../packages/cli/README.md). |
 | `pnpm --filter @libredi/cli libredi convert <input> --flow <flow> --registry <path>` | Convert an EDIFACT file into the files of the ERP, or back, through a flow (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-convert) and the reference flows in [`examples`](../examples/README.md). |
-| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0, 1, 2 or 3): see the [README](../packages/cli/README.md#libredi-test). |
+| `pnpm --filter @libredi/cli libredi test <mapping>` | Run the fixtures of a mapping in the sandbox and show the differences (exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-test). |
 | `pnpm --filter @libredi/cli libredi recheck --api <url>` | Run the fixtures of the promoted mapping versions of an instance on this release's engine, before upgrading it (`LIBREDI_API_TOKEN`; exit status 0 to 4): see the [README](../packages/cli/README.md#libredi-recheck). |
 | `pnpm --filter @libredi/mapping bench` | Throughput of the mapping runner, on the main thread and in the worker pool: see the [README](../packages/mapping/README.md#throughput). |
 | `pnpm --filter @libredi/cli libredi registry build` | Build the EDIFACT definition registry from the UN/ECE directories ([docs](registry-generator.md)). |

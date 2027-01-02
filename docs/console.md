@@ -12,7 +12,7 @@ depend on its **role**.
 | Role | In the console |
 | --- | --- |
 | **Read-only** (`viewer`) | Dashboard, messages, partners, endpoints, flows, mappings and alerts, without the forms |
-| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, and *Samples* |
+| **Operator** (`operator`) | The same pages, the replay of a message of test (#370), acknowledging an alert in test, the connection test of an endpoint, and *Validate a sample* |
 | **Administrator** (`admin`) | Everything: the forms of partners, endpoints and flows, promotion to production, the replay of a message of production, *Audit log*, *Usage* and *API tokens* |
 
 The API checks the same role on every call ([development guide](development.md)): a page hidden
@@ -170,8 +170,9 @@ Four tabs follow; the arrow keys, Home and End move between them.
     be read, its character set, and its envelopes.
 - **Documents**: each document of the file in its two forms, side by side, as trees to unfold,
   each with *Download*. Inbound, the EDIFACT message read from the file and the canonical
-  document the mappings gave; outbound, the canonical document read from the ERP file and the
-  EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
+  document the mappings gave; outbound, what the ERP format read from the ERP file (its rows, or a
+  canonical document when the file holds one: the one that a mapping makes on the way is not kept)
+  and the EDIFACT message the mappings wrote. A form a step did not make says so. A document is loaded
   when opened.
 - **Outputs**: each run of the mappings, with its files, their size and when each was
   delivered; *Show* displays a file as text, *Download* saves it.
@@ -291,9 +292,10 @@ nothing on the server.
 Administrators only. The tokens of people and programs, with their role, their creation and
 expiry dates, and whether they are revoked.
 
-- **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
-  empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
-  it*. Only a hash of it is kept.
+- **Create a token**: a name (who or what uses it), a role, its environments (test only by default;
+  production is needed to promote a flow), and how many days it lasts (90 if left empty). The token
+  is shown **once**: *Copy the token*, give it to its user, then *I have copied it*. Only a hash of
+  it is kept.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token

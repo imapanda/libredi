@@ -63,6 +63,18 @@ A partner that answers nothing, by agreement, or answers with an APERAK, which L
 read: leave `acknowledgementRequest` out. The message then ends at `delivered`, and nothing waits
 for an answer.
 
+## One endpoint for each flow, today
+
+A file takes the first enabled flow that starts from the endpoint it came through, whatever it holds
+([#679](https://github.com/imapanda/libredi/issues/679)). So give each flow an endpoint of its own to
+start from:
+
+- **The ERP**: a folder or an account for each flow, never one for two partners. From a shared one,
+  the file for the second partner is sent to the first, without an error.
+- **A partner that sends several messages** (orders and invoices): an account of the gateway, or a
+  folder, for each. Through one account, the second message fails with `UNEXPECTED_MESSAGE`, and the
+  partner gets a CONTRL that rejects it. Its CONTRLs may come through any of them.
+
 ## From a reference flow to yours
 
 1. **Copy the folder** of the closest reference flow, and give the flow and its mappings their
