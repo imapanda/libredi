@@ -117,6 +117,16 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute for two million messages, and then `migrate` asks
+  you to accept that time ([what the start does](#what-the-start-does)). It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
@@ -245,6 +255,8 @@ stopped and the database unchanged. Set the variable in `.env`, then run the sam
 | Migration | Holds | Measured |
 | --- | --- | --- |
 | 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
+| 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
+| 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
 
 The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
 it). Their own durations, which add to the time a table stays locked, are in the output of
