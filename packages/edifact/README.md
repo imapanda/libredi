@@ -149,12 +149,12 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
   change the file or the text of other nodes. `message.segments` cannot be changed.
 - **A long element is paid for when it is asked for.** `element.components` makes one node for each
   component (about 80 bytes each), and `component.position` finds its repetition by a binary
-  search; a million components are fine to read one at a time, not to list at once.
+  search. A segment has 65,536 bytes at most, which bounds the list.
 
 ### Memory
 
-- `memoryBudget` (default 64 MiB, from 4096 bytes to 2 GiB) is the most that the arrays of one
-  message may use. A message of 9 KB takes 40 KiB, so the default allows messages of about 16 MB.
+- `memoryBudget` (default 16 MiB, from 4096 bytes to 2 GiB) is the most that the arrays of one
+  message may use. A message of 9 KB takes 40 KiB, so the default allows messages of about 4 MB.
   The same limit applies to a run of segments that are not in a message (UNB, UNG, UNE, UNZ, loose
   segments). Arrays grow by doubling, up to what fits in the limit. A message that needs more stops
   the parse with a `ParseError` (`MESSAGE_TOO_LARGE`) that says where the message starts.
@@ -166,12 +166,42 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
   100 times and more for a file of tiny messages (`UNH+1+X'UNT+1+1'` is 16 bytes and costs 1.6 KB).
   A larger tree stops the parse with `TREE_TOO_LARGE`; read such a file with `parseMessages`.
 - An element with more than 65,535 repetitions stops the parse with `TOO_MANY_ELEMENT_REPETITIONS`.
+- A run of segments outside messages is handed out 1,024 segments at a time.
 
 | Code of a `ParseError` | When |
 | --- | --- |
 | `MESSAGE_TOO_LARGE` | One message, or one run of segments outside messages, needs more than `memoryBudget`. |
 | `TREE_TOO_LARGE` | The whole tree of `parseInterchanges` needs more than `maxTreeBytes`. |
 | `TOO_MANY_ELEMENT_REPETITIONS` | An element has more than 65,535 repetitions. |
+| `SEGMENT_TOO_LONG` | A segment has more than 65,536 bytes, tag and terminator included. |
+| `TOO_MANY_RECORDS` | The file has more than 1,000,000 messages and runs of segments between messages; or, for `validate` with `summary` and `acknowledge`, more than 100,000 interchanges and messages together. |
+| `TOO_MANY_ISSUES` | `validate`: the file has more than 1,000,000 issues. |
+| `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 100,000 `UCI`, `UCM`, `UCS` and `UCD` segments together. |
+
+### Limits
+
+What one file can make the engine hold is bounded, whatever is in it: each limit ends the reading
+with an error that has a code and a position, and what came before is given. `src/limits.test.ts`
+reads files of a few megabytes made of one thing only (components, segments, interchanges,
+responses...) in a process with 128 MiB of heap, half of what Node.js gives itself in the worker's
+container.
+
+| Limit | Value | Why it refuses no message |
+| --- | --- | --- |
+| Bytes of a segment | 65,536 | The longest segments of the directories hold five texts of 512 characters |
+| Bytes of a message | about 4 MB of ordinary lines, 1.3 MB when nearly every byte is a separator (`memoryBudget`) | An order of 40,000 lines; the translator takes documents of 8 MiB, which is 3.5 MB of EDIFACT, and less when it is dense |
+| Messages of a file | 1,000,000 | UNZ counts them on six digits |
+| Interchanges and messages of a file that is answered | 100,000 | The worker takes 10,000 a file |
+| Issues of a file | 1,000,000 | Nobody reads more; 1,000 are listed |
+| Responses of a CONTRL file | 100,000 | An interchange of 10,000 messages, each rejected for four errors (`UCS` and `UCD`), is answered with 90,000 |
+| Characters kept of a value in a summary or an acknowledgement | 100 | The longest value of a service segment has 35 |
+
+How the message limit follows from the worker's: it has 512 MiB, of which Node.js takes about 256 MiB
+of heap, and runs four jobs at a time. Parsing and reading a document are synchronous, so one message
+is being worked on at a time: for the largest, 16 MiB of arrays and up to 130 MiB of heap, half of
+it, while its document is built. Between two steps a job keeps the arrays of its message and the JSON
+of its document: 4 times 16 MiB and 8 MiB, 96 MiB, outside the heap. That leaves a third of the
+container for the files themselves.
 
 The bound is on what the parser holds, not on the input, which the caller has already read into a
 `Uint8Array`, and not on the garbage of messages that were delivered and dropped: V8 collects the
@@ -306,6 +336,10 @@ validate(bytes, { registries: [registry] }).valid;
   `serializeData` takes them. UNT counts the segments of its message, UNH and UNT included, and
   UNZ the messages. The references are given by the caller: allocating them is the job of the
   numbering of a flow, not of this package.
+- **`writeInterchange(envelope, messages, registries, options)`** gives the bytes that
+  `serializeData` writes of it, message by message: the segments of one message are in memory at a
+  time, and the `document` of each is read when its turn comes (an accessor can then load it). For
+  an interchange of many messages, whose segments as objects take some twenty times its size.
 - It checks the shape of each document and throws a `DocumentError` with a `code` and the `path`
   of the value (`messages[1].SG26[0].QTY.e1.c5`): `UNKNOWN_PROPERTY` (a segment, group, element or
   component that is not there in the structure), `INVALID_VALUE` (text for a composite, a list for
@@ -378,7 +412,8 @@ tokenizer ends the check with an issue, and everything delivered before it has b
 report holds the first issues of the file, in file order (at most `maxIssues`, default 1,000;
 `issueCount` counts them all), the number of errors and warnings, `valid` (no error), `complete`
 (false when the check stopped on an unreadable file, or on a message too large for the budget, so
-that what follows was not checked) and how many messages and interchanges were read.
+that what follows was not checked: `stopped` is the issue that says why) and how many messages and
+interchanges were read.
 
 An **issue** answers four questions: what is wrong (`code`, `message`), where (`position`, `line`,
 `column`, `offset`), what was expected and found (`expected`, `found`), and what to do about it
@@ -504,7 +539,8 @@ for (const { summary, outcome, contrl, notAnswered } of interchanges) {
 // A CONTRL came in: what does it say, and about which interchange that we sent?
 const [ours] = validate(sentBytes, { summary: true }).interchanges;
 const sent = [sentFrom(ours)].filter((one) => one !== null); // null: no reference or parties
-const { acknowledgements, complete } = readContrl(contrlBytes); // complete: the file was whole
+// complete: the file was read whole; if not, `stopped` is the error that says why, and where.
+const { acknowledgements, complete, stopped } = readContrl(contrlBytes);
 const { correlations, pending } = correlate(acknowledgements, sent);
 ```
 

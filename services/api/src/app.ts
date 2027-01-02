@@ -198,8 +198,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.addHook("onClose", () => configuration.close());
   const samples = options.samples ?? new SampleValidator(EMPTY_LIBRARY);
   app.addHook("onClose", () => samples.close());
+  // An environment the instance does not know counts as production: it is refused, not tried.
+  const isProduction = (key: string) =>
+    configuration.environments().find((known) => known.key === key)?.isProduction !== false;
   void app.register(
-    v1Routes(shutdown, tokens, audit, limits, (scope) => {
+    v1Routes(shutdown, tokens, audit, isProduction, limits, (scope) => {
       registerMessageRoutes(
         scope,
         intake,
@@ -284,6 +287,7 @@ function v1Routes(
   shutdown: ShutdownSignal,
   tokens: TokenService,
   audit: AuditLog,
+  isProduction: (environment: string) => boolean,
   limits: ApiLimits,
   extra: RouteRegistration | undefined,
 ) {
@@ -306,7 +310,7 @@ function v1Routes(
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
       registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
-      registerMcpAudit(scope, audit);
+      registerMcpAudit(scope, audit, isProduction);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
     } catch (error) {

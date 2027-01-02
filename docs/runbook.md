@@ -17,7 +17,8 @@ needs someone now, even at night; `warning` the same day.
 ### LibrediServiceDown
 
 - **Means**: no replica of a service (api, worker, translator, mcp, connectors) has answered
-  Prometheus for 2 minutes, or none runs. What that service does has stopped.
+  Prometheus for 2 minutes, or none runs. What that service does has stopped; or it works and does
+  not serve its metrics (`METRICS_PORT` not set, or already taken: its log says so at start).
 - **Confirm**: `docker compose ps`; `docker compose logs --tail 50 <service>`.
 - **Do**: `docker compose up --detach --wait <service>`. If it fails again at start, the last log
   lines say why: a wrong setting of `.env`, a configuration file it refuses (connectors, flows,
@@ -26,20 +27,41 @@ needs someone now, even at night; `warning` the same day.
   `docker inspect`).
 - **Resolved when**: the service is `healthy` and Prometheus scrapes it again.
 
+### LibrediReplicaNotAnswering
+
+- **Means**: a replica of a service has not answered Prometheus for 10 minutes, while another
+  replica of that service does: the work goes on, with less to do it.
+- **Confirm**: `docker compose ps <service>`: the replica that is `unhealthy` or starting.
+- **Do**: read its logs (`docker logs <container>`), then `docker restart <container>`. The jobs it
+  held come back to the queue when their lease ends.
+- **Resolved when**: every replica of the service answers, or the one that hangs is gone.
+
+### LibrediServiceRestarting
+
+- **Means**: a service has started at least three times in 30 minutes, for 30 minutes more: it
+  stops by itself, and Docker starts it again. It may look up between two crashes.
+- **Confirm**: `docker compose logs --since 1h <service>`: the lines before each start;
+  `docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}}' <container>`.
+- **Do**: killed for its memory (`OOMKilled`): a very large file or a limit too low, see
+  [how the containers run](operations.md#how-the-containers-run). An error at start: a setting or a
+  configuration file it refuses. The same message before each crash: report it with its id.
+- **Resolved when**: it has run for 30 minutes.
+
 ### LibrediQueueStuck
 
-- **Means**: the oldest job of a queue has waited more than 10 minutes: no consumer reads it, or
-  the consumers cannot keep up.
-- **Confirm**: `docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name,
-  queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"`
+- **Means**: a job of a queue has been ready for more than 10 minutes and nobody took it: no
+  consumer reads the queue, or the consumers cannot keep up. A job that waits for its next try,
+  while a partner's server is down, does not count.
+- **Confirm**: `scripts/check-postgres.sh --verbose`; `docker compose ps worker connectors`.
 - **Do**: [a queue that does not drain](operations.md#a-queue-that-does-not-drain): the consumer
   of that queue runs and is healthy (`messages`, `worker_events`, `worker_schedules`: the worker;
   `connectors_deliver`: the connectors); more replicas if they keep up but slowly.
-- **Resolved when**: the oldest job is younger than 10 minutes.
+- **Resolved when**: no job has been ready for more than 10 minutes.
 
 ### LibrediJobsFailing
 
-- **Means**: more than 10 % of the jobs of a queue are retried or dead-lettered over 15 minutes.
+- **Means**: more than 10 % of the jobs of a queue, and several of them, are retried or
+  dead-lettered, for 15 minutes.
 - **Confirm**: `docker compose logs --since 30m worker | grep '"job"'`, or
   `docker compose logs --since 30m connectors | grep '"jobId"'`: the error code of each failure,
   with its message id.
@@ -68,12 +90,130 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediServerErrors
 
-- **Means**: a service answers more than 5 % of its requests with a 5xx for 10 minutes.
+- **Means**: a service answers more than 5 % of its requests with a 5xx for 10 minutes; or, in
+  quiet hours, one in five for most of an hour. Health checks are not counted.
 - **Confirm**: `docker compose logs --since 15m <service> | grep '"statusCode":5'`; each line has
   its request id.
 - **Do**: PostgreSQL slow or down (the api's `/readyz`), a full disk, a bug (the same route every
   time: report it with the request id).
 - **Resolved when**: errors fall under 5 %.
+
+### LibrediApiTokenExpiring
+
+- **Means**: an API token expires within 14 days, or expired in the last 7. Whatever uses it stops
+  when it expires: the connectors' intake (no file is recorded any more), the ERP, the probe, an MCP
+  client. Tokens made for 30 days or less are not counted.
+- **Confirm**: the console, *API tokens*, or the command of [API tokens](operations.md#api-tokens)
+  that lists those that expire soon.
+- **Do**: rotate it ([API tokens](operations.md#api-tokens)): both secrets work while you replace
+  it where it is used (the connectors': the file that `intake.token` of `connectors.json` names,
+  `config/secrets/intake-token` in the install guide, then `docker compose restart connectors`).
+  Revoke it if nothing uses it any more.
+- **Resolved when**: no token is about to expire: one that is being rotated, or is revoked, no
+  longer counts.
+
+## Endpoints
+
+The endpoints of the connectors: a partner's server or mailbox, a folder of the ERP. Each alert
+names the endpoint and its environment, as `connectors.json` does.
+
+### LibrediEndpointNotPolled
+
+- **Means**: no poll of an endpoint has gone through for an hour (three intervals, when it is polled
+  less often than every 20 minutes): what its partner sends does not come in.
+- **Confirm**: `docker compose logs --since 2h connectors | grep '"endpoint":"<name>"'`: the error
+  of each poll (`poll failed`, `scan failed`). The console tests the endpoint (*Endpoints*).
+- **Do**: as the error says: a server that does not answer (ask the partner), a login refused, a
+  folder that is gone; the intake that asks to wait (429), when the partner reached its quota
+  ([what a partner may send](operations.md#what-a-partner-may-send)). When every endpoint is
+  concerned: the disk of the archive, or the api down.
+- **Resolved when**: a poll goes through. The files waited at their source.
+
+### LibrediEndpointFilesFailing
+
+- **Means**: an endpoint answers, but at least one file has failed at every poll for three hours
+  (eight intervals, when it is polled less often). The other files come in; those that fail stay at
+  their source.
+- **Confirm**: `docker compose logs --since 4h connectors | grep '"endpoint":"<name>"'`: `poll
+  failed`, with the code of the error; at the debug level (`LOG_LEVEL`), the file.
+- **Do**: a mail the api does not take (a wrong `partner` or environment of the endpoint); a file
+  delivered that cannot be removed or moved at its source (the partner's server does not let us:
+  ask for the right, or set `moveTo`).
+- **Resolved when**: a poll ends without an error.
+
+### LibrediSftpGatewayFailing
+
+- **Means**: our SFTP gateway has given no folder to the connectors for 30 minutes: it is down, so
+  partners cannot send their files, or it refuses the connectors' key.
+- **Confirm**: `docker compose ps sftp-gateway`; `docker compose logs --since 1h connectors | grep
+  'scan failed'`.
+- **Do**: start it again (`docker compose up --detach --wait sftp-gateway`). When it is up, the
+  log of the connectors has a code that starts with `SFTPGO_`: uploads still go through the hook, and
+  [LibrediSftpGatewayUsersNotSwept](#libredisftpgatewayusersnotswept) says what to do for each.
+- **Resolved when**: a sweep reads the folder of a user: it records what the partners left meanwhile.
+
+### LibrediSftpGatewayFilesLeft
+
+- **Means**: files have been in the `in/` folder of a user of our SFTP gateway for more than a day,
+  or every sweep has failed for a user or a file for three hours. They are not messages.
+- **Confirm**: `docker compose logs --since 1d connectors | grep 'sftp-gateway-sweep'`: the user, the
+  file and the reason.
+- **Do**: a temporary name (`.part`, `.filepart`): an upload that never ended; ask the partner to
+  send it again, and remove it. A name with control characters: ask for another name. A user that
+  cannot be read: its permissions ([files left in `in`](sftp-gateway.md#files-left-in-in)). The
+  partner's quota: [what a partner may send](operations.md#what-a-partner-may-send).
+- **Resolved when**: no file has stayed for more than a day, and a sweep ends without an error.
+
+### LibrediDeliveriesFailing
+
+- **Means**: in the last three hours, every attempt to deliver to an endpoint failed, and none
+  passed: its server is down, or refuses the login or the files.
+- **Confirm**: `docker compose logs --since 3h connectors | grep '"endpoint":"<name>"'`, or the test
+  of the endpoint in the console.
+- **Do**: call the partner, or fix the endpoint. Once every try of a delivery has failed, its message
+  fails ([LibrediMessagesFailed](#libredimessagesfailed)) and its job waits in the dead-letter queue:
+  once the server answers, send the letters again ([the dead-letter
+  queue](operations.md#the-dead-letter-queue)), and do not replay the messages too.
+- **Resolved when**: a file is delivered to the endpoint, or nothing was tried for three hours.
+
+### LibrediFilesSetAside
+
+- **Means**: files that came in during the last day were set aside: too large, refused by the intake,
+  failed several polls in a row, or a mail without a file that can be taken. They are not messages,
+  the console does not show them, and nothing takes them again by itself. `sftp-gateway` is our SFTP
+  gateway.
+- **Confirm**: `docker compose logs --since 1d connectors | grep -E 'set aside|over the maximum|no
+  file in the mail'`: the endpoint and the reason.
+- **Do**: fix the cause (the limit of the endpoint or of the partner, the flow that is missing), then
+  give the file back: [files that keep failing](connectors.md#files-that-keep-failing) says where
+  each kind of endpoint puts it; `in/.rejected/` of the user for the SFTP gateway; the error mailbox
+  for a mail. Or ask the partner for another file.
+- **Resolved when**: no file was set aside for a day. It does not know whether they were handled.
+
+### LibrediMailsRefused
+
+- **Means**: in the last day, mails that say they are from a sender you allow were refused, since the
+  receiving mail server found no valid DMARC or DKIM for them. Either the partner's signatures broke,
+  and its orders do not come in, or someone else writes in its name.
+- **Confirm**: `docker compose logs --since 1d connectors | grep 'mail refused'` gives the reason of
+  each, and [files in](connectors.md#files-in) what each asks for. `no_verdict`, `other_server` and
+  `not_checked` are about our mail server, not the partner. The mails are in the error mailbox of the
+  endpoint, with their headers.
+- **Do**: ask the partner, by another channel, whether it sent them. If it did, its mail
+  administrator fixes the signatures ([files in](connectors.md#files-in)), and it sends the files
+  again. Never process such a mail before asking.
+- **Resolved when**: no such mail for a day.
+
+### LibrediCertificateExpiring
+
+- **Means**: the TLS certificate of an endpoint expires within 10 days. Most renew by themselves
+  well before: this one did not. Once expired, every transfer with it is refused.
+- **Confirm**: `libredi_connector_certificate_expiry_timestamp_seconds`, or `openssl s_client
+  -connect <host>:<port> </dev/null | openssl x509 -noout -enddate`.
+- **Do**: tell the partner, with the date; renew yours when the server is your own
+  ([a certificate or a host key](operations.md#a-certificate-or-a-host-key)).
+- **Resolved when**: the server presents a certificate valid for longer (checked every 12 hours, and
+  at a restart of the connectors).
 
 ### LibrediEndpointUntrusted
 
@@ -88,13 +228,14 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediEndpointDisabled
 
-- **Means**: the connectors left an endpoint off at start, because its configuration cannot be
-  used (such as a mailbox without `authServId` while the sender check is on). The other
-  endpoints run; this one moves no file.
-- **Confirm**: the line `endpoint disabled` of the connectors' log, with its error code:
-  `docker compose logs connectors | grep 'endpoint disabled'`.
+- **Means**: the connectors left an endpoint off: its configuration cannot be used (such as a
+  mailbox without `authServId` while the sender check is on), or its polling stopped on a refusal
+  that trying again could make worse (a login refused, a host key that changed, a destination that
+  is not allowed). The other endpoints run; this one moves no file until the connectors restart.
+- **Confirm**: the line `endpoint disabled` or `polling stopped` of the connectors' log, with its
+  error: `docker compose logs connectors | grep -E 'endpoint disabled|polling stopped'`.
 - **Do**: fix the endpoint in `connectors.json` ([files in](connectors.md#files-in) for a
-  mailbox), then `docker compose restart connectors`.
+  mailbox), or the account with the partner, then `docker compose restart connectors`.
 - **Resolved when**: the connectors start the endpoint
   (`libredi_connector_endpoint_disabled` back at 0).
 
@@ -137,19 +278,22 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediMessagesFailed
 
-- **Means**: messages are `failed`, were not replayed, and wait for a person (counted by the api
-  every minute).
+- **Means**: messages received in the last 9 days are `failed`, were not replayed, and nobody
+  acknowledged their alert: they wait for a person (counted by the api every minute).
 - **Confirm**: the console, *Messages*, state `failed`: each with its error in plain language.
 - **Do**: [a failed message, and replay](operations.md#a-failed-message-and-replay): fix the cause
-  (the partner's file, a mapping, an endpoint), then replay; or close it with the partner.
-- **Resolved when**: every failed message of the environment has been replayed; those closed with
-  the partner stay `failed`: silence the alert for them, or replay them.
+  (the partner's file, a mapping, an endpoint), then replay. When nothing is left to do, such as a
+  file that the partner corrected and sent again, acknowledge its alert with a note (the console,
+  *Alerts*; in production, with an admin token): the message stays `failed`, and waits for nobody. An
+  environment whose saved alert settings turn the alerts on failed messages off raises none.
+- **Resolved when**: every failed message of the environment was replayed, or its alert
+  acknowledged. Do not silence the alert: a silence hides the next failure too.
 
 ### LibrediMessagesStuck
 
-- **Means**: a message has been in one step (received, parsed, validated, mapped) for an hour:
-  nothing moves it on.
-- **Confirm**: the console, *Messages*, filtered on those states; its history shows the step.
+- **Means**: a message has been in one step for an hour, which the alert names (received, parsed,
+  validated, mapped): nothing moves it on. A message that stays `mapped` waits for its delivery.
+- **Confirm**: the console, *Messages*, filtered on that state; its history shows the step.
 - **Do**: the service of that step is down or its queue does not drain:
   [LibrediServiceDown](#librediservicedown), [LibrediQueueStuck](#librediqueuestuck). Once it runs
   again, the message goes on by itself.
@@ -181,7 +325,8 @@ needs someone now, even at night; `warning` the same day.
   but not processed or not delivered, even if every service answers.
 - **Confirm**: the mail of its cron job, or `scripts/probe.sh --partner <id>` by hand: it says
   where the message stopped (its state) and its id; the console shows its history, with the code
-  of its error.
+  of its error. Each run acknowledges the alerts of the probes that failed, so that
+  [LibrediMessagesFailed](#libredimessagesfailed) does not stay on after them.
 - **Do**: as the step says: [LibrediServiceDown](#librediservicedown) or
   [LibrediQueueStuck](#librediqueuestuck) for a step that does not move; a `failed` probe with a
   code of mapping or delivery, when the configuration of the probe's flow or endpoint changed
@@ -307,6 +452,16 @@ needs someone now, even at night; `warning` the same day.
   ([monitoring](monitoring.md#testing-the-receivers)).
 - **Resolved when**: no send fails for 10 minutes.
 
+### LibrediRulesFailing
+
+- **Means**: Prometheus cannot evaluate rules of a group: its alerts may be blind, while the
+  watchdog, another rule, still fires.
+- **Confirm**: `docker compose logs --since 30m prometheus | grep -i 'evaluating rule failed'`: the
+  rule and the error, often two series where the rule expects one.
+- **Do**: a rule you changed: `scripts/check-observability.sh`. A rule as shipped: report it with
+  that line.
+- **Resolved when**: no evaluation fails for 15 minutes.
+
 ### LibrediHostMetricsDown
 
 - **Means**: Prometheus cannot reach node_exporter: storage, backups and PostgreSQL are not watched.
@@ -342,7 +497,8 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediStorageFillsWithinThreeDays
 
-- **Means**: at the pace of the last six hours, a volume is full within three days.
+- **Means**: a volume more than half full will be full within three days, at the pace of the last
+  six hours and of the last day.
 - **Confirm**: the dashboard `libredi-host.json`, or `check-storage.sh` an hour apart.
 - **Do**: find what grows: a partner sending much more, retention not purging, a loop of
   duplicates. Then as [LibrediStorageFilling](#libredistoragefilling).
@@ -359,7 +515,9 @@ needs someone now, even at night; `warning` the same day.
 
 ### LibrediHostDiskFilling
 
-- **Means**: a disk of the machine is more than 85 % full (Docker's own files count too).
+- **Means**: a disk of the machine is more than 85 % full (Docker's own files count too). Only with
+  a node_exporter of your own that reads the disks: that of `compose.monitoring.yaml` does not, and
+  the volume `database` of [LibrediStorageFilling](#libredistoragefilling) is on Docker's disk.
 - **Confirm**: `df -h`; `docker system df`.
 - **Do**: [storage](operations.md#storage); remove unused images (`docker image prune`), never
   volumes: they hold the database and the SFTP gateway's keys.
@@ -422,7 +580,8 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 
 ### LibrediPostgresLongTransaction
 
-- **Means**: a transaction has run for more than 15 minutes: it holds locks and stops vacuum.
+- **Means**: a transaction has run for more than 15 minutes: it holds locks and stops vacuum. The
+  dump of the nightly backup is not counted.
 - **Confirm**: the query of `pg_stat_activity` of [PostgreSQL](operations.md#postgresql).
 - **Do**: a job that hangs, a person's `psql` left open: `pg_cancel_backend`, then
   `pg_terminate_backend`.
@@ -451,7 +610,8 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 
 ### LibrediPostgresDeadlocks
 
-- **Means**: PostgreSQL broke deadlocks in the last hour; each job is tried again.
+- **Means**: PostgreSQL broke more than 5 deadlocks in the last hour; each job is tried again. A
+  few are harmless, and raise nothing.
 - **Confirm**: `docker compose logs postgres | grep -i deadlock`: the statements.
-- **Do**: a few are harmless; many are a bug: report them with the statements.
-- **Resolved when**: an hour passes without one.
+- **Do**: many are a bug: report them with the statements.
+- **Resolved when**: an hour passes with 5 or fewer.
