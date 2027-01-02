@@ -96,6 +96,9 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
 
+The translator adds the ones of its workers and of the limits that documents reach
+([translator](translator.md#starting-stopping-and-failing)).
+
 The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
 set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
 

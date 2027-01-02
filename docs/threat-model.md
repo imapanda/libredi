@@ -338,7 +338,7 @@ on `main` but its test partner (#342).
 | T | A CSV written for the ERP runs as a formula when a person opens it in a spreadsheet | `formulaGuard` of each CSV format (#352): an apostrophe in front by default, or the document refused, or `none` for an ERP without a spreadsheet. The XML writer escapes every value, and nothing in Libredi reads XML, so there are no external entities | |
 | I | A mapping reads what it should not | Runs in the sandbox without network, file system or database, which Node.js refuses to its process too; the service has no database access | |
 | I | Any holder of a file's hash can read it through the translator | The translator is on the internal network only | Scope archive references to an environment (#671) |
-| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381) | |
+| D | A mapping or a file exhausts CPU or memory | Sandbox limits, values and output bounded as JSON (#236), memory budgets of the parser; workers in child processes (#247), by default in the translator (#381), whose time and whole memory are limited from outside; the service itself never reads a document; the flows take turns, and a call waits for a bounded time ([translator](translator.md#what-a-document-cannot-do)) | |
 | E | A mapping escapes the sandbox | No `$eval`, JSONata looks up own properties only; an audit found no escape (#231 to #234); a child process also contains an engine bug (#247, #381): it has no environment, and may open no file, connection or process | |
 
 ### `mcp` and the local MCP server
