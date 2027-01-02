@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit, audited, recordChange } from "../audit/log.ts";
 import { roleAllows } from "../auth/roles.ts";
-import { SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
+import { MAPPING_VERSION_BYTES, SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
 import { maskedSettings } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
@@ -95,9 +95,7 @@ const VersionsQuery = z.strictObject({
     .optional(),
 });
 
-/** A mapping version, with its fixtures, can be larger than an ordinary request. */
-const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
-/** The same as a file in YAML, which takes much more memory to read than JSON. */
+/** A mapping file in YAML, which takes much more memory to read than JSON. */
 const MAPPING_FILE_BYTES = 1024 * 1024;
 
 /** A mapping file larger than {@link MAPPING_FILE_BYTES} (HTTP 413). */
@@ -316,6 +314,7 @@ export function registerConfigurationRoutes(
       "/mappings/:id/versions",
       {
         config: write,
+        // A mapping version, with its fixtures, can be larger than an ordinary request.
         bodyLimit: MAPPING_VERSION_BYTES,
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
       },
