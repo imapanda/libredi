@@ -281,7 +281,9 @@ one place, per environment.
 ## Testing and reviewing
 
 - `libredi test <mapping>` runs every fixture in the sandbox and shows each difference with its
-  path ([CLI](../packages/cli/README.md#libredi-test)); the local MCP server has the same tool,
+  path and the line of its expression, and, when an expression fails, what it read, what that gave
+  and what to change ([CLI](../packages/cli/README.md#libredi-test), [errors of a
+  mapping](validation-errors.md#errors-of-a-mapping)); the local MCP server has the same tool,
   `test_mapping` ([Local MCP server](mcp-local.md)). A fixture also fails (`FIXTURE_INVALID`)
   when its canonical side is not a valid canonical document, or when the input of an inbound
   EDIFACT mapping holds a value that is not text, which no message gives; the promotion gate

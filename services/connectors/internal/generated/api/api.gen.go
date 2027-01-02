@@ -1437,8 +1437,12 @@ type MappingRunInput struct {
 type MappingRunResult struct {
 	DurationMs int `json:"durationMs"`
 	Error      *struct {
-		Code    string  `json:"code"`
-		Field   *string `json:"field"`
+		Code  string  `json:"code"`
+		Field *string `json:"field"`
+
+		// Limit The limit that the run reached, when that is why it stopped: `timeoutMs`,
+		// `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+		Limit   *string `json:"limit,omitempty"`
 		Message string  `json:"message"`
 	} `json:"error"`
 	Ok     bool                    `json:"ok"`
