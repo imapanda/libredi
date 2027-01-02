@@ -519,6 +519,10 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
+**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
+partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
+below does it, alone.
+
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
 each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
@@ -538,11 +542,12 @@ What a delivery sent twice does depends on the endpoint:
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
-after their control reference) means that something else writes those names in that folder, usually
-another partner, whose references are numbered apart: set `fileNames` to `per-message` in the
-settings of their flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)),
-then replay the message.
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
+their control reference) means that something else writes those names in that folder. Partners that
+share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
+one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
+flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
+message.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
@@ -598,6 +603,11 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
+   when its file is first read. Only a file refused before it was answered (an unknown sender, a
+   flow that could not run) is answered by its replay. When the replay accepts what the CONTRL
+   rejected, tell the partner: it may send the interchange again.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
