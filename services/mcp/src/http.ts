@@ -29,6 +29,9 @@ export interface McpHttpOptions {
   readonly trustForwarder?: (address: string) => boolean;
   /** The clock, in milliseconds; the tests set it. */
   readonly now?: () => number;
+  /** How long a body and an answer may take; BODY_MS and ANSWER_MS, but in the tests. */
+  readonly bodyMs?: number;
+  readonly answerMs?: number;
   /**
    * Told of a request the server could not answer as it meant to (a client that left in the middle
    * of its request, a failure of the server itself): the service's log. The server goes on.
@@ -141,6 +144,20 @@ export const REFUSED_TOKEN_MS = 30_000;
 export const VALID_TOKEN_MS = 60 * 60_000;
 /** Checks of known tokens of one address waiting for the api at once. */
 export const KNOWN_CHECKS_AT_ONCE = 100;
+/** Whom a request is served for, from its check to its tools. */
+class Caller {
+  readonly address: string;
+  /** Aborted when the client leaves. */
+  readonly left: AbortSignal;
+  constructor(address: string, left: AbortSignal) {
+    this.address = address;
+    this.left = left;
+  }
+}
+
+const silent = () => {};
+const QUIET = { debug: silent, info: silent, warn: silent, error: silent };
+
 /** What an API token looks like (services/api/src/auth/tokens.ts): anything else is none. */
 const TOKEN_FORM = /^libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/;
 export const REFUSALS_PER_MINUTE = 20;
@@ -253,6 +270,46 @@ class Refusals {
   }
 }
 
+/**
+ * Requests of one token, and of them all, that one replica holds at once. Each may have a body of
+ * 1.5 MiB and the answers of the api while it runs (a list of every flow, a file of 4 MiB), in the
+ * 512 MiB of its container: past these, a request is told to come back, before its body is read, and
+ * the others go on. The places of work (server.ts) are fewer, and not shared out between tokens: these
+ * also count the requests whose client is sending, or reading, and has no place of work meanwhile.
+ */
+export const AT_ONCE_PER_TOKEN = 8;
+export const AT_ONCE = 48;
+/**
+ * How long a request may keep its place for its own sake, in milliseconds: to send its body (1.5 MiB
+ * at most), and to read its answer, the time of the tool left out. A client slower than that is let go,
+ * so that none holds a place by sending or reading a byte at a time.
+ */
+export const BODY_MS = 20_000;
+export const ANSWER_MS = 60_000;
+
+class InFlight {
+  readonly #tokens = new Map<string, number>();
+  #all = 0;
+
+  /** Takes a place for a token: undefined when it has too many, or the replica has. */
+  enter(token: string): (() => void) | "token" | "replica" {
+    const mine = this.#tokens.get(token) ?? 0;
+    if (mine >= AT_ONCE_PER_TOKEN) return "token";
+    if (this.#all >= AT_ONCE) return "replica";
+    this.#tokens.set(token, mine + 1);
+    this.#all += 1;
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      this.#all -= 1;
+      const now = (this.#tokens.get(token) ?? 1) - 1;
+      if (now === 0) this.#tokens.delete(token);
+      else this.#tokens.set(token, now);
+    };
+  }
+}
+
 /** The methods of Streamable HTTP; any other is 405, before anything reads the request. */
 const METHODS = new Set(["GET", "POST", "DELETE"]);
 
@@ -298,6 +355,63 @@ const problem = (status: number, title: string, detail: string) => ({
   detail,
 });
 
+const SLOW = Symbol("too slow");
+
+/** What a client sends, or SLOW when it takes longer than it may. */
+async function inTime<T>(sent: Promise<T>, within: number): Promise<T | typeof SLOW> {
+  // Given up, it fails later, when its connection is closed: nobody waits for it any more.
+  sent.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  const slow = new Promise<typeof SLOW>((resolve) => {
+    timer = setTimeout(resolve, within, SLOW);
+  });
+  try {
+    return await Promise.race([sent, slow]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Gives an answer at the pace its client reads it, and cuts it when the client takes longer than it
+ * may, in all. The time a tool takes is not the client's: an answer starts before its tool has run,
+ * and a tool may run for two minutes (check_promotion).
+ */
+export async function relay(
+  body: ReadableStream<Uint8Array>,
+  response: ServerResponse,
+  within: number,
+): Promise<void> {
+  const cut = new AbortController();
+  let left = within;
+  let since = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const reading = () => {
+    since = performance.now();
+    timer = setTimeout(() => cut.abort(), left);
+  };
+  const waiting = () => {
+    clearTimeout(timer);
+    left -= performance.now() - since;
+  };
+  async function* timed(chunks: AsyncIterable<Uint8Array>) {
+    for await (const chunk of chunks) {
+      // Until the next one is asked for: the client has read enough of this one.
+      reading();
+      yield chunk;
+      waiting();
+    }
+    // What is left on the way, until it is all gone.
+    reading();
+  }
+  try {
+    const source = Readable.fromWeb(body as NodeReadableStream<Uint8Array>);
+    await pipeline(source, timed, response, { signal: cut.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
   // A request that says it is over the limit is refused before a byte of it is held.
   const declared = Number(request.headers["content-length"]);
@@ -325,6 +439,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const now = options.now ?? Date.now;
   const refusals = new Refusals();
+  const inFlight = new InFlight();
   // Every call says whose it is: the api counts requests by client address, and believes this
   // header from the private network. Without it, every client of the MCP server would share one
   // address, and one of them at the api's limit would stop them all.
@@ -338,18 +453,38 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     };
   // The client of one tool says the call comes from the MCP server, and from which tool: the api
   // records each such call in its audit log, under the caller's token.
-  const toolClient = (token: string, address: string) => (tool: string) =>
-    createApiClient({
-      baseUrl: options.apiUrl,
-      token,
-      timeoutMs: API_TIMEOUT_MS,
-      fetch: fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool }),
-    });
-  const handler = createMcpHandler(({ authInfo }) =>
-    createTools(
-      toolClient(authInfo?.token ?? "", String(authInfo?.extra?.["clientAddress"] ?? "")),
-      options.onError,
-    ),
+  const toolClient = (token: string, { address, left }: Caller) => {
+    return (tool: string) => {
+      const send = fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool });
+      return createApiClient({
+        baseUrl: options.apiUrl,
+        token,
+        timeoutMs: API_TIMEOUT_MS,
+        // A client that leaves is waited for by nobody: what is asked for it stops.
+        fetch: (input, init) =>
+          send(input, {
+            ...init,
+            signal: init?.signal ? AbortSignal.any([init.signal, left]) : left,
+          }),
+      });
+    };
+  };
+  const handler = createMcpHandler(
+    ({ authInfo }) => {
+      const caller = authInfo?.extra?.["caller"];
+      if (authInfo === undefined || !(caller instanceof Caller)) {
+        throw new Error("a request without its caller");
+      }
+      return createTools(toolClient(authInfo.token, caller), options.onError);
+    },
+    {
+      ...(options.onError === undefined ? {} : { onerror: options.onError }),
+      // What the SDK writes goes to the log of the service, as its errors do, and not to the
+      // console, where it would be no line of that log and may quote a request (ADR 14).
+      logger: QUIET,
+      // The tools do not change while the service runs: no client waits for news of them.
+      maxSubscriptions: 0,
+    },
   );
   const health = { status: "ok", service: options.service };
   const allowedOrigins = [...(options.allowedOrigins ?? [])];
@@ -469,6 +604,19 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         problem(429, "Too Many Requests", `${why} Retry in ${seconds} seconds.`),
         { "content-type": "application/problem+json", "retry-after": String(seconds) },
       );
+    /** In the words of the refusals before this handler (server.ts): nothing was done, retry. */
+    const overloaded = (refusal: Parameters<typeof refusalOf>[0]) => {
+      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+      sendJson(
+        response,
+        503,
+        { ...problem(503, "Service Unavailable", detail), code },
+        {
+          "content-type": "application/problem+json",
+          "retry-after": String(retryAfterSeconds),
+        },
+      );
+    };
     // Not even the form of a token: refused here, neither asked to the api nor counted.
     if (!TOKEN_FORM.test(token)) {
       unauthorized();
@@ -536,10 +684,36 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       refusals.end(address, known);
     }
 
-    // A client that sends its body slowly has no place meanwhile (server.ts), and then goes ahead of
-    // the requests that have had none.
+    // Gone while its token was checked: nothing to answer, and its connection closes only once.
+    if (left.signal.aborted) return;
+    const place = inFlight.enter(token);
+    if (typeof place !== "function") {
+      if (place === "token") {
+        limited(1, `More than ${AT_ONCE_PER_TOKEN} requests of this token are running.`);
+      } else {
+        overloaded("full");
+      }
+      return;
+    }
+    // Once, however the request ends: answered, failed, or its client gone.
+    response.once("close", place);
+
+    // A client that sends its body slowly has no place of work meanwhile (server.ts), and then goes
+    // ahead of the requests that have had none.
     if (!request.complete) yieldPlace(request);
-    const body = request.method === "POST" ? await readBody(request) : undefined;
+    const body =
+      request.method === "POST"
+        ? await inTime(readBody(request), options.bodyMs ?? BODY_MS)
+        : undefined;
+    if (body === SLOW) {
+      sendJson(
+        response,
+        408,
+        problem(408, "Request Timeout", "The body of the request did not arrive in time."),
+        { "content-type": "application/problem+json", connection: "close" },
+      );
+      return;
+    }
     if (request.method === "POST" && body === undefined) {
       sendJson(
         response,
@@ -549,25 +723,15 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           "Payload Too Large",
           "A request is at most 1.5 MiB: a sample of 1 MiB, as base64.",
         ),
-        {
-          "content-type": "application/problem+json",
-        },
+        // What is left of the body is not read.
+        { "content-type": "application/problem+json", connection: "close" },
       );
       return;
     }
     const refusal = await retakePlace(request);
     if (refusal === "left") return;
     if (refusal !== undefined) {
-      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
-      sendJson(
-        response,
-        503,
-        { ...problem(503, "Service Unavailable", detail), code },
-        {
-          "content-type": "application/problem+json",
-          "retry-after": String(retryAfterSeconds),
-        },
-      );
+      overloaded(refusal);
       return;
     }
     const headers = new Headers();
@@ -591,7 +755,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           token,
           clientId: "libredi-api-token",
           scopes: [],
-          extra: { clientAddress: address },
+          extra: { caller: new Caller(address, left.signal) },
         },
       },
     );
@@ -603,8 +767,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // A JSON answer is ready: reading it takes no place. An event stream is the tool at work.
     if (!/^text\/event-stream\b/.test(answer.headers.get("content-type") ?? ""))
       yieldPlace(request);
-    // At the pace the client reads it; a client that leaves ends it (and the error is the catch's).
-    await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response);
+    // A client that leaves, or reads too slowly, ends it (and the error is the catch's).
+    await relay(answer.body, response, options.answerMs ?? ANSWER_MS);
   }
   server.requestTimeout = 60_000;
   server.headersTimeout = 10_000;

@@ -243,10 +243,14 @@ jobs:
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
+              - 'packages/mcp-text/**'
               # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/canonical/**'
               - 'contracts/erp-formats/**'
               - 'contracts/flow/**'
               - 'contracts/mapping/**'
+              - 'contracts/overrides/**'
+              - 'docs/mapping-reference.md'
               - 'examples/onboarding/**'
               - 'services/api/**'
               - 'services/mcp/**'
@@ -328,6 +332,8 @@ jobs:
               - 'infra/postgres/**'
               - 'packages/db/**'
               - 'scripts/test-database.sh'
+              # The model of PostgreSQL of the simulation is compared with PostgreSQL there.
+              - 'packages/simulation/**'
               # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
               - 'services/api/**'
@@ -426,7 +432,7 @@ jobs:
       - name: The pages of docs/ that tests of the services keep
         run: |
           pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
-          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts
+          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts src/reference.test.ts
           pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
         run: |
@@ -793,8 +799,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..."
-      - name: Migrations, constraints and numbering, the worker and the api, on the image of infra/postgres
+      - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..." --filter "@libredi/simulation..."
+      - name: Migrations, constraints and numbering, the worker, the api and the simulation's model, on the image of infra/postgres
         run: scripts/test-database.sh
 
   compose:

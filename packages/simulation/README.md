@@ -1,0 +1,135 @@
+# simulation
+
+Deterministic simulation testing of the message pipeline. It runs the real code of the worker and
+of the api's intake, in one process, under a seeded scheduler that decides every interleaving and
+every fault, and checks that what Libredi promises still holds ([pilot exit
+criteria](../../docs/pilot-exit-criteria.md), [ADR
+12](../../docs/adr/0012-message-flow-between-services.md)): no message lost, none processed twice,
+nothing sent twice to a partner, whatever crashes and whenever.
+
+The other tests check the crashes someone thought of. This one looks for those nobody thought of. A
+run that breaks a promise gives its seed, and the same seed gives the same run on any machine.
+
+```bash
+node packages/simulation/src/main.ts --from 1 --runs 10000   # many seeds
+node packages/simulation/src/main.ts --seed 1234             # one seed, with its trace
+node packages/simulation/src/main.ts --plan '{...}'          # a failure made smaller, as printed
+pnpm --filter @libredi/simulation test                       # what the CI runs
+```
+
+`--seconds 600` bounds the time, `--failures 5` goes on after a failure. A few thousand runs take
+minutes: one is some tens of milliseconds for hours of simulated time.
+
+## How it works
+
+- **One thread of events** (`src/core/simulation.ts`). What the code awaits from outside (a
+  statement, a file, a request, a timer) is an event in virtual time. One event happens at a time,
+  and the code it wakes runs to its next wait before the following one. The order of the events is
+  the interleaving.
+- **Processes that die.** A replica's events are dropped when it is killed: its code stops where it
+  waits and never goes on, as after a `kill -9`. Its connections close, and it is started again.
+- **Decisions by address** (`src/core/dice.ts`). How long a call takes and whether it fails is
+  drawn from the seed and the name of the call (`worker-1 database COMMIT #14`), not from one
+  stream of numbers. So a failing run can lose a fault or a file and stay close to what it was,
+  which is how `src/shrink.ts` makes it small enough to read.
+- **The globals** `Date`, `setTimeout`, `performance.now`, `AbortSignal.timeout`, `Math.random`,
+  `node:crypto`'s random bytes, and the sleeps and compressions of Node.js are the run's
+  (`src/core/globals.ts`), so the code under test needs no change. Code that waits for something
+  else of the machine (a file, a thread) makes two runs of one seed differ, and the test that
+  compares them fails: wrap it there. That module is loaded before the code under test, which takes
+  some functions of Node.js as it loads.
+
+### What is real, and what is a model
+
+| Part | In a run |
+| --- | --- |
+| The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
+| The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` |
+| PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
+| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the SFTP gateway's hook and sweeper, the watcher of a drop folder. A bug of the Go code is not found here; a bug of the protocol between the services is |
+| The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
+| The partners and the ERP | Two partners and one ERP, which send files, sometimes twice or damaged, take what they receive, and acknowledge it |
+
+### The faults
+
+Each call that leaves a process can be struck by one fault: the process dies before it or right
+after it; the connection fails before it arrives or after it was done; it is refused, once or for
+minutes; it takes longer than a lease; the whole process is paused, asked to stop (SIGTERM), or has
+its clock moved; the clock of the database jumps; the database restarts. `src/core/faults.ts` lists
+them. A run has a few kinds of fault and eight faults at most, all in its first 20 minutes: every
+message must then come to its end. The run goes on for a minute after the last fault has ended, for
+what a paused process still does.
+
+### The promises
+
+| Name | What it says | When |
+| --- | --- | --- |
+| `no-orphan` | A message in progress always has a job that moves it on | each commit |
+| `lifecycle` | A message makes only the moves of `@libredi/lifecycle` | each commit |
+| `history-explains` | The state of a message changes by the moves recorded with the change; at the end they lead from its receipt to its state, and a failure has its reason | each commit, end |
+| `delivered-means-arrived` | A message is `delivered` only once all its files are at their destination | each commit |
+| `no-unexpected-error` | Every error a service meets comes from a fault of the run, or from two transactions that met: no other is hidden by a retry or a restart | each error |
+| `settles` | Everything comes to an end: no file left, no job left | end |
+| `one-message-per-file` | Each file given to Libredi is one message, whatever its sender was answered | end |
+| `processed-once` | Of the copies of a file, and of an interchange, one is processed and the others are its duplicates; each ends as it must, and a damaged file fails for its damage | end |
+| `erp-gets-each-order` | The ERP gets each order of a valid file under one name, and nothing of the others | end |
+| `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
+| `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
+| `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
+| `no-dead-letter` | No job is given up | end |
+| `no-unexplained-repeat` | A file is written a second time at its destination only once its receiver has taken the first, by the same delivery tried again after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | end |
+
+The last one is the limit of "nothing sent twice": over SFTP, a delivery whose answer is lost is
+made again, and only the receiver can tell, by the name, that it has the file already
+(`services/connectors/internal/remote/push.go`). The other checks count such a file once, and the
+report of an exploration says how many there were (`files that arrived twice`).
+
+`src/planted.test.ts` plants a bug for each of them, and checks that the simulation finds it under
+that name.
+
+## What a green run does not say
+
+- **PostgreSQL and the connectors are models.** The simulation is right about them as far as the
+  models are. `scripts/chaos-queue.sh` and `e2e/chaos.sh` kill the real services on a real
+  database.
+- **Not in the model yet:** replay, promotion and any change of configuration during a run;
+  retention; alerts and scheduled jobs; a CONTRL that comes before the delivery is known
+  ([#607](https://github.com/imapanda/libredi/issues/607)) or comes twice
+  ([#606](https://github.com/imapanda/libredi/issues/606)), or that is in a file with orders
+  ([#651](https://github.com/imapanda/libredi/issues/651)); a file uploaded over another
+  ([#661](https://github.com/imapanda/libredi/issues/661)) or sent again under the same name
+  ([#579](https://github.com/imapanda/libredi/issues/579)); production and its rules; the limits of
+  a partner.
+- **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
+  and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
+  of a drop folder, or a file read while it is being written.
+- **Short outages of what a delivery needs.** A delivery is given up within half a minute
+  ([#664](https://github.com/imapanda/libredi/issues/664)), so the archive is never out for longer
+  than half a second, and a partner's server fails one call at a time. No fault strikes the reading
+  of the archive for a partner's server, which gives the delivery up at once
+  ([#808](https://github.com/imapanda/libredi/issues/808)).
+- **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
+  volume.
+- **The faults are those of the list.** A disk that loses what it said it wrote, a network that
+  hides a dead peer for hours or a restored backup are not among them.
+
+## Teach the model
+
+The model of PostgreSQL knows the statements the services send. One it does not know stops the run,
+and the tests of this package with it: "the simulated database has no function api.X", or "does not
+know this statement". It is a few lines to write, in the pull request that adds the statement:
+
+1. **Where.** A function of the schema `api` goes to `src/postgres/functions.ts`, under its name; a
+   statement of the api's intake to `src/postgres/intake.ts`, known by a few words of it, so that a
+   change of layout changes nothing; one of the queue to `src/postgres/pgmq.ts`. A new table or
+   column goes to `src/postgres/schema.ts`.
+2. **What.** The same rows locked in the same order (`tx.lock`, with the strength PostgreSQL takes:
+   an `UPDATE` is `no key update`, a foreign key is `key share`), the same unique indexes (`tx.unique`),
+   the same errors with their codes, and `tx.between()` between two statements of a function, where
+   another transaction can commit. What nothing in a run reads can be left out, with a word on it.
+3. **Compared with PostgreSQL.** Add a step for it to `src/postgres/conformance.test.ts`, then run
+   `scripts/test-database.sh`: the stories are told to both, and the first difference is shown.
+4. **What it promises.** When the statement changes what a partner or the ERP gets, say so in
+   `src/workload.ts` (what happens outside) and `src/invariants.ts` (what must be true after it).
+
+Do not skip the tests to get past the message: what they no longer run is the whole pipeline.
