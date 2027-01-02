@@ -327,9 +327,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows of the worker", () => {
       try {
         await client.query("BEGIN");
         await client.query("SET LOCAL ROLE libredi_api");
+        // As the api replaces a mapping of a flow: removed, then added again.
+        await client.query("DELETE FROM api.flow_mappings WHERE flow_id = $1 AND position = 1", [
+          ids["flow"],
+        ]);
         await client.query(
-          "UPDATE api.flow_mappings SET mapping_version_id = $1 WHERE flow_id = $2 AND position = 1",
-          [ids["partner v2"], ids["flow"]],
+          "INSERT INTO api.flow_mappings (flow_id, position, mapping_version_id) VALUES ($1, 1, $2)",
+          [ids["flow"], ids["partner v2"]],
         );
         await client.query(
           "UPDATE api.mapping_versions SET status = 'promoted', promoted_at = now() WHERE id = $1",
