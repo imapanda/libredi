@@ -20,7 +20,7 @@ var quarantineCodes = []string{"FAILED", "REFUSED", "TOO_LARGE", mailSetAside}
 const notAllowed = "sender_not_allowed"
 
 // refusalReasons are the reasons a mail is refused for its sender (docs/connectors.md, files in).
-var refusalReasons = []string{notAllowed, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
+var refusalReasons = []string{notAllowed, email.ReasonNoSender, email.ReasonNoVerdict, email.ReasonOtherServer, email.ReasonUnreadable,
 	email.ReasonNotChecked, email.ReasonAmbiguous, email.ReasonOtherDomain, email.ReasonNoSignature,
 	email.ReasonOddSignature, email.ReasonSeveralSenders, "result_none", "result_fail", "result_policy",
 	"result_neutral", "result_temperror", "result_permerror", "result_other"}
