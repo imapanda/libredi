@@ -17,10 +17,11 @@ on:
       - ".env.example"
       - "compose.yaml"
       - "compose.images.yaml"
+      - "infra/caddy/*.caddy"
       - "infra/caddy/Caddyfile*"
-      - "infra/caddy/routes.caddy"
       - "scripts/init-env.sh"
       - "scripts/install.sh"
+      - "scripts/new-admin-token.sh"
       - "scripts/test-install.sh"
   schedule:
     - cron: "37 4 * * 1" # Mondays 04:37 UTC

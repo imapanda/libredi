@@ -63,10 +63,16 @@ flowchart LR
   severity or higher. Its one exception, three advisories of `go-jose` v3 inside the proxy with
   no fixed version, is justified in `ci.yml` and in the
   [development guide](development.md#the-reverse-proxy-image).
+- **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
+  ([versions to bump together](development.md#versions-to-bump-together)), then typecheck and tests
+  of the shared packages, including the checks of the files in `contracts/`, of the Compose files,
+  the scripts and the runbook, of the examples against the sample corpus, and the tokenizer tests
+  against `samples/`. It runs on every pull request too: its tests read nearly the whole tree.
 - **Changes** decides which of the jobs below have something to check, from the files of the
   pull request ([paths-filter](https://github.com/dorny/paths-filter)). The filtering is done
   in the jobs, not in the workflow's `paths`: a workflow that does not run never reports
-  `CI result`, and the required check would block the merge. A manual run checks everything.
+  `CI result`, and the required check would block the merge. A manual run checks everything. See
+  [Path filters](#path-filters).
 - **Fuzzing** (EDIFACT and X12 engines): property-based fuzzing of the tokenizer, parser, serializer,
   validator and CONTRL, 20,000 seeded runs of each property, when an engine changes. A manual run
   takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
@@ -76,16 +82,9 @@ flowchart LR
   time, one of 20 % about every other time) or a memory grows by more than 25 %, or when the pull
   request no longer has a metric the base has; the table goes to the summary of the run. See
   [Performance](performance.md#the-gate).
-- **Workspace**: [Biome](https://biomejs.dev/) over the whole repository, `scripts/check-pins.sh`
-  (the Node.js, pnpm, Go and Biome versions agree across the files that pin them), then
-  typecheck and tests of the shared packages, including the checks of the files in
-  `contracts/`, of the examples against the sample corpus, and the tokenizer tests against
-  `samples/`. It also runs when `docs/`, `compose*.yaml`, `infra/` or `scripts/` change: tests read
-  them, to check how the containers run and that pages such as the runbook, the
-  [permissions](permissions.md) and the limits of the [threat model](threat-model.md) say what the
-  code does.
-- **Service (api, worker, translator, mcp)**: one job per TypeScript service, run when the
-  service or a shared package changed. Typecheck, tests, build, then
+- **Service (api, worker, translator, mcp, web)**: one job per TypeScript service, run when the
+  service, a package it is built or tested with, or a file its tests read changed. Typecheck,
+  tests, build, then
   `scripts/smoke-image.sh`: build the image, run it read-only without capabilities, wait for
   its health check, check that it is not root and that `SIGTERM` stops it with exit code 0, then
   `scripts/scan-image.sh` on that same image (see "Image scan" below).
@@ -99,19 +98,38 @@ flowchart LR
   no service publishes a host port, that the proxy routes work, that the translator cannot
   reach PostgreSQL and that a message goes through a pgmq queue. It also scans the two images
   of the stack that are not services: PostgreSQL, and the reverse proxy.
-- **Observability (promtool)**: `scripts/check-observability.sh` checks the alert rules and the
-  scrape configuration of `infra/observability` with promtool, downloaded at a pinned version and
-  checksum, when they change. See [Health dashboards](health-dashboards.md#checks).
+- **Observability (promtool, amtool, compose)**: `scripts/check-observability.sh` checks the alert
+  rules and the scrape configuration of `infra/observability` with promtool, and the example
+  configuration of Alertmanager with amtool, in the images that `compose.monitoring.yaml` pins,
+  when they or those images change. See [Health dashboards](health-dashboards.md#checks).
 - **CI result** waits for all of them and fails if any failed or was cancelled. A job that
   was skipped because nothing it checks changed counts as a success.
+
+### Path filters
+
+A job with a filter runs only when a file of its filter changes, so its tests must read no other
+file: otherwise a change of that file merges green and breaks `main`, where the next pull request
+meets it ([#619](https://github.com/imapanda/libredi/pull/619) bumped the images of two Compose files,
+and neither the contract tests nor the console's, which read them, had run).
+
+So each of these jobs begins with [`keep-paths.sh`](../.github/scripts/keep-paths.sh), which takes
+out of its checkout every file that its filter does not name. A test, a build or an image that needs
+another one fails at once, in the pull request that adds the need: **name the file in the filter**,
+in the job `changes` of `ci.yml`. A test that passes when its file is absent still passes: compare
+with something that must be there. **Changes** also checks that every pattern matches a file, and that
+every job which waits for a filter keeps to it.
+
+The `paths` of the other workflows (`images.yml`, `install.yml`, `e2e.yml`, `upgrade.yml`) are chosen
+by what is worth their minutes, not by all that they read: these build every image, and run every
+week or night too.
 
 ### End to end
 
 [`e2e.yml`](../.github/workflows/e2e.yml) runs [`scripts/e2e-compose.sh`](../scripts/e2e-compose.sh)
 by hand (**Run workflow**) and every night at 02:17 UTC, and on a pull request that changes the
-suite itself, the backup scripts or the restore drill. It is not required to merge: it builds every
-image and runs the whole chain with fictitious data, about fifteen minutes, too long for each pull
-request.
+scripts of the chain (`e2e/`), the backup scripts or the restore drill. It is not required to merge:
+it builds every image and runs the whole chain with fictitious data, about fifteen minutes, too long
+for each pull request.
 
 - **#114**: an ORDERS the partner uploads over SFTP to SFTPGo becomes the expected CSV in the ERP's
   folder, and its message is `delivered`.
@@ -147,13 +165,13 @@ only, `E2E_CHAOS=500 scripts/e2e-compose.sh`.
 ### Upgrade drill
 
 [`upgrade.yml`](../.github/workflows/upgrade.yml) runs
-[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) every week, by hand (with **from**, a
-tag or a commit), and on a pull request that adds a migration. The previous release (the latest
-`v*` tag, or `6175c0b` until there is one) runs its own end-to-end test, a job waits in a queue,
-and the commit's stack starts on the same volumes and archive, after a backup. The messages and
-archive files of before must be unchanged, every migration applied, and the job that waited
-delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two versions are
-built.
+[`scripts/upgrade-drill.sh`](../scripts/upgrade-drill.sh) every week, by hand (with **from**, a tag
+or a commit), and on a pull request that adds a migration or changes a pre-upgrade check. The
+previous release (the latest `v*` tag, or `6175c0b` until there is one) runs its own end-to-end
+test, a job waits in a queue, and the commit's stack starts on the same volumes and archive, after a
+backup. The messages and archive files of before must be unchanged, every migration applied, and the
+job that waited delivered ([upgrades](upgrades.md#the-upgrade-drill)). About twenty minutes: two
+versions are built.
 
 ### Container images
 
@@ -428,10 +446,12 @@ and the differences accepted with their reasons).
 
 ### Adding a job
 
-Add the job to `ci.yml` and list it in the `needs` of `ci-result`. Branch protection only
-requires `CI result`, so the ruleset does not change. For a new service, see "One image per
-service" in the [development guide](development.md), and add its image to the matrices of
-`images.yml` and `image-scan.yml` and to `build-image.sh`. Still to come: per-service benchmarks.
+Add the job to `ci.yml` and list it in the `needs` of `ci-result`. If it runs only for some files,
+give it a filter in `changes` and `keep-paths.sh` as its first step ([path filters](#path-filters)).
+Branch protection only requires `CI result`, so the ruleset does not change. For a new service, see
+"One image per service" in the [development guide](development.md), and add its image to the
+matrices of `images.yml` and `image-scan.yml` and to `build-image.sh`. Still to come: per-service
+benchmarks.
 
 ## Conventions enforced by the workflows
 

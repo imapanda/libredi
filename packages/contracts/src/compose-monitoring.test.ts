@@ -79,13 +79,6 @@ describe("compose.monitoring.yaml", () => {
     },
   );
 
-  it("uses the version of Prometheus whose promtool checks the rules", () => {
-    const pinned = /PROMETHEUS_VERSION=(\S+)/.exec(read("scripts/check-observability.sh"))?.[1];
-    expect(overlay.services["prometheus"]?.image).toContain(`:v${pinned}@`);
-    const amtool = /ALERTMANAGER_VERSION=(\S+)/.exec(read("scripts/check-observability.sh"))?.[1];
-    expect(overlay.services["alertmanager"]?.image).toContain(`:v${amtool}@`);
-  });
-
   it("lets only Alertmanager reach the Internet, on a network of its own", () => {
     for (const [name, service] of added) {
       const open = (service.networks ?? []).filter((n) => network(n)?.internal !== true);

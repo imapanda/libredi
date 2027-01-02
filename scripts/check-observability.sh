@@ -10,24 +10,13 @@
 #
 #   scripts/check-observability.sh
 #
-# promtool and amtool come in the releases of Prometheus and Alertmanager, downloaded here at the
-# versions and with the checksums that are pinned below (those of compose.monitoring.yaml); it needs
-# `curl` and `tar`. To update one, change its version and its four checksums, taken from the
-# sha256sums.txt of the release. PROMTOOL_BIN, AMTOOL_BIN and ALERTMANAGER_BIN name tools to use
-# instead, with no download and no check of their checksums. LIBREDI_ALERTMANAGER_TEST_PORT is the
-# port Alertmanager listens on here (19093).
+# The three programs are those of the images of Prometheus and Alertmanager that
+# compose.monitoring.yaml pins by digest, copied out of them with Docker: an update of an image
+# (Dependabot) is checked with the version it brings, and there is no second pin to keep. They are
+# Linux programs: on another system, or without Docker, PROMTOOL_BIN, AMTOOL_BIN and ALERTMANAGER_BIN
+# name the programs to use. LIBREDI_ALERTMANAGER_TEST_PORT is the port Alertmanager listens on here
+# (19093).
 set -eu
-
-PROMETHEUS_VERSION=3.17.0
-PROMETHEUS_SHA256_LINUX_AMD64=9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
-PROMETHEUS_SHA256_LINUX_ARM64=149efa3659ecb9b656f49ed1c3f6527e5d069730a0f7f54e072afa8f2377ae04
-PROMETHEUS_SHA256_DARWIN_AMD64=4828ff9547ed628178fb21aa53f7325669cb131eeca77fda502e38b806578948
-PROMETHEUS_SHA256_DARWIN_ARM64=9b104a44c145964e774e03a846a81a7021afc2647410a8d486119ca72e8523df
-ALERTMANAGER_VERSION=0.35.1
-ALERTMANAGER_SHA256_LINUX_AMD64=626bb9ae4486e14044705a6d6a0394f2ad8e3bf40df918f18f15b3d3775aa069
-ALERTMANAGER_SHA256_LINUX_ARM64=780c75de6941bcb31f2663679d190c9b62a714f5de5fb1e449213b4240e1279c
-ALERTMANAGER_SHA256_DARWIN_AMD64=cf13ed90ced6bbde4d5d4ada0dfe43a71a6c12eff4065755492826468b0d396a
-ALERTMANAGER_SHA256_DARWIN_ARM64=c4d75dabccde271a4cb9d1df07386776070c0c60bc4e3e9888278067bba43455
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 config=$root/infra/observability/prometheus/prometheus.yml
@@ -38,78 +27,31 @@ normal_days=$root/infra/observability/prometheus/normal-days.test.yml
 alertmanager=$root/infra/observability/alertmanager/alertmanager.example.yml
 incidents=$root/infra/observability/alertmanager/incidents.test
 
-platform="" prometheus_sha256="" alertmanager_sha256=""
-case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)
-    platform=linux-amd64
-    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_AMD64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_AMD64
-    ;;
-  Linux-aarch64 | Linux-arm64)
-    platform=linux-arm64
-    prometheus_sha256=$PROMETHEUS_SHA256_LINUX_ARM64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_LINUX_ARM64
-    ;;
-  Darwin-x86_64)
-    platform=darwin-amd64
-    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_AMD64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_AMD64
-    ;;
-  Darwin-arm64)
-    platform=darwin-arm64
-    prometheus_sha256=$PROMETHEUS_SHA256_DARWIN_ARM64
-    alertmanager_sha256=$ALERTMANAGER_SHA256_DARWIN_ARM64
-    ;;
-esac
-
-# tool <project> <name> <version> <checksum>: the path of a tool of a release, downloaded once, with
-# the program that the project is named after.
-tool() {
-  if [ -z "$platform" ] || [ -z "$4" ]; then
-    echo "check-observability: no $1 $3 is pinned for $(uname -s) $(uname -m); set PROMTOOL_BIN and AMTOOL_BIN" >&2
+# program <image> <name>: the path of a program of the image prom/<image>, copied out of it once.
+program() {
+  image=$(sed -n "s#^ *image: \(prom/$1:v[0-9.]*@sha256:[0-9a-f]\{64\}\)\$#\1#p" "$root/compose.monitoring.yaml")
+  [ "$(printf '%s\n' "$image" | grep -c .)" -eq 1 ] || {
+    echo "check-observability: expected one image prom/$1, pinned by digest, in compose.monitoring.yaml" >&2
+    exit 1
+  }
+  [ "$(uname -s)" = Linux ] && command -v docker >/dev/null 2>&1 || {
+    echo "check-observability: $2 comes from $image, for Linux with Docker; elsewhere, set PROMTOOL_BIN, AMTOOL_BIN and ALERTMANAGER_BIN" >&2
     exit 2
-  fi
-  for needed in curl tar; do
-    command -v "$needed" >/dev/null 2>&1 || {
-      echo "check-observability: $needed is needed" >&2
-      exit 2
-    }
-  done
-  name=$1-$3.$platform
+  }
   # A folder of the user's (not a name in a shared /tmp, which another user could fill first).
-  work=${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/libredi/tools/$name
-  if [ ! -x "$work/$name/$2" ]; then
-    mkdir -p "$work"
-    curl --fail --silent --show-error --location --retry 3 --output "$work/$name.tar.gz" \
-      "https://github.com/prometheus/$1/releases/download/v$3/$name.tar.gz" >&2
-    actual=$( (sha256sum "$work/$name.tar.gz" 2>/dev/null || shasum -a 256 "$work/$name.tar.gz") | cut -d ' ' -f 1)
-    if [ "$actual" != "$4" ]; then
-      echo "check-observability: $name.tar.gz has the checksum $actual, expected $4" >&2
-      rm -f "$work/$name.tar.gz"
-      exit 1
-    fi
-    # shellcheck disable=SC2046 # two names without spaces, or one when the tool is that program
-    tar -xzf "$work/$name.tar.gz" -C "$work" $(printf '%s\n' "$name/$1" "$name/$2" | sort -u)
-    rm -f "$work/$name.tar.gz"
+  folder=${RUNNER_TEMP:-${XDG_CACHE_HOME:-$HOME/.cache}}/libredi/tools/$1-${image##*@sha256:}
+  if [ ! -x "$folder/$2" ]; then
+    mkdir -p "$folder"
+    container=$(docker create --quiet "$image")
+    docker cp --quiet "$container:/bin/$2" "$folder/$2.$$" >&2 || { docker rm "$container" >/dev/null; exit 1; }
+    docker rm "$container" >/dev/null
+    mv "$folder/$2.$$" "$folder/$2"
   fi
-  echo "$work/$name/$2"
+  echo "$folder/$2"
 }
-
-if [ -n "${PROMTOOL_BIN:-}" ]; then
-  promtool=$PROMTOOL_BIN
-else
-  promtool=$(tool prometheus promtool "$PROMETHEUS_VERSION" "$prometheus_sha256")
-fi
-if [ -n "${AMTOOL_BIN:-}" ]; then
-  amtool=$AMTOOL_BIN
-else
-  amtool=$(tool alertmanager amtool "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
-fi
-if [ -n "${ALERTMANAGER_BIN:-}" ]; then
-  alertmanager_bin=$ALERTMANAGER_BIN
-else
-  alertmanager_bin=$(tool alertmanager alertmanager "$ALERTMANAGER_VERSION" "$alertmanager_sha256")
-fi
+promtool=${PROMTOOL_BIN:-$(program prometheus promtool)}
+amtool=${AMTOOL_BIN:-$(program alertmanager amtool)}
+alertmanager_bin=${ALERTMANAGER_BIN:-$(program alertmanager alertmanager)}
 
 "$promtool" check rules "$rules"
 # The queries of the Grafana dashboards, as recording rules of a file of their own: promtool checks
