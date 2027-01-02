@@ -99,11 +99,12 @@ a message over it is reported once and goes to the error mailbox. The connectors
 connection rather than read the rest, and move the message through a new one, in the same
 poll. A message within the limit is not held either, but for the small ones (1 MiB): its header is
 read first, which tells whether its sender is allowed and checked; then the message is read to its
-end, to know that it parses and that its files can be taken; then its files go to the archive as they
-come. A message over 1 MiB is therefore asked for twice. An attachment over the endpoint's
-`maxFileBytes` sends the message to the error mailbox, reported once. The headers of a message and of
-all its parts may take 256 KiB and 5,000 lines together: over it, the message goes to the error
-mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
+end, to know that it parses and that its files can be taken; then its files go to the archive as
+they come. A message over 1 MiB is therefore asked for twice. Keep `maxMessageSize` under 50 MiB
+unless you give the connectors more memory: a server that answers in an unusual way makes them hold
+a message. An attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
+reported once. The headers of a message and of all its parts may take 256 KiB and 5,000 lines
+together: over it, the message goes to the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -115,17 +116,6 @@ memory:
 
 The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
 deep goes to the error mailbox (`MAIL_NESTED_TOO_DEEP` in the logs).
-
-What a server answers is limited too, apart from the content of files, because it is held in
-memory:
-
-- 1 MiB for the reply to a command or a greeting;
-- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
-  longer one fails the poll, or the connection test, and the folder needs sorting out at its
-  source: move the files already processed elsewhere (`poll.moveTo`).
-
-The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
-deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -383,6 +373,7 @@ A mail from a sender not allowed is marked as done, one whose sender is not auth
 | Reason | The mail | What to do when a partner's mails have it |
 | --- | --- | --- |
 | `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
+| `no_sender` | No address can be read in its From header; it goes to `errorMailbox` | The partner has to fix its mail program |
 | `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
 | `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
 | `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
@@ -417,6 +408,10 @@ mails; a refusal of the connectors or of their configuration (a token the api re
 it does not have) leaves the mail unseen, and
 each poll reports it, until it is fixed.
 
+**The first start on a mailbox that is not empty** takes every unread mail of an allowed and checked
+sender, however old: mark what was already processed as read before, or give the endpoint a mailbox
+of its own.
+
 A mailbox with many messages, or a server with trouble, does not stop the others:
 
 - a poll starts on messages for 9 minutes, oldest first, and the next one goes on from there: a
@@ -428,6 +423,8 @@ A mailbox with many messages, or a server with trouble, does not stop the others
 - when the connection drops, the poll goes on through a new one, at most 8 times, with the next
   message; the one it dropped on waits for the next poll;
 - while the intake takes its time, the connectors keep the connection to the mail server alive;
+- a message whose files were handed over, or that is refused, and that cannot be moved (`moveTo` or
+  `errorMailbox` missing, or full) stays, says so at each poll, and holds none of the others back;
 - one replica at a time reads a mailbox (a lease), and a mailbox made anew on the server (another
   `UIDVALIDITY`) starts afresh.
 

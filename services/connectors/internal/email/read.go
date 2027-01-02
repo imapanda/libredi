@@ -86,12 +86,15 @@ func readHeader(raw []byte) (mail.Header, error) {
 // readMail reads a whole mail from r as it comes, and puts its files in the archive: the first
 // maxFilesPerMail of them, while it counts them all. It holds nothing but one part's header and the
 // buffers of the parsers. An error says the mail cannot be taken, except errStore, and the errors of
-// r, which the caller knows better.
-func readMail(ctx context.Context, r io.Reader, a archive.Archive) (files []file, count int, err error) {
+// r, which the caller knows better. check sees the header before anything else is read.
+func readMail(ctx context.Context, r io.Reader, check func(mail.Header) error, a archive.Archive) (files []file, count int, err error) {
 	m := newMeter(r)
 	br := bufio.NewReader(m)
 	h, err := m.topHeader(br)
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := check(mail.Header{Header: h}); err != nil {
 		return nil, 0, err
 	}
 	entity, err := gomessage.New(h, br)

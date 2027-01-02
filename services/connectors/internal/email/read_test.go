@@ -88,7 +88,7 @@ func TestReadMailDoesNotHoldTheMail(t *testing.T) {
 	const lines = 50_000_000 / 57
 	before, most := inUse(), uint64(0)
 	files, n, err := readMail(t.Context(), io.MultiReader(strings.NewReader(oneFile), repeated(line, lines), strings.NewReader("--b--\r\n")),
-		sink{atEnd: func() { most = inUse() }})
+		anyHeader, sink{atEnd: func() { most = inUse() }})
 	if err != nil || n != 1 || files[0].size != lines*57 || files[0].name != "large.edi" {
 		t.Fatalf("%+v, %d, %v", files, n, err)
 	}
@@ -116,7 +116,7 @@ func TestReadMailBoundsTheHeaders(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			before := allocated()
-			_, _, err := readMail(t.Context(), mail, sink{})
+			_, _, err := readMail(t.Context(), mail, anyHeader, sink{})
 			if !errors.Is(err, errHeaders) {
 				t.Errorf("got %v, want %v", err, errHeaders)
 			}
@@ -133,7 +133,7 @@ func TestReadMailBoundsTheHeaders(t *testing.T) {
 			"Content-Description: %s\r\n\r\nVU5I\r\n", strings.Repeat("n", 150), i, strings.Repeat("d", 300))
 	}
 	b.WriteString("--b--\r\n")
-	if files, n, err := readMail(t.Context(), strings.NewReader(b.String()), &archive.Memory{}); err != nil || n != maxFilesPerMail || len(files) != n {
+	if files, n, err := readMail(t.Context(), strings.NewReader(b.String()), anyHeader, &archive.Memory{}); err != nil || n != maxFilesPerMail || len(files) != n {
 		t.Errorf("a hundred files: %d, %v", n, err)
 	}
 }
@@ -171,7 +171,7 @@ func TestReadMailOfOddMails(t *testing.T) {
 				mail += "--b--\r\n"
 			}
 			a := &archive.Memory{}
-			files, n, err := readMail(t.Context(), strings.NewReader(mail), a)
+			files, n, err := readMail(t.Context(), strings.NewReader(mail), anyHeader, a)
 			if c.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), c.failure) {
 					t.Fatalf("got %v, want %q", err, c.failure)
@@ -205,19 +205,18 @@ func FuzzReadMail(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, mail []byte) {
 		a := &archive.Memory{}
-		files, n, err := readMail(t.Context(), bytes.NewReader(mail), a)
+		files, n, err := readMail(t.Context(), bytes.NewReader(mail), anyHeader, a)
 		if len(files) > min(n, maxFilesPerMail) || err == nil && len(files) != min(n, maxFilesPerMail) {
 			t.Fatalf("%d files of %d, %v", len(files), n, err)
 		}
 		// A byte at a time, as a slow connection gives it.
-		again, m, err2 := readMail(t.Context(), iotest{bytes.NewReader(mail)}, a)
+		again, m, err2 := readMail(t.Context(), iotest{bytes.NewReader(mail)}, anyHeader, a)
 		if fmt.Sprint(files, n, err == nil) != fmt.Sprint(again, m, err2 == nil) {
 			t.Fatalf("%v %d %v, then %v %d %v", files, n, err, again, m, err2)
 		}
 		if h, err := readHeader(mail); err == nil {
 			_, _ = h.MessageID()
-			from, _ := sender(h)
-			_ = Allowed(from, []string{"@partner.test"})
+			from, _ := (&Poller{Config: IMAPConfig{AllowedSenders: []string{"@partner.test"}}}).sender(h)
 			if name := safeName(from + messageIDOf(h)); len(name) > maxName {
 				t.Fatalf("a name of %d bytes", len(name))
 			}
@@ -441,7 +440,7 @@ func TestIMAPPollStopsWhenNothingCanBeHandedOver(t *testing.T) {
 	offered := 0
 	p.Deliver = func(context.Context, Received) error { offered++; return errors.New("the token is refused") }
 	for poll := range 3 {
-		if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "could not be handed over") {
+		if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "3 messages in a row could not be read or handed over") {
 			t.Fatalf("poll %d: %v", poll, err)
 		}
 	}
@@ -629,7 +628,7 @@ func usual(command, unseen string) string {
 }
 
 // A message that went since the search, or that the server cannot give, costs no connection, and the
-// first not even an error.
+// first not even an error, unless the server goes on listing it.
 func TestIMAPPollOfMessagesTheServerDoesNotGive(t *testing.T) {
 	var connections atomic.Int64
 	p := scripted(t, func(n int, command string) string {
@@ -643,8 +642,89 @@ func TestIMAPPollOfMessagesTheServerDoesNotGive(t *testing.T) {
 	if len(got) != 0 || err == nil || !strings.Contains(err.Error(), "message 2: fetch the header") || strings.Contains(err.Error(), "message 1:") {
 		t.Fatalf("got %+v, %v; want the error of message 2 only", got, err)
 	}
-	if n := connections.Load(); n != 1 || len(p.failures) != 1 {
-		t.Fatalf("%d connections, remembered %v; want one of each", n, p.failures)
+	if n := connections.Load(); n != 1 {
+		t.Fatalf("%d connections, want one", n)
+	}
+	if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "message 1: the server lists the message, and does not give it") {
+		t.Fatalf("the next poll: %v; want it to say so", err)
+	}
+}
+
+// A mailbox to move messages to that is not there holds none of the others back: every file is handed
+// over, every mail is looked at, and the error says what is wrong.
+func TestIMAPPollWhenMessagesCannotBeMoved(t *testing.T) {
+	s := &mailServer{}
+	p := s.poller(t, sequence(30)...)
+	p.Config.MoveTo = "Missing"
+	got, err := p.PollOnce(t.Context())
+	if len(got) != 30 || err == nil || !strings.Contains(err.Error(), `could not be moved to "Missing", and stays`) || strings.Contains(err.Error(), "in a row") {
+		t.Fatalf("%d files, %v; want all, and why they stay", len(got), err)
+	}
+	var mails [][]byte
+	for i := range 2 * maxLeftInARow {
+		mails = append(mails, mime822("orders@partner.test", fmt.Sprintf("b%d@partner.test", i), "Content-Type: text/plain", "no file"))
+	}
+	s = &mailServer{}
+	p = s.poller(t, append(mails, order(1))...)
+	p.Config.ErrorMailbox = "Missing"
+	for poll := range 2 {
+		got, err := p.PollOnce(t.Context())
+		if len(got) != 1-poll || err == nil || !strings.Contains(err.Error(), `could not be moved to "Missing"`) {
+			t.Fatalf("poll %d: %d files, %v", poll, len(got), err)
+		}
+	}
+	// Nor do messages cut in the middle, which are moved before anything else.
+	p.cut = []imap.UID{1, 2, 3, 4}
+	s.add(t, order(2))
+	if got, _ := p.PollOnce(t.Context()); len(got) != 1 {
+		t.Fatalf("behind messages to be moved: %d files, want one", len(got))
+	}
+}
+
+// A mail whose sender cannot be read goes to the error mailbox, not with the mails of other people; and
+// an address written again as the name is read.
+func TestIMAPPollOfSendersWrittenAsProgramsDo(t *testing.T) {
+	for _, mode := range []string{AuthDMARC, AuthNone} {
+		s := &mailServer{}
+		p := s.poller(t, mailWith("Authentication-Results: "+dmarcPass("orders@partner.test")+"\n", "orders@partner.test <orders@partner.test>", "1@x",
+			"Content-Type: application/edifact; name=1.edi", "UNH"),
+			mailWith("", "orders at partner", "2@x", "Content-Type: application/edifact", "UNH"),
+			mailWith("", "other@evil.test, orders@partner.test", "3@x", "Content-Type: application/edifact", "UNH"),
+			mailWith("", "other@evil.test", "4@x", "Content-Type: application/edifact", "UNH"))
+		p.Config.RequireAuthentication = mode
+		var refused []string
+		p.Rejected = func(r Refusal) { refused = append(refused, r.Code+" "+r.Reason) }
+		got, err := p.PollOnce(t.Context())
+		if err != nil || len(got) != 1 || got[0].From != "orders@partner.test" {
+			t.Fatalf("%s: %+v, %v", mode, got, err)
+		}
+		if want := "SENDER_NOT_ALLOWED no_sender,SENDER_NOT_AUTHENTICATED several_senders,SENDER_NOT_ALLOWED "; strings.Join(refused, ",") != want || mailboxCount(t, s.user, "Errors") != 2 {
+			t.Fatalf("%s: refused %q, %d in Errors; want %q, and 2", mode, refused, mailboxCount(t, s.user, "Errors"), want)
+		}
+	}
+}
+
+// The header that was checked is the one of the message that comes: a server that gives another with it
+// has its message refused.
+func TestIMAPPollChecksTheHeaderOfTheMessageItTakes(t *testing.T) {
+	for name, header := range map[string]string{"the same": orderHeader, "another order of the fields": strings.Replace(orderHeader, "From:", "X-Added: yes\r\nFrom:", 1),
+		"another sender": strings.Replace(orderHeader, "From: orders@", "From: other@", 1), "another verdict": strings.Replace(orderHeader, "dmarc=pass", "dmarc=fail", 1)} {
+		var moves atomic.Int64
+		p := scripted(t, func(_ int, command string) string {
+			switch {
+			case strings.HasPrefix(command, "UID FETCH") && strings.Contains(command, "HEADER"):
+				return fmt.Sprintf("* 1 FETCH (UID 1 RFC822.SIZE 100 BODY[HEADER]<0> {%d}\r\n%s)\r\n", len(orderHeader), orderHeader)
+			case strings.HasPrefix(command, "UID FETCH"):
+				return fmt.Sprintf("* 1 FETCH (UID 1 BODY[] {%d}\r\n%sUNH)\r\n", len(header)+3, header)
+			case strings.HasPrefix(command, "UID MOVE"):
+				moves.Add(1)
+			}
+			return usual(command, "1")
+		})
+		got, err := p.PollOnce(t.Context())
+		if same := !strings.Contains(header, "other@") && !strings.Contains(header, "dmarc=fail"); same != (len(got) == 1 && err == nil && moves.Load() == 0) || !same && (len(got) != 0 || moves.Load() != 1) {
+			t.Errorf("%s: %d files, moved %d times, %v", name, len(got), moves.Load(), err)
+		}
 	}
 }
 
@@ -782,9 +862,13 @@ func TestSender(t *testing.T) {
 		{[]string{"Orders, North <" + a + ">"}, a, true},
 		{[]string{"Soci\xe9t\xe9 <" + a + ">"}, a, true},
 		{[]string{`"other@evil.test" <` + a + ">"}, a, true},
+		{[]string{a + " <" + a + ">"}, a, true},
+		{[]string{"other@evil.test <" + a + ">"}, a, true}, // the server's verdict is about the address
 		{[]string{a + ", other@evil.test"}, a, false},
+		{[]string{"what is this", a}, a, false},
 		{[]string{a, "other@evil.test"}, a, false},
-		{[]string{"other@evil.test, North <" + a + ">"}, "other@evil.test", false},
+		{[]string{"other@evil.test, North <" + a + ">"}, a, false},
+		{[]string{"other@evil.test, third@evil.test"}, "other@evil.test", false},
 		{[]string{"Orders, <" + a + "> <other>"}, "", false},
 		{[]string{"Orders, <" + a + "> (x)"}, "", false},
 		{[]string{"<" + strings.Repeat("a", 400) + "@partner.test>"}, "", false},
@@ -795,7 +879,8 @@ func TestSender(t *testing.T) {
 		for _, v := range slices.Backward(c.from) {
 			h.AddRaw([]byte("From: " + v + "\r\n"))
 		}
-		if got, single := sender(h); got != c.want || single != c.single {
+		p := &Poller{Config: IMAPConfig{AllowedSenders: []string{"@partner.test"}}}
+		if got, single := p.sender(h); got != c.want || single != c.single {
 			t.Errorf("%q: %q, %v; want %q, %v", c.from, got, single, c.want, c.single)
 		}
 	}
