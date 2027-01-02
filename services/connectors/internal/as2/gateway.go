@@ -166,7 +166,9 @@ func (g *Gateway) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt
 
 // Refresh loads the configuration if it changed, and gives it to the gateway. What was loaded before
 // stays in use when the database does not answer.
-func (g *Gateway) Refresh(ctx context.Context) error {
+func (g *Gateway) Refresh(ctx context.Context) (err error) {
+	// It reads the certificates of partners: a bug there does not end the service.
+	defer obs.Recovered(&err)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute) // a connection that hangs must not end the loop
 	defer cancel()
 	token, err := relayToken(g.Folders.Config)

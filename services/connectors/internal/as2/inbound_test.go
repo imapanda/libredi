@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -182,6 +183,26 @@ func TestFilesOfAnEndpointTheApiDoesNotHaveStay(t *testing.T) {
 }
 
 // A partner that sends thousands of files takes its turn.
+func TestAFileThatLeadsToABugStopsItsEndpointAlone(t *testing.T) {
+	x := newInbox(t)
+	x.receives("12", "first.edi", x.now.Add(-3*time.Minute))
+	kept := x.receives("12", "bug.edi", x.now.Add(-2*time.Minute))
+	x.receives("13", "other.edi", x.now.Add(-time.Minute))
+	x.answer = func(_ Endpoint, m Message) error {
+		if m.FileName == "bug.edi" {
+			panic("a bug")
+		}
+		return nil
+	}
+	if n := x.scan(); n != 2 || !exists(kept) {
+		t.Errorf("%d files taken, the one of the bug is kept: %v", n, exists(kept))
+	}
+	var bug *obs.PanicError
+	if len(x.failures) != 1 || !errors.As(x.failures[0], &bug) {
+		t.Errorf("failures %v, want the bug", x.failures)
+	}
+}
+
 func TestAScanIsBoundedForEachEndpoint(t *testing.T) {
 	x := newInbox(t)
 	for n := range batch + 5 {

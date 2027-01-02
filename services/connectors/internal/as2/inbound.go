@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -222,6 +223,7 @@ func (i *Inbox) stopUntil(id string, t time.Time) {
 const batch = 200
 
 func (i *Inbox) endpoint(ctx context.Context, e Endpoint) (taken int, err error) {
+	defer obs.Recovered(&err) // a file that leads to a bug stops its endpoint alone (docs/failure-modes.md)
 	folder := filepath.Join(i.Folders.inbox(), e.ID)
 	names, err := descriptions(folder, batch)
 	if err != nil {

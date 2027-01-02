@@ -129,6 +129,26 @@ func TestTheGatewayFollowsTheDatabase(t *testing.T) {
 	}
 }
 
+// brokenSource leads to a bug when it is read.
+type brokenSource struct{ *fakeSource }
+
+func (brokenSource) Load(context.Context) (Configuration, error) { panic("a bug") }
+
+func TestABugInTheConfigurationLeavesTheOneBefore(t *testing.T) {
+	g, source, _, _ := newGateway(t)
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	source.c.Revision, g.Source = "2", brokenSource{source}
+	var bug *obs.PanicError
+	if err := g.Refresh(t.Context()); !errors.As(err, &bug) {
+		t.Errorf("%v, want the bug", err)
+	}
+	if _, ok := g.Find("test", "acme-as2"); !ok {
+		t.Error("the endpoints are forgotten")
+	}
+}
+
 func TestOneReplicaWritesAtATime(t *testing.T) {
 	g, _, _, _ := newGateway(t)
 	err := lease.Hold(t.Context(), g.Leases, configLease, "r2", time.Minute, func(ctx context.Context, _ *lease.Held) error {
