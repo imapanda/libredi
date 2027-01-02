@@ -5,8 +5,8 @@
   "description": "The stock someone holds, product by product, at a moment (canonical document, version 1): a retailer to its supplier, a supplier to its retailer, a warehouse keeper to the owner of the goods.",
   "type": "object",
   "properties": {
-    "documentType": { "const": "inventoryReport" },
-    "schemaVersion": { "const": 1 },
+    "documentType": { "description": "What the document is.", "const": "inventoryReport" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
     "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
     "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
     "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
@@ -23,9 +23,18 @@
       "required": ["reporter", "recipient"],
       "additionalProperties": false
     },
-    "references": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/reference" } },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
     "notes": { "$ref": "common.schema.json#/$defs/notes" },
-    "lines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/line" } }
+    "lines": {
+      "description": "The stock, one line per product and location.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
   },
   "required": [
     "documentType",
@@ -46,7 +55,12 @@
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
         "product": { "$ref": "common.schema.json#/$defs/product" },
         "location": { "$ref": "common.schema.json#/$defs/party" },
-        "quantities": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/stock" } },
+        "quantities": {
+          "description": "The quantity of the product in each state.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/stock" }
+        },
         "notes": { "$ref": "common.schema.json#/$defs/notes" }
       },
       "required": ["lineNumber", "product", "quantities"],
@@ -58,6 +72,7 @@
       "type": "object",
       "properties": {
         "kind": {
+          "description": "The state of the stock that the quantity is about.",
           "enum": [
             "onHand",
             "available",

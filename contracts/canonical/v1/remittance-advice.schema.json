@@ -5,13 +5,14 @@
   "description": "What a payment settles: the invoices and credit notes it is for, the amount paid for each and what was deducted from it (canonical document, version 1). It announces a payment and does not make one.",
   "type": "object",
   "properties": {
-    "documentType": { "const": "remittanceAdvice" },
-    "schemaVersion": { "const": 1 },
+    "documentType": { "description": "What the document is.", "const": "remittanceAdvice" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
     "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
     "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
     "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
     "currency": { "$ref": "common.schema.json#/$defs/currency" },
     "parties": {
+      "description": "Who pays (`payer`) and who is paid (`payee`).",
       "type": "object",
       "properties": {
         "payer": { "$ref": "common.schema.json#/$defs/party" },
@@ -27,16 +28,32 @@
       "properties": {
         "date": { "$ref": "common.schema.json#/$defs/date" },
         "amount": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
-        "method": { "enum": ["creditTransfer", "directDebit", "cheque", "card", "other"] },
+        "method": {
+          "description": "How the payment is made.",
+          "enum": ["creditTransfer", "directDebit", "cheque", "card", "other"]
+        },
         "reference": { "$ref": "common.schema.json#/$defs/identifier" },
-        "payeeIban": { "type": "string", "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$" }
+        "payeeIban": {
+          "description": "The IBAN of the account that is paid.",
+          "type": "string",
+          "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
+        }
       },
       "required": ["date", "amount"],
       "additionalProperties": false
     },
-    "references": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/reference" } },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
     "notes": { "$ref": "common.schema.json#/$defs/notes" },
-    "lines": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/line" } }
+    "lines": {
+      "description": "The documents the payment settles, one line each.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
   },
   "required": [
     "documentType",
@@ -57,10 +74,14 @@
       "properties": {
         "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
         "document": {
+          "description": "The document that is settled.",
           "title": "SettledDocument",
           "type": "object",
           "properties": {
-            "kind": { "enum": ["invoice", "debitNote", "creditNote"] },
+            "kind": {
+              "description": "What the document is, which says which way its amounts go.",
+              "enum": ["invoice", "debitNote", "creditNote"]
+            },
             "number": { "$ref": "common.schema.json#/$defs/identifier" },
             "date": { "$ref": "common.schema.json#/$defs/date" }
           },
@@ -69,7 +90,11 @@
         },
         "dueAmount": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
         "paidAmount": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
-        "deductions": { "type": "array", "items": { "$ref": "#/$defs/deduction" } },
+        "deductions": {
+          "description": "What was kept back from the amount due, one entry per reason.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/deduction" }
+        },
         "notes": { "$ref": "common.schema.json#/$defs/notes" }
       },
       "required": ["lineNumber", "document", "paidAmount"],
@@ -81,6 +106,7 @@
       "type": "object",
       "properties": {
         "reason": {
+          "description": "Why the amount was kept back.",
           "enum": [
             "discount",
             "shortDelivery",

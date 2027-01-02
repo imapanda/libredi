@@ -1380,12 +1380,15 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "priceCatalogue"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "catalogueKind": {
+          "description": "`full` replaces every price and product the buyer knew, `changes` says what changes and nothing else.",
           "enum": [
             "full",
             "changes"
@@ -1423,6 +1426,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "Other documents this one is about, such as the contract.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -1432,6 +1436,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The products, one line each.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1449,6 +1454,42 @@ export const canonicalSchemas: {
         "parties",
         "lines"
       ],
+      "if": {
+        "properties": {
+          "catalogueKind": {
+            "const": "changes"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": {}
+              },
+              "required": [
+                "action"
+              ]
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": false
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": false,
       "$defs": {
         "line": {
@@ -1460,6 +1501,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/lineNumber"
             },
             "action": {
+              "description": "What happens to the product, in a catalogue of changes only.",
               "enum": [
                 "added",
                 "changed",
@@ -1480,6 +1522,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/date"
             },
             "prices": {
+              "description": "The prices of the product: one for each kind, quantity and period.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/price"
@@ -1528,6 +1571,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "kind": {
+              "description": "What the price is: net, gross, promotional, or advised to the consumer.",
               "enum": [
                 "net",
                 "gross",
@@ -1570,9 +1614,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "inventoryReport"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -1611,6 +1657,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "Other documents this one is about, such as the contract.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -1620,6 +1667,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The stock, one line per product and location.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1653,6 +1701,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/party"
             },
             "quantities": {
+              "description": "The quantity of the product in each state.",
               "type": "array",
               "minItems": 1,
               "items": {
@@ -1676,6 +1725,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "kind": {
+              "description": "The state of the stock that the quantity is about.",
               "enum": [
                 "onHand",
                 "available",
@@ -1714,9 +1764,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "salesReport"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -1761,6 +1813,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "Other documents this one is about, such as the contract.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -1770,6 +1823,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The sales, one line per product and point of sale, and per period when they are given by day.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1787,6 +1841,42 @@ export const canonicalSchemas: {
         "parties",
         "lines"
       ],
+      "if": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "contains": {
+              "type": "object",
+              "anyOf": [
+                {
+                  "properties": {
+                    "retailPrice": {}
+                  },
+                  "required": [
+                    "retailPrice"
+                  ]
+                },
+                {
+                  "properties": {
+                    "salesAmount": {}
+                  },
+                  "required": [
+                    "salesAmount"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "currency": {}
+        },
+        "required": [
+          "currency"
+        ]
+      },
       "additionalProperties": false,
       "$defs": {
         "line": {
@@ -1842,9 +1932,11 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "remittanceAdvice"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "documentFunction": {
@@ -1860,6 +1952,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/currency"
         },
         "parties": {
+          "description": "Who pays (`payer`) and who is paid (`payee`).",
           "type": "object",
           "properties": {
             "payer": {
@@ -1887,6 +1980,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unsignedDecimal"
             },
             "method": {
+              "description": "How the payment is made.",
               "enum": [
                 "creditTransfer",
                 "directDebit",
@@ -1899,6 +1993,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/identifier"
             },
             "payeeIban": {
+              "description": "The IBAN of the account that is paid.",
               "type": "string",
               "pattern": "^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$"
             }
@@ -1910,6 +2005,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "Other documents this one is about, such as the contract.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -1919,6 +2015,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The documents the payment settles, one line each.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -1947,10 +2044,12 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/lineNumber"
             },
             "document": {
+              "description": "The document that is settled.",
               "title": "SettledDocument",
               "type": "object",
               "properties": {
                 "kind": {
+                  "description": "What the document is, which says which way its amounts go.",
                   "enum": [
                     "invoice",
                     "debitNote",
@@ -1977,6 +2076,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/unsignedDecimal"
             },
             "deductions": {
+              "description": "What was kept back from the amount due, one entry per reason.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/deduction"
@@ -1999,6 +2099,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "reason": {
+              "description": "Why the amount was kept back.",
               "enum": [
                 "discount",
                 "shortDelivery",
@@ -2035,12 +2136,15 @@ export const canonicalSchemas: {
       "type": "object",
       "properties": {
         "documentType": {
+          "description": "What the document is.",
           "const": "partyInformation"
         },
         "schemaVersion": {
+          "description": "The version of this schema.",
           "const": 1
         },
         "listKind": {
+          "description": "`full` replaces every location the recipient knew of the sender, `changes` says what changes and nothing else.",
           "enum": [
             "full",
             "changes"
@@ -2070,6 +2174,7 @@ export const canonicalSchemas: {
           "additionalProperties": false
         },
         "references": {
+          "description": "Other documents this one is about, such as the contract.",
           "type": "array",
           "items": {
             "$ref": "common.schema.json#/$defs/reference"
@@ -2079,6 +2184,7 @@ export const canonicalSchemas: {
           "$ref": "common.schema.json#/$defs/notes"
         },
         "lines": {
+          "description": "The companies and locations, one line per role.",
           "type": "array",
           "minItems": 1,
           "items": {
@@ -2118,6 +2224,19 @@ export const canonicalSchemas: {
           }
         }
       },
+      "else": {
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "action": false
+              }
+            }
+          }
+        }
+      },
       "additionalProperties": false,
       "$defs": {
         "line": {
@@ -2129,6 +2248,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/lineNumber"
             },
             "action": {
+              "description": "What happens to the company or the location, in a list of changes only.",
               "enum": [
                 "added",
                 "changed",
@@ -2137,6 +2257,7 @@ export const canonicalSchemas: {
               ]
             },
             "role": {
+              "description": "What the company or the location is to the trade. The `notes` of the line say what an `other` role is.",
               "enum": [
                 "buyer",
                 "supplier",
@@ -2147,7 +2268,8 @@ export const canonicalSchemas: {
                 "payee",
                 "headOffice",
                 "warehouse",
-                "pointOfSale"
+                "pointOfSale",
+                "other"
               ]
             },
             "party": {
@@ -2163,6 +2285,7 @@ export const canonicalSchemas: {
               "$ref": "common.schema.json#/$defs/date"
             },
             "contacts": {
+              "description": "Whom to reach there, one entry per purpose.",
               "type": "array",
               "items": {
                 "$ref": "#/$defs/contact"
@@ -2185,6 +2308,7 @@ export const canonicalSchemas: {
           "type": "object",
           "properties": {
             "purpose": {
+              "description": "What the contact is for.",
               "enum": [
                 "orders",
                 "deliveries",

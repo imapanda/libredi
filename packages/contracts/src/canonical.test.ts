@@ -321,7 +321,7 @@ describe("canonical documents, version 1", () => {
     });
     it.each([
       ["an unknown kind of catalogue", "catalogueKind", "partial"],
-      ["an unknown action", "lines.0.action", "cancelled"],
+      ["an action in a full catalogue", "lines.0.action", "added"],
       ["an unknown kind of price", "lines.0.prices.0.kind", "average"],
       ["a price without its amount", "lines.0.prices.0.amount", undefined],
       ["a negative price", "lines.0.prices.0.amount", "-1.00"],
@@ -329,6 +329,16 @@ describe("canonical documents, version 1", () => {
       ["ordering conditions that say nothing", "lines.0.ordering", {}],
     ])("rejects %s", (_label, path, value) => {
       expect(validate("priceCatalogue", edit("priceCatalogue", path, value))).toBe(false);
+    });
+    it("asks for a known action of each line in a catalogue of changes", () => {
+      const changes = edit("priceCatalogue", "catalogueKind", "changes") as { lines: object[] };
+      expect(validate("priceCatalogue", changes)).toBe(false);
+      const withAction = (action: string) => ({
+        ...changes,
+        lines: changes.lines.map((line) => ({ ...line, action })),
+      });
+      expect(validate("priceCatalogue", withAction("withdrawn"))).toBe(true);
+      expect(validate("priceCatalogue", withAction("cancelled"))).toBe(false);
     });
   });
 
@@ -350,6 +360,18 @@ describe("canonical documents, version 1", () => {
     it("accepts a correction of sales reported before", () => {
       const document = edit("salesReport", "lines.0.soldQuantity.value", "-2");
       expect(validate("salesReport", document)).toBe(true);
+    });
+    it("asks for the currency as soon as a line has a price or an amount", () => {
+      const without = edit("salesReport", "currency") as { lines: object[] };
+      expect(validate("salesReport", without)).toBe(false);
+      const lines = without.lines.map((line) => ({
+        ...line,
+        retailPrice: undefined,
+        salesAmount: undefined,
+      }));
+      // Through JSON, so that what is undefined is not there at all.
+      const quantitiesOnly = JSON.parse(JSON.stringify({ ...without, lines }));
+      expect(validate("salesReport", quantitiesOnly)).toBe(true);
     });
     it.each([
       ["a negative return", "lines.0.returnedQuantity.value", "-1"],
@@ -383,13 +405,15 @@ describe("canonical documents, version 1", () => {
     it("asks for the action of each line in a list of changes, and only there", () => {
       const changes = edit("partyInformation", "listKind", "changes") as { lines: object[] };
       expect(validate("partyInformation", changes)).toBe(false);
+      const unknown = changes.lines.map((line) => ({ ...line, action: "deleted" }));
+      expect(validate("partyInformation", { ...changes, lines: unknown })).toBe(false);
       const lines = changes.lines.map((line) => ({ ...line, action: "changed" }));
       expect(validate("partyInformation", { ...changes, lines })).toBe(true);
+      expect(validate("partyInformation", { ...changes, lines, listKind: "full" })).toBe(false);
     });
     it.each([
       ["a line without its party", "lines.0.party", undefined],
       ["an unknown role", "lines.0.role", "notify"],
-      ["an unknown action", "lines.0.action", "deleted"],
       ["an unknown purpose of a contact", "lines.0.contacts.0.purpose", "sales"],
       ["a contact that says nothing", "lines.0.contacts.0", {}],
       ["a parent that is not a GLN", "lines.1.parentGln", "RETAIL"],

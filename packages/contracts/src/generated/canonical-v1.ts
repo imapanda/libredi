@@ -496,8 +496,17 @@ export interface OrderChangeLine {
  * The products a supplier sells to a buyer, with their prices and ordering conditions (canonical document, version 1). `catalogueKind` says whether it replaces what the buyer knew (`full`) or only says what changes (`changes`).
  */
 export interface PriceCatalogue {
+  /**
+   * What the document is.
+   */
   documentType: "priceCatalogue";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
+  /**
+   * `full` replaces every price and product the buyer knew, `changes` says what changes and nothing else.
+   */
   catalogueKind: "full" | "changes";
   documentNumber: Identifier;
   issueDate: Moment;
@@ -511,9 +520,14 @@ export interface PriceCatalogue {
     supplier: Party;
     buyer?: Party;
   };
+  /**
+   * Other documents this one is about, such as the contract.
+   */
   references?: Reference[];
   notes?: Notes;
   /**
+   * The products, one line each.
+   *
    * @minItems 1
    */
   lines: [CatalogueLine, ...CatalogueLine[]];
@@ -523,11 +537,17 @@ export interface PriceCatalogue {
  */
 export interface CatalogueLine {
   lineNumber: LineNumber;
+  /**
+   * What happens to the product, in a catalogue of changes only.
+   */
   action?: "added" | "changed" | "withdrawn" | "unchanged";
   product: Product;
   brand?: Text;
   validFrom?: CalendarDate;
   validTo?: CalendarDate;
+  /**
+   * The prices of the product: one for each kind, quantity and period.
+   */
   prices?: CataloguePrice[];
   tax?: Tax;
   ordering?: OrderingConditions;
@@ -540,6 +560,9 @@ export interface CatalogueLine {
  * A price of `basisQuantity` units (one when absent) in the currency of the catalogue: `net` is what the buyer pays before tax, `gross` the price before its discounts, `promotional` a net price for a time, `suggestedRetail` the price advised to the consumer, tax included. `minimumQuantity` is the quantity from which it applies.
  */
 export interface CataloguePrice {
+  /**
+   * What the price is: net, gross, promotional, or advised to the consumer.
+   */
   kind: "net" | "gross" | "promotional" | "suggestedRetail";
   amount: UnsignedDecimal;
   basisQuantity?: UnsignedDecimal;
@@ -559,7 +582,13 @@ export interface OrderingConditions {
  * The stock someone holds, product by product, at a moment (canonical document, version 1): a retailer to its supplier, a supplier to its retailer, a warehouse keeper to the owner of the goods.
  */
 export interface InventoryReport {
+  /**
+   * What the document is.
+   */
   documentType: "inventoryReport";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
   documentFunction?: DocumentFunction;
   documentNumber: Identifier;
@@ -574,9 +603,14 @@ export interface InventoryReport {
     supplier?: Party;
     buyer?: Party;
   };
+  /**
+   * Other documents this one is about, such as the contract.
+   */
   references?: Reference[];
   notes?: Notes;
   /**
+   * The stock, one line per product and location.
+   *
    * @minItems 1
    */
   lines: [InventoryLine, ...InventoryLine[]];
@@ -589,6 +623,8 @@ export interface InventoryLine {
   product: Product;
   location?: Party;
   /**
+   * The quantity of the product in each state.
+   *
    * @minItems 1
    */
   quantities: [StockQuantity, ...StockQuantity[]];
@@ -598,6 +634,9 @@ export interface InventoryLine {
  * A quantity of the product in one state; a state comes several times when it is given by batch. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.
  */
 export interface StockQuantity {
+  /**
+   * The state of the stock that the quantity is about.
+   */
   kind:
     | "onHand"
     | "available"
@@ -616,7 +655,13 @@ export interface StockQuantity {
  * What was sold over a period, by point of sale and product (canonical document, version 1).
  */
 export interface SalesReport {
+  /**
+   * What the document is.
+   */
   documentType: "salesReport";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
   documentFunction?: DocumentFunction;
   documentNumber: Identifier;
@@ -633,9 +678,14 @@ export interface SalesReport {
     supplier?: Party;
     buyer?: Party;
   };
+  /**
+   * Other documents this one is about, such as the contract.
+   */
   references?: Reference[];
   notes?: Notes;
   /**
+   * The sales, one line per product and point of sale, and per period when they are given by day.
+   *
    * @minItems 1
    */
   lines: [SalesLine, ...SalesLine[]];
@@ -659,20 +709,34 @@ export interface SalesLine {
  * What a payment settles: the invoices and credit notes it is for, the amount paid for each and what was deducted from it (canonical document, version 1). It announces a payment and does not make one.
  */
 export interface RemittanceAdvice {
+  /**
+   * What the document is.
+   */
   documentType: "remittanceAdvice";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
   documentFunction?: DocumentFunction;
   documentNumber: Identifier;
   issueDate: Moment;
   currency: CurrencyCode;
+  /**
+   * Who pays (`payer`) and who is paid (`payee`).
+   */
   parties: {
     payer: Party;
     payee: Party;
   };
   payment: RemittedPayment;
+  /**
+   * Other documents this one is about, such as the contract.
+   */
   references?: Reference[];
   notes?: Notes;
   /**
+   * The documents the payment settles, one line each.
+   *
    * @minItems 1
    */
   lines: [RemittanceLine, ...RemittanceLine[]];
@@ -683,8 +747,14 @@ export interface RemittanceAdvice {
 export interface RemittedPayment {
   date: CalendarDate;
   amount: UnsignedDecimal;
+  /**
+   * How the payment is made.
+   */
   method?: "creditTransfer" | "directDebit" | "cheque" | "card" | "other";
   reference?: Identifier;
+  /**
+   * The IBAN of the account that is paid.
+   */
   payeeIban?: string;
 }
 /**
@@ -695,10 +765,19 @@ export interface RemittanceLine {
   document: SettledDocument;
   dueAmount?: UnsignedDecimal;
   paidAmount: UnsignedDecimal;
+  /**
+   * What was kept back from the amount due, one entry per reason.
+   */
   deductions?: Deduction[];
   notes?: Notes;
 }
+/**
+ * The document that is settled.
+ */
 export interface SettledDocument {
+  /**
+   * What the document is, which says which way its amounts go.
+   */
   kind: "invoice" | "debitNote" | "creditNote";
   number: Identifier;
   date?: CalendarDate;
@@ -707,6 +786,9 @@ export interface SettledDocument {
  * An amount the payer keeps back from a document, and why. `note` says what an `other` reason is.
  */
 export interface Deduction {
+  /**
+   * Why the amount was kept back.
+   */
   reason:
     | "discount"
     | "shortDelivery"
@@ -725,8 +807,17 @@ export interface Deduction {
  * The companies and locations one side of a trade tells the other about: where to deliver, whom to invoice, whom to call (canonical document, version 1). `listKind` says whether it replaces what the recipient knew of the sender (`full`) or only says what changes (`changes`).
  */
 export interface PartyInformation {
+  /**
+   * What the document is.
+   */
   documentType: "partyInformation";
+  /**
+   * The version of this schema.
+   */
   schemaVersion: 1;
+  /**
+   * `full` replaces every location the recipient knew of the sender, `changes` says what changes and nothing else.
+   */
   listKind: "full" | "changes";
   documentNumber: Identifier;
   issueDate: Moment;
@@ -737,9 +828,14 @@ export interface PartyInformation {
     sender: Party;
     recipient: Party;
   };
+  /**
+   * Other documents this one is about, such as the contract.
+   */
   references?: Reference[];
   notes?: Notes;
   /**
+   * The companies and locations, one line per role.
+   *
    * @minItems 1
    */
   lines: [PartyLine, ...PartyLine[]];
@@ -749,7 +845,13 @@ export interface PartyInformation {
  */
 export interface PartyLine {
   lineNumber: LineNumber;
+  /**
+   * What happens to the company or the location, in a list of changes only.
+   */
   action?: "added" | "changed" | "removed" | "unchanged";
+  /**
+   * What the company or the location is to the trade. The `notes` of the line say what an `other` role is.
+   */
   role:
     | "buyer"
     | "supplier"
@@ -760,11 +862,15 @@ export interface PartyLine {
     | "payee"
     | "headOffice"
     | "warehouse"
-    | "pointOfSale";
+    | "pointOfSale"
+    | "other";
   party: Party;
   parentGln?: Gln;
   validFrom?: CalendarDate;
   validTo?: CalendarDate;
+  /**
+   * Whom to reach there, one entry per purpose.
+   */
   contacts?: Contact[];
   notes?: Notes;
 }
@@ -772,6 +878,9 @@ export interface PartyLine {
  * Whom to reach about what: a service rather than a person wherever one exists, since the name of a person is personal data.
  */
 export interface Contact {
+  /**
+   * What the contact is for.
+   */
   purpose?: "orders" | "deliveries" | "invoices" | "payments" | "edi" | "other";
   name?: Text;
   phone?: Identifier;
