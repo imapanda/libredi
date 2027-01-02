@@ -1,6 +1,7 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { ChangedSinceNotice, useRecord } from "../../changed-since.tsx";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
@@ -50,6 +51,27 @@ export function toUpdate(form: {
   };
 }
 
+/** What the form holds for these settings. */
+const formOf = (settings: Settings) => ({
+  failed: settings.failed,
+  stuck: String(settings.stuckAfterMinutes ?? ""),
+  acknowledgement: String(settings.acknowledgementWithinMinutes ?? ""),
+  consoleUrl: settings.consoleUrl,
+  channels: settings.channels.map(
+    (channel): ChannelDraft =>
+      channel.type === "email"
+        ? { type: "email", to: channel.to.join("\n"), endpoint: channel.endpoint }
+        : { type: "webhook", url: channel.url, endpoint: channel.endpoint },
+  ),
+});
+const LABELS = {
+  failed: "alerts.failed",
+  stuck: "alerts.stuck",
+  acknowledgement: "alerts.acknowledgement",
+  consoleUrl: "alerts.consoleUrl",
+  channels: "alerts.channels",
+} as const;
+
 /**
  * The alert settings of an environment, for an administrator to change (#548): saved through the
  * api, they are what the worker's sweeps use from the next minute, instead of the file's. Each
@@ -70,30 +92,46 @@ export function AlertSettingsForm({
   const { api } = useSession();
   const queryClient = useQueryClient();
   const id = useId();
-  const [failed, setFailed] = useState(settings.failed);
-  const [stuck, setStuck] = useState(String(settings.stuckAfterMinutes ?? ""));
-  const [acknowledgement, setAcknowledgement] = useState(
-    String(settings.acknowledgementWithinMinutes ?? ""),
-  );
-  const [consoleUrl, setConsoleUrl] = useState(settings.consoleUrl);
-  const [channels, setChannels] = useState<ChannelDraft[]>(
-    settings.channels.map((channel) =>
-      channel.type === "email"
-        ? { type: "email", to: channel.to.join("\n"), endpoint: channel.endpoint }
-        : { type: "webhook", url: channel.url, endpoint: channel.endpoint },
-    ),
-  );
+  const [opened] = useState(() => formOf(settings));
+  const [failed, setFailed] = useState(opened.failed);
+  const [stuck, setStuck] = useState(opened.stuck);
+  const [acknowledgement, setAcknowledgement] = useState(opened.acknowledgement);
+  const [consoleUrl, setConsoleUrl] = useState(opened.consoleUrl);
+  const [channels, setChannels] = useState<ChannelDraft[]>([...opened.channels]);
 
   const held = { failed, stuck, acknowledgement, consoleUrl, channels };
   const keep = useFormGuard(held);
+  const {
+    record,
+    changed,
+    onRefused,
+    onSaved: recordSaved,
+  } = useRecord(settings, {
+    held,
+    heldOf: formOf,
+    read: () =>
+      queryClient.fetchQuery({
+        queryKey: ["alert-settings", environment],
+        queryFn: () => api.getAlertSettings({ params: { environment } }),
+      }),
+    take: (next) => {
+      setFailed(next.failed);
+      setStuck(next.stuck);
+      setAcknowledgement(next.acknowledgement);
+      setConsoleUrl(next.consoleUrl);
+      setChannels([...next.channels]);
+    },
+  });
 
   const save = useMutation({
     mutationFn: () =>
       api.saveAlertSettings({
         params: { environment },
-        body: toUpdate(held),
+        body: { ...toUpdate(held), expectedSavedAt: record.savedAt },
       }),
+    onError: (error) => onRefused(error),
     onSuccess: (data) => {
+      recordSaved(data);
       queryClient.setQueryData(["alert-settings", environment], data);
       void queryClient.invalidateQueries({ queryKey: ["alert-incidents", environment] });
       onSaved(true);
@@ -285,9 +323,30 @@ export function AlertSettingsForm({
         </div>
       </fieldset>
 
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="alerts.saveError" />
+        ) : (
+          <ChangedSinceNotice
+            changed={changed}
+            labelOf={(field) => t(LABELS[field])}
+            textOf={(field, now) =>
+              field === "channels"
+                ? now.channels
+                    .map(({ endpoint, ...channel }) =>
+                      channel.type === "email"
+                        ? t("alerts.saved.email", { to: channel.to, endpoint })
+                        : t("alerts.saved.webhook", { url: channel.url, endpoint }),
+                    )
+                    .join(", ") || t("changed.none")
+                : field === "failed"
+                  ? t(now.failed ? "alerts.saved.yes" : "alerts.saved.no")
+                  : now[field] || t("changed.none")
+            }
+          />
+        ))}
+      {test.isError && <ProblemMessage error={test.error} message="alerts.testError" />}
       <div aria-live="polite">
-        {save.isError && <ProblemMessage error={save.error} message="alerts.saveError" />}
-        {test.isError && <ProblemMessage error={test.error} message="alerts.testError" />}
         {test.isSuccess && <p>{t("alerts.testSent", { channels: String(test.data.channels) })}</p>}
       </div>
       <div className="row">

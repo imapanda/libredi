@@ -62,6 +62,8 @@ export const endpointsFr: EndpointsMessages = {
   "endpointForm.no": "Non",
   "endpointForm.problem.secret":
     "Le paramètre «\u00A0{name}\u00A0» contient la valeur d’un secret\u00A0: retirez cette valeur et donnez plutôt le nom du secret.",
+  "endpointForm.problem.address":
+    "Le paramètre «\u00A0{name}\u00A0» est une adresse qui contient un mot de passe ou un utilisateur\u00A0: retirez-les, et donnez le nom du secret dans un paramètre à part.",
   "endpointForm.problem.secretName": "Donnez le nom du secret du paramètre «\u00A0{name}\u00A0».",
   "endpointForm.problem.number": "Le paramètre «\u00A0{name}\u00A0» attend un nombre.",
   "endpointForm.problem.json": "Le paramètre «\u00A0{name}\u00A0» n’est pas du JSON valide.",

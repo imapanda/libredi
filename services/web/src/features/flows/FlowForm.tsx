@@ -1,7 +1,8 @@
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { changesOf } from "../../changes.ts";
+import { ChangedSinceNotice, useRecord } from "../../changed-since.tsx";
+import { canonical, changesOf } from "../../changes.ts";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
@@ -81,6 +82,9 @@ function Chain({
                 }}
               >
                 <option value="">{t("flows.noMapping")}</option>
+                {step.mappingId !== "" && chosen === undefined && (
+                  <option value={step.mappingId}>{step.mappingId}</option>
+                )}
                 {mappings.map((mapping) => (
                   <option
                     key={mapping.id}
@@ -168,6 +172,24 @@ export function FlowForm({
   });
   const [draft, setDraft] = useState<FlowDraft>(() => flowDraft(flow));
   const keep = useFormGuard(draft);
+  const { record, changed, onRefused } = useRecord(flow, {
+    held: draft,
+    heldOf: flowDraft,
+    read: async () => {
+      // With what the flow may now name: a version just published, an endpoint just made. Without
+      // them, the form shows their ids, and refuses nothing.
+      const [{ items }] = await Promise.all([
+        queryClient.fetchQuery({
+          queryKey: ["flows", environment],
+          queryFn: () => api.listFlows({ params: { environment } }),
+        }),
+        queryClient.invalidateQueries({ queryKey: ["mappings"] }),
+        queryClient.invalidateQueries({ queryKey: ["endpoints", environment] }),
+      ]);
+      return items.find(({ id: of }) => of === flow?.id);
+    },
+    take: setDraft,
+  });
   /** Whether the recipient was typed: until then, it is the identifier of the partner chosen. */
   const [addressed, setAddressed] = useState(flow !== undefined);
   const [problem, setProblem] = useState<{ readonly reason: FormatProblem } | undefined>();
@@ -183,7 +205,7 @@ export function FlowForm({
 
   const save = useMutation({
     mutationFn: async (settings: Flow["settings"]) => {
-      if (flow === undefined) {
+      if (record === undefined) {
         return api.createFlow({
           params: { environment },
           body: {
@@ -197,16 +219,20 @@ export function FlowForm({
           },
         });
       }
-      const body = changesOf(flow, { ...flowFields(draft), settings });
-      if (body === undefined) return flow;
-      return api.updateFlow({ params: { environment, id: flow.id }, body });
+      const changes = changesOf(record, { ...flowFields(draft), settings });
+      if (changes === undefined) return record;
+      return api.updateFlow({
+        params: { environment, id: record.id },
+        body: { ...changes, expectedUpdatedAt: record.updatedAt },
+      });
     },
+    onError: (error) => onRefused(error),
     onSuccess: () => {
       keep(draft);
       return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
     },
   });
-  const read = flowSettings(draft, flow?.settings ?? {});
+  const read = flowSettings(draft, record?.settings ?? {});
   const submit = (event: FormEvent) => {
     event.preventDefault();
     setProblem("problem" in read ? { reason: read.problem } : undefined);
@@ -229,9 +255,54 @@ export function FlowForm({
           },
           nameOfEndpoint,
         );
-  const endpointOptions = (
+  // The partner, the direction and the message never change: those fields are not named here.
+  const labelOf = (field: keyof FlowDraft): string => {
+    switch (field) {
+      case "name":
+        return t("flows.column.name");
+      case "acknowledgement":
+        return t("flows.field.acknowledgement");
+      case "acknowledgementEndpoint":
+        return ft("flowForm.acknowledgements");
+      case "sourceEndpointId":
+        return t("flows.field.source");
+      case "destinationEndpointId":
+        return t("flows.field.destination");
+      case "mappings":
+        return ft("flowForm.chain");
+      case "format":
+        return ft("flowForm.format");
+      default:
+        return ft("flowForm.envelope");
+    }
+  };
+  const textOf = (field: keyof FlowDraft, now: FlowDraft): string => {
+    switch (field) {
+      case "acknowledgement":
+        return t(`flows.acknowledgement.${now.acknowledgement}`);
+      case "sourceEndpointId":
+      case "destinationEndpointId":
+        return now[field] === ""
+          ? t("flows.noEndpoint")
+          : (nameOfEndpoint(now[field]) ?? now[field]);
+      case "mappings":
+        return now.mappings
+          .map(({ mappingId, version }) => {
+            const mapping = mappings.data?.items.find(({ id: of }) => of === mappingId);
+            return `${mapping?.name ?? mappingId} v${version}`;
+          })
+          .join(", ");
+      default:
+        return canonical(now[field]);
+    }
+  };
+  const endpointOptions = (chosen: string) => (
     <>
       <option value="">{t("flows.noEndpoint")}</option>
+      {/* One the flow has and the list does not is shown, as it is what would be saved. */}
+      {chosen !== "" && endpoints.data?.items.some(({ id: of }) => of === chosen) === false && (
+        <option value={chosen}>{chosen}</option>
+      )}
       {endpoints.data?.items.map((endpoint) => (
         <option key={endpoint.id} value={endpoint.id}>
           {endpoint.name}
@@ -343,9 +414,11 @@ export function FlowForm({
         </>
       )}
       <label htmlFor={`${id}-sourceEndpointId`}>{t("flows.field.source")}</label>
-      <select {...field("sourceEndpointId")}>{endpointOptions}</select>
+      <select {...field("sourceEndpointId")}>{endpointOptions(draft.sourceEndpointId)}</select>
       <label htmlFor={`${id}-destinationEndpointId`}>{t("flows.field.destination")}</label>
-      <select {...field("destinationEndpointId")}>{endpointOptions}</select>
+      <select {...field("destinationEndpointId")}>
+        {endpointOptions(draft.destinationEndpointId)}
+      </select>
       <Chain
         steps={draft.mappings}
         mappings={mappings.data?.items ?? []}
@@ -438,7 +511,12 @@ export function FlowForm({
           {ft(`flowForm.problem.${problem.reason}`)}
         </p>
       )}
-      {save.isError && <ProblemMessage error={save.error} message="flows.saveError" />}
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="flows.saveError" />
+        ) : (
+          <ChangedSinceNotice changed={changed} labelOf={labelOf} textOf={textOf} />
+        ))}
       <div className="row">
         <BusyButton type="submit" busy={save.isPending}>
           {t(save.isPending ? "form.saving" : "form.save")}

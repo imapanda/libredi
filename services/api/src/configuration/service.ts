@@ -176,6 +176,9 @@ const SECRET_WORDS = new Set([
   "apikey",
   "apikeys",
   "privatekey",
+  "privatekeys",
+  "secretkeys",
+  "accesskeys",
   "bearer",
   "hmac",
   "pw",
@@ -310,7 +313,9 @@ const words = (name: string) =>
 export function namesASecret(name: string): boolean {
   const all = words(name);
   while (all.length > 1 && FORMATS.has(all.at(-1) ?? "")) all.pop();
-  return SECRET_WORDS.has(all.at(-1) ?? "") && !PUBLIC_KEYS.has(all.slice(-2).join(""));
+  // `apiKeys` is two words, and `keys` alone says nothing: `hostKeys` are public.
+  const two = all.slice(-2).join("");
+  return (SECRET_WORDS.has(all.at(-1) ?? "") || SECRET_WORDS.has(two)) && !PUBLIC_KEYS.has(two);
 }
 
 /** Whether a value is a reference to a secret: exactly one of env, file or stored, a name. */

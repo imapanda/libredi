@@ -1,18 +1,30 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   draftOf,
   type EndpointKind,
   emptyRow,
+  heldSecrets,
   KNOWN_SETTINGS,
   missingForTest,
-  namesASecret,
   type Row,
   type Settings,
   type SettingsDraft,
   settingsOf,
+  shownValue,
   storedSecrets,
 } from "./settings.ts";
+
+const { cases: CASES } = JSON.parse(
+  readFileSync(
+    join(process.cwd(), "../../packages/contracts/src/secret-setting-cases.json"),
+    "utf8",
+  ),
+) as {
+  cases: { settings: Record<string, unknown>; held: string | null; address?: true }[];
+};
 
 const row = (fields: Partial<Row>): Row => ({ ...emptyRow(), ...fields });
 const others = (...rows: Partial<Row>[]): SettingsDraft => ({ known: {}, others: rows.map(row) });
@@ -169,13 +181,21 @@ describe("the settings of an endpoint", () => {
     expect(settingsOf("mailbox", { known: tls, others: [] })).toEqual({ settings: {} });
   });
 
-  it("takes for a secret the names the api does", () => {
-    for (const name of ["password", "api_key", "privateKey", "bearerToken", "HOOK-SECRET", "pwd"]) {
-      expect(namesASecret(name), name).toBe(true);
-    }
-    for (const name of ["tokenUrl", "passwordFile", "hostKey", "publicKey", "host", "secretary"]) {
-      expect(namesASecret(name), name).toBe(false);
-    }
+  // The api's tests run the same settings through its own check (services/api, configuration).
+  it.each(CASES)("refuses the value of a secret as the api does: $settings", (one) => {
+    const [found] = heldSecrets(one.settings);
+    expect(found?.name ?? null).toBe(one.held);
+    if (one.held !== null) expect(found?.reason).toBe(one.address ? "address" : "secret");
+    const saved = unchanged("http-webhook", one.settings as Settings);
+    // What is not refused is saved as it was; what is refused is said of the same setting.
+    if (one.held === null) expect(saved).toEqual(one.settings);
+    else expect(saved).toMatchObject({ row: expect.anything() });
+  });
+
+  it("shows a secret by its place, and no address with its password", () => {
+    expect(shownValue(row({ type: "secret", source: "env", value: "PW" }))).toBe('{"env": "PW"}');
+    expect(shownValue(row({ value: "https://edi:x@example.com" }))).toBe("…");
+    expect(shownValue(row({ value: "sftp.example.com" }))).toBe("sftp.example.com");
   });
 
   it("finds the stored secrets the settings name, at any depth", () => {

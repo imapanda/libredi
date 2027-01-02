@@ -66,6 +66,8 @@ export const endpointsEn = {
   "endpointForm.no": "No",
   "endpointForm.problem.secret":
     "The setting “{name}” has the value of a secret: remove the value and give the name of the secret instead.",
+  "endpointForm.problem.address":
+    "The setting “{name}” is an address with a password or a user in it: take them out, and name the secret in a setting of its own.",
   "endpointForm.problem.secretName": "Give the name of the secret of the setting “{name}”.",
   "endpointForm.problem.number": "The setting “{name}” needs a number.",
   "endpointForm.problem.json": "The setting “{name}” is not valid JSON.",
