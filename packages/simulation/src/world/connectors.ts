@@ -23,10 +23,27 @@ const SWEEP_EVERY_MS = 5 * 60_000;
 const SWEEP_AFTER_MS = 10 * 60_000;
 const MAX_TRIES = 3;
 const SCAN_EVERY_MS = 5_000;
+/** The leases of a sweep and of a scan: twice the time between two, a minute at least. */
+const SWEEP_LEASE_MS = 2 * SWEEP_EVERY_MS;
+const SCAN_LEASE_MS = 60_000;
+/** The deliveries of a replica that one endpoint takes at once, and how long it may be full. */
+const PER_ENDPOINT = 2;
+const LONGEST_BUSY_MS = 30 * 60_000;
+const BUSY_MS = 5_000;
+const LONGEST_GIVE_BACK_MS = 60_000;
 
 /** An error that no other attempt would change (retry.Permanent). */
 class Permanent extends Error {
   override readonly name = "Permanent";
+}
+
+/** The endpoint has all the deliveries it may take: the job waits, its attempt not counted. */
+class Busy extends Error {
+  readonly fullForMs: number;
+  constructor(endpoint: string, fullForMs: number) {
+    super(`endpoint ${endpoint} has all the deliveries it may take at once`);
+    this.fullForMs = fullForMs;
+  }
 }
 
 /** The harness's own errors stop the run: no retry of the model may hide them. */
@@ -56,6 +73,9 @@ export class Connectors {
   readonly #process: SimProcess;
   readonly #pool: SimPool;
   readonly #running = new Map<Claim, Promise<void>>();
+  /** The deliveries under way to each endpoint, and since when one has had all it may. */
+  readonly #busy = new Map<string, number>();
+  readonly #fullSince = new Map<string, number>();
 
   constructor(world: World, process: SimProcess) {
     this.#world = world;
@@ -95,6 +115,11 @@ export class Connectors {
         }
       }
       for (const claim of claimed) {
+        if (this.#stopping) {
+          // Handed over while stopping: straight back, not run.
+          await this.#delay(claim, 0).catch(notOurs);
+          continue;
+        }
         const work = this.#work(claim).catch((error: unknown) => {
           if (error instanceof HarnessError) this.#world.simulation.break(error);
         });
@@ -129,11 +154,15 @@ export class Connectors {
     }));
   }
 
-  /** Extend and Release: the lease ends in `seconds`, if the claim is still held. */
-  async #delay(claim: Claim, seconds: number): Promise<boolean> {
+  /**
+   * Extend and Release: the lease ends in `seconds`, if the claim is still held. Defer: and the
+   * reading is given back (`uncount`), so that the next reader has the same attempt.
+   */
+  async #delay(claim: Claim, seconds: number, uncount = false): Promise<boolean> {
+    const [back, read] = uncount ? [", read_ct = read_ct - 1", " AND read_ct > 0"] : ["", ""];
     const { rows } = await this.#pool.query(
-      `UPDATE pgmq."q_${DELIVER_QUEUE}" SET vt = clock_timestamp() + make_interval(secs => $3)
-        WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+      `UPDATE pgmq."q_${DELIVER_QUEUE}" SET vt = clock_timestamp() + make_interval(secs => $3)${back}
+        WHERE msg_id = $1::bigint AND read_ct = $2${read} RETURNING msg_id`,
       [claim.id, claim.attempt, seconds],
     );
     return rows.length === 1;
@@ -184,6 +213,12 @@ export class Connectors {
       }
       clearInterval(heartbeat);
       await renewing;
+      if (failure instanceof Busy && failure.fullForMs <= LONGEST_BUSY_MS) {
+        this.#world.simulation.count("deliveries put off for a busy endpoint");
+        const wait = Math.max(BUSY_MS, Math.min(failure.fullForMs / 10, LONGEST_GIVE_BACK_MS));
+        await this.#delay(claim, (wait * (1 + this.#roll(`busy ${claim.id}`))) / 1000, true);
+        return;
+      }
       const reason = String(failure);
       if (failure instanceof Permanent || claim.attempt >= MAX_ATTEMPTS) {
         await this.#end(claim, reason, failure instanceof Permanent ? "CONFLICT" : "UNREACHABLE");
@@ -253,18 +288,50 @@ export class Connectors {
     const { endpoint, fileName, archiveSha256 } = job.payload as Record<string, string>;
     const folder = this.#world.destinations.get(endpoint ?? "");
     if (folder === undefined) throw new Permanent(`no destination endpoint is ${endpoint}`);
+    const { now } = this.#world.simulation;
+    const busy = this.#busy.get(folder.name) ?? 0;
+    if (busy >= PER_ENDPOINT) {
+      const since = this.#fullSince.get(folder.name) ?? now;
+      this.#fullSince.set(folder.name, since);
+      throw new Busy(folder.name, now - since);
+    }
+    this.#busy.set(folder.name, busy + 1);
+    try {
+      await this.#send(folder, fileName as string, archiveSha256 as string, claim);
+    } finally {
+      this.#busy.set(folder.name, (this.#busy.get(folder.name) ?? 1) - 1);
+      this.#fullSince.delete(folder.name);
+    }
+  }
+
+  async #send(folder: OutgoingFolder, name: string, sha256: string, claim: Claim): Promise<void> {
     // A drop folder is written once; the job is what tries again. A server is tried five times.
-    const tries = folder === this.#world.erp ? 1 : 5;
+    if (folder === this.#world.erp) return this.#write(folder, name, sha256, claim);
     for (let n = 1; ; n++) {
       try {
-        await this.#push(folder, fileName as string, archiveSha256 as string, claim);
+        await this.#push(folder, name, sha256, claim);
         return;
       } catch (error) {
         notOurs(error);
-        if (error instanceof Permanent || claim.abandoned || n >= tries) throw error;
+        if (error instanceof Permanent || claim.abandoned || n >= 5) throw error;
         const ceiling = Math.min(15_000, 500 * 2 ** (n - 1));
         await this.#world.simulation.sleep(this.#roll(`push ${n}`) * ceiling);
       }
+    }
+  }
+
+  /** A file in the folder of the ERP (internal/dropfolder): linked to its name, if it is free. */
+  async #write(folder: OutgoingFolder, name: string, sha256: string, claim: Claim): Promise<void> {
+    const bytes = await this.#world.archive.read(sha256);
+    await folder.upload();
+    if (claim.abandoned) throw new Error("the lease on the job was lost");
+    try {
+      await folder.rename(name, bytes);
+    } catch (error) {
+      notOurs(error);
+      // One is there: the same file, written by an attempt whose answer was lost, or another.
+      if (!String(error).includes("the file exists")) throw error;
+      if (!(await this.#delivered(folder, name, sha256))) throw error;
     }
   }
 
@@ -277,17 +344,19 @@ export class Connectors {
     open();
     if (await this.#delivered(folder, name, sha256)) return;
     // A server's delivery is given up when this read fails once (#808), so no fault strikes it.
-    const bytes =
-      folder === this.#world.erp
-        ? await this.#world.archive.read(sha256)
-        : this.#world.archive.peek(sha256);
-    open();
+    const bytes = this.#world.archive.peek(sha256);
     await folder.upload();
     open();
     try {
       await folder.rename(name, bytes);
+      // Looked at once more: another file there is not ours, and no answer changes nothing.
+      const found = await folder.look(name).catch((error: unknown) => notOurs(error));
+      if (found !== undefined && found !== sha256) {
+        throw new Permanent("another file is under that name");
+      }
     } catch (error) {
       notOurs(error);
+      if (error instanceof Permanent) throw error;
       open();
       // The rename may have happened with its answer lost: looked at once more, if it can be.
       if (await this.#delivered(folder, name, sha256).catch(() => false)) return;
@@ -379,7 +448,8 @@ export class Connectors {
     while (!this.#stopping) {
       await folder.notEmpty();
       await this.#world.simulation.sleep(SWEEP_EVERY_MS * (0.9 + 0.2 * this.#roll(folder.name)));
-      await this.#world.holdLease(`sweep ${folder.name}`, this.#process, async () => {
+      const lease = `sweep ${folder.name}`;
+      await this.#world.leases.hold(lease, this.#process, SWEEP_LEASE_MS, async ({ signal }) => {
         const due = (await folder.list())
           .filter(({ dir, at }) => dir === "waiting" || this.#old(at))
           .sort((a, b) => triesOf(a).failed - triesOf(b).failed || a.at - b.at);
@@ -387,6 +457,7 @@ export class Connectors {
           const known = triesOf(file);
           // A person must look at it: it is left alone until the service restarts.
           if (known.notMoved >= MAX_TRIES) continue;
+          signal.throwIfAborted();
           known.failed++;
           const bytes = await folder.open(file).catch((error: unknown) => notOurs(error));
           if (bytes === undefined) continue;
@@ -440,12 +511,14 @@ export class Connectors {
     while (!this.#stopping) {
       await folder.notEmpty();
       await this.#world.simulation.sleep(SCAN_EVERY_MS * (0.9 + 0.2 * this.#roll(endpoint)));
-      await this.#world.holdLease(`folder ${endpoint}`, this.#process, async (confirm) => {
+      const lease = `folder ${endpoint}`;
+      await this.#world.leases.hold(lease, this.#process, SCAN_LEASE_MS, async (held) => {
         const files = await folder.list();
         const before = seen;
         seen = new Map(files.map((file) => [file.name, file.at]));
         for (const file of files) {
           if (before.get(file.name) !== file.at) continue;
+          held.signal.throwIfAborted();
           const sha256 = await this.#world.archive.store(file.bytes);
           const { status } = await this.#record({
             endpoint,
@@ -455,7 +528,7 @@ export class Connectors {
             key: dropKey(endpoint, file),
           });
           if (!isRecorded(status)) throw new Error(`the intake answered ${status}`);
-          await confirm();
+          await held.confirm();
           await folder.move(file, "processed");
         }
       });

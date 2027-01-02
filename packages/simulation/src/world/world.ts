@@ -26,6 +26,7 @@ import { type IntakeAnswer, runApi, type SimApi } from "./api.ts";
 import { SimArchive } from "./archive.ts";
 import { type Connectors, eventAt, runConnectors } from "./connectors.ts";
 import { confirmationsFlow, mappingVersions, ordersFlow, secondOrdersVersion } from "./files.ts";
+import { Leases } from "./leases.ts";
 import { type FileIn, IncomingFolder, OutgoingFolder } from "./outside.ts";
 import { SimTranslator } from "./translator.ts";
 import { runWorker } from "./worker.ts";
@@ -88,13 +89,16 @@ export class World {
   /** Told of each error a service met, as it reports it: one that stops it, or a job of it. */
   onError: (process: string, error: string) => void = () => {};
   readonly #apis = new Map<SimProcess, SimApi>();
-  readonly #leases = new Map<string, symbol>();
+  /** The leases of the connectors. */
+  readonly leases: Leases;
   readonly #jobWatchers = new Map<string, Set<() => void>>();
 
   constructor(simulation: Simulation, options: WorldOptions) {
     this.simulation = simulation;
     this.options = options;
     this.database = createDatabase(simulation);
+    this.leases = new Leases(simulation);
+    this.database.onRestart = () => this.leases.restart();
     this.archive = new SimArchive(simulation);
     const translator = new SimTranslator(simulation, this.archive);
     this.translator = translator;
@@ -271,52 +275,6 @@ export class World {
 
   askApi(what: string, run: (api: SimApi) => Promise<IntakeAnswer>): Promise<IntakeAnswer> {
     return this.#ask("api", what, this.#apis, run);
-  }
-
-  /**
-   * Runs `work` under a lease of its name, which one replica holds at a time: an advisory lock on a
-   * connection of its own (services/connectors/internal/lease). Nothing when another holds it. An
-   * error of the work ends it, and is for the next time.
-   */
-  async holdLease(
-    name: string,
-    process: SimProcess,
-    work: (confirm: () => Promise<void>) => Promise<void>,
-  ): Promise<void> {
-    const token = Symbol(name);
-    const release = () => {
-      if (this.#leases.get(name) === token) this.#leases.delete(name);
-    };
-    const ask = (what: string) =>
-      this.simulation.call({
-        to: "database",
-        what,
-        faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause"],
-        lost: () => new Error("the connection of the lease failed"),
-        onLost: release,
-        run: () => {
-          // The lock is the connection's, which is closed when its process is dead.
-          if (!process.alive) return false;
-          if (!this.#leases.has(name)) this.#leases.set(name, token);
-          return this.#leases.get(name) === token;
-        },
-      });
-    const unwatch = process.onExit(release);
-    try {
-      if (!(await ask("lease"))) return;
-      await work(async () => {
-        if (this.#leases.get(name) !== token || !(await ask("confirm lease"))) {
-          throw new Error("the lease is lost");
-        }
-      });
-    } catch (error) {
-      const own = error instanceof HarnessError || error instanceof TypeError;
-      if (own) this.simulation.break(error);
-      this.simulation.note(process.name, () => `${name}: ${String(error)}`);
-    } finally {
-      unwatch();
-      release();
-    }
   }
 
   /**

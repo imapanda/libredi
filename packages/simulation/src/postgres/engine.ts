@@ -235,6 +235,8 @@ export class Database {
   readonly simulation: Simulation;
   /** Told of the rows each commit changed, before anyone else sees them. */
   onCommit: (changes: readonly Change[], session: string) => void = () => {};
+  /** Told that it restarts, for what holds a connection and is not in the model of its statements. */
+  onRestart: () => void = () => {};
   /** Runs the statements of the services: a test changes it to plant a bug. */
   interpret: Interpreter;
   readonly #tables = new Map<string, Map<string, unknown>>();
@@ -310,6 +312,7 @@ export class Database {
 
   /** The database restarts: every session ends, and nothing uncommitted is left. */
   restart(): void {
+    this.onRestart();
     for (const session of [...this.#sessions]) {
       this.disconnect(session);
       session.ended();
