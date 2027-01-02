@@ -272,7 +272,7 @@ export class Invariants {
     for (const sent of files) {
       const own = made.get(sent) as string[];
       if (own.length === 0) own.push(...take(sent.keys[1]));
-      if (own.length !== 1 && !this.#absorbed(sent)) {
+      if (own.length > 1 || (own.length === 0 && !this.#absorbed(sent))) {
         this.#violate(
           "one-message-per-file",
           `${sent.folder.name}/${sent.name} was taken, and is ${own.length} messages`,
@@ -282,12 +282,14 @@ export class Invariants {
         this.#violate("one-message-per-file", `${sent.folder.name}/${sent.name} was rejected`);
       }
     }
-    // A sweep that had no answer, or whose clock was behind, records the file again: a duplicate.
-    const blind = this.#simulation.faults.struck.some(
-      ({ at, kind }) => kind === "clock" || / api GET messages #\d+$/.test(at) || /^api-/.test(at),
+    // A sweep that had no answer records the file again, as a duplicate; or one that compared the
+    // time of the file with a time of receipt taken from a clock that was behind.
+    const behind = this.#simulation.faults.struck.some(
+      ({ at, kind }) => kind === "clock" && /^(connectors|api)-/.test(at),
     );
     for (const sent of files) {
       const again = take(sent.keys[1]);
+      const blind = behind || this.#world.unanswered.has(`${sent.folder.name} ${sent.keys[1]}`);
       const duplicates = again.every((id) => this.#world.message(id)?.state === "duplicate");
       if (again.length === 0 || (again.length === 1 && blind && duplicates)) continue;
       const text = `${sent.folder.name}/${sent.name} was recorded again by a sweep`;
@@ -312,6 +314,7 @@ export class Invariants {
    * trace of a duplicate.
    */
   #absorbed(sent: Sent): boolean {
+    if (!sent.folder.processed.some((file) => file.at === sent.at)) return false;
     const others = this.#workload.businesses
       .flatMap((business) => business.sent)
       .filter((one) => one.folder === sent.folder && one.name === sent.name && one.at < sent.at)
@@ -487,9 +490,11 @@ export class Invariants {
   #checkPromotion(mapped: TransitionRow, named: string, say: (text: string) => string): void {
     const { promotedAt } = this.#world;
     if (promotedAt === undefined) return;
-    // A fault may make a step long between the reading of its flow and its end, or move a clock.
-    const faults = this.#simulation.faults.struck.map((fault) => Math.abs(fault.ms));
-    const heard = faults.reduce((sum, ms) => sum + ms, PROMOTION_HEARD_MS);
+    // A fault may make a step long between the reading of its flow and its end, or move the clock
+    // that says how old a flow is, or when the message was mapped.
+    const heard = this.#simulation.faults.struck
+      .filter(({ at, kind }) => kind !== "clock" || at.startsWith("worker-"))
+      .reduce((sum, { ms }) => sum + Math.abs(ms), PROMOTION_HEARD_MS);
     if (mapped.at - EPOCH - promotedAt <= heard) return;
     this.#simulation.count("messages mapped a minute after a promotion");
     if (named !== secondOrdersVersion.id) {

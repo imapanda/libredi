@@ -9,7 +9,7 @@ import { send } from "./postgres/pgmq.ts";
 import { counters, type JobRow, jobsOf, transitions, versions } from "./postgres/schema.ts";
 import { planOf, simulate } from "./simulate.ts";
 import type { OutgoingFolder } from "./world/outside.ts";
-import type { World } from "./world/world.ts";
+import { World } from "./world/world.ts";
 
 /*
  * A check that has never failed proves nothing. Each promise is broken here on purpose, by a bug
@@ -266,6 +266,16 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
           return put(name, bytes);
         };
       }
+    },
+  },
+  {
+    invariant: "one-message-per-file",
+    bug: "a sweep never learns that the hook recorded the file",
+    plant: (world) => {
+      world.askApi = (what, run) =>
+        what === "GET messages"
+          ? Promise.resolve({ status: 200 })
+          : World.prototype.askApi.call(world, what, run);
     },
   },
   {

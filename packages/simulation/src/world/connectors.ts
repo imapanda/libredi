@@ -425,7 +425,13 @@ export class Connectors {
       )
       .catch((error: unknown) => notOurs(error));
     if (asked?.messageId !== undefined) return 200;
-    return this.#recordUpload(folder, file.name, sha256, bytes, leftSince(file));
+    const when = leftSince(file);
+    if (asked === undefined) {
+      this.#world.unanswered.add(
+        `${folder.name} ${uploadKey(folder.name, file.name, sha256, when)}`,
+      );
+    }
+    return this.#recordUpload(folder, file.name, sha256, bytes, when);
   }
 
   /** The watcher of a drop folder of the ERP: a file seen twice unchanged is taken. */

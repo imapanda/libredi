@@ -73,6 +73,8 @@ export class World {
   /** The SFTP gateway's folders, the ERP's drop folders by endpoint, the destinations by endpoint. */
   readonly gateways = new Map<string, IncomingFolder>();
   readonly drops = new Map<string, IncomingFolder>();
+  /** The files a sweep asked the api about without an answer, by folder and key. */
+  readonly unanswered = new Set<string>();
   readonly destinations = new Map<string, OutgoingFolder>();
   /** The connectors that answer the hook of the SFTP gateway. */
   readonly hooks = new Map<SimProcess, Connectors>();
@@ -220,7 +222,8 @@ export class World {
     const { name } = file;
     const event = eventAt(file);
     const notOurs = (error: unknown) => {
-      if (error instanceof HarnessError) this.simulation.break(error);
+      const own = error instanceof HarnessError || error instanceof TypeError;
+      if (own) this.simulation.break(error);
     };
     // It reads the file of that name when it makes the call, whichever it is by then.
     const bytes = folder.files.get(name)?.bytes;

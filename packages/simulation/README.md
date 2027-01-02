@@ -44,7 +44,7 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 | The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows and the news of a promotion, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
 | The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` and `POST /messages/{id}/replay` |
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
-| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the watcher of a drop folder, and the SFTP gateway: its rules (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
+| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the watcher of a drop folder, and the SFTP gateway: its rule on uploads (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
 | The partners and the ERP | Two partners and one ERP, which send files, some damaged, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it |
 | The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
@@ -75,7 +75,7 @@ what a paused process still does.
 | `partner-gets-each-interchange` | The partner gets one interchange for each file of the ERP | end |
 | `numbering` | The references a partner receives follow each other, with no gap and no repeat | end |
 | `acknowledgements` | An interchange that asks for a CONTRL gets one, accepted if and only if its orders reach the ERP; its repeats are rejected | end |
-| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a minute after a promotion, no message runs the version before it | end |
+| `right-version` | What a message gave was made by the mapping version that its history and its output name; a replay runs the versions chosen for it; a minute after a promotion, and the time the faults of the run took, no message runs the version before it | end |
 | `no-dead-letter` | No job is given up but for a server that is down, and a person sends that one again | end |
 | `no-unexplained-repeat` | The worker hands each file to the connectors once. A file is written a second time at its destination only once its receiver has taken the first, after a fault of the connectors or of the database, with the same name and bytes, so that the receiver can tell | each commit, end |
 
@@ -104,7 +104,8 @@ that name.
   trace of a duplicate.
 - **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
   and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
-  of a drop folder, or a file read while it is being written.
+  of a drop folder, or a file read while it is being written; of the gateway, neither the rule on
+  renames nor the temporary names it leaves out.
 - **Short outages of the archive.** A delivery is given up within half a minute
   ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server or the folder of the
   ERP may be down for longer, as a person then sends the delivery again; the archive is never out
