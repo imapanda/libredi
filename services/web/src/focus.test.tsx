@@ -143,6 +143,71 @@ describe("the focus, when a form opens, closes or is saved (#593)", () => {
     await focused(screen.getByText("The token “erp import” is revoked: it no longer works."));
   });
 
+  it("a token replaced shows the new one, and the old one works for a while", async () => {
+    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    const { api, user } = await open("/tokens", (given) => {
+      given.add("erp import", "operator", ["test"]);
+    });
+    await user.click(await button("Replace the token “erp import”"));
+    await focused(await screen.findByRole("heading", { name: "Token created" }));
+    // Another would take the place of this secret, which is shown once.
+    expect(vi.mocked(globalThis.confirm).mock.lastCall?.[0]).toContain("for as long (days: 90)");
+    expect(api.config.rotations).toEqual([{ expiresInDays: 90 }]);
+    const own = screen.getByRole("button", { name: "Replace the token “root”" });
+    expect((own as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "I have copied it" }));
+    const rows = await screen.findAllByRole("rowheader", { name: "erp import" });
+    const cells = rows.map((row) => row.closest("tr") as HTMLElement);
+    expect(cells.map((row) => within(row).queryByText("Active") !== null)).toEqual([false, true]);
+    await focused(rows[1] as HTMLElement);
+    expect((own as HTMLButtonElement).disabled).toBe(false);
+    await user.click(own);
+    expect(vi.mocked(globalThis.confirm).mock.lastCall?.[0]).toMatch(
+      /^Replace “root”, the token you are signed in with\?/,
+    );
+    // One is enough: the one that is going cannot be replaced again.
+    expect(screen.getAllByRole("button", { name: "Replace the token “erp import”" })).toHaveLength(
+      1,
+    );
+  });
+
+  it("a flow disabled, then enabled, keeps it on its button, and says what was done", async () => {
+    const confirm = vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    const { api, user } = await open("/flows", (given) => {
+      given.config.flows.push({
+        id: "30",
+        environment: "test",
+        partnerId: "1",
+        name: "orders",
+        direction: "inbound",
+        syntax: "edifact",
+        messageType: "ORDERS",
+        messageVersion: "D.96A",
+        associationCode: "",
+        sourceEndpointId: null,
+        destinationEndpointId: null,
+        validation: "strict",
+        acknowledgement: "none",
+        settings: {},
+        enabled: true,
+        mappings: [],
+        ...stamp,
+      });
+    });
+    await user.click(await button("Disable the flow “orders”"));
+    expect(api.config.flows[0]?.enabled).toBe(true);
+    confirm.mockReturnValue(true);
+    await user.click(await button("Disable the flow “orders”"));
+    expect(await screen.findByText("The flow “orders” is disabled.")).toBeTruthy();
+    expect(screen.getByText("Disabled: its messages are not processed")).toBeTruthy();
+    await focused(await button("Enable the flow “orders”"));
+    await user.click(await button("Enable the flow “orders”"));
+    expect(await screen.findByText("The flow “orders” is enabled.")).toBeTruthy();
+    expect(api.config.flows[0]?.enabled).toBe(true);
+    // Asked about twice only: nothing is lost by enabling a flow.
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
   it("the sign-in page has it after a sign-out, not on the first visit", async () => {
     const { user } = await open("/partners");
     await user.click(await button("Sign out"));

@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useId } from "react";
 import {
-  type EnvironmentKey,
   EnvironmentSelect,
+  useAllowedEnvironments,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
 import { SavedSettings } from "../features/alerts/SavedSettings.tsx";
@@ -23,12 +24,18 @@ export function AlertsPage() {
   const { t } = useI18n();
   const id = useId();
   const start = useStartEnvironment("production");
-  const [environment, setEnvironment] = useState<EnvironmentKey>(start);
+  const allowed = useAllowedEnvironments();
+  const asked = useSearch({ from: "/alerts" }).environment;
+  const environment = allowed.find((key) => key === asked) ?? start;
+  const navigate = useNavigate();
 
   return (
     <section>
       <PageHeading title="alerts.title" />
-      <EnvironmentSelect value={environment} onChange={setEnvironment} />
+      <EnvironmentSelect
+        value={environment}
+        onChange={(value) => void navigate({ to: "/alerts", search: { environment: value } })}
+      />
       <WaitingIncidents environment={environment} />
       <section aria-labelledby={`${id}-where`}>
         <h2 id={`${id}-where`}>{t("alerts.where.title")}</h2>

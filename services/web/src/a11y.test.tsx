@@ -7,6 +7,7 @@ import { App } from "./App.tsx";
 import { BULK_MESSAGES } from "./features/bulk-replay/messages.ts";
 import { ENDPOINTS_MESSAGES } from "./features/endpoints/messages.ts";
 import { VALID } from "./features/errors/fixtures.ts";
+import { FLOWS_MESSAGES } from "./features/flows/messages.ts";
 import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
 import { DETAIL_MESSAGES } from "./features/message-detail/messages.ts";
 import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
@@ -185,6 +186,23 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     );
     await user.click(within(form).getByRole("button", { name: t["form.save"] }));
     await within(form).findByRole("alert");
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the form of an outbound flow, with what it still needs, and a problem", async () => {
+    const f = FLOWS_MESSAGES[language];
+    const { user } = await signIn(language, "admin", "/flows");
+    await user.click(await screen.findByRole("button", { name: t["flows.new"] }));
+    await user.selectOptions(screen.getByLabelText(t["flows.field.direction"]), "outbound");
+    await user.click(screen.getByRole("button", { name: f["flowForm.addStep"] }));
+    // The queries read a non-breaking space as a space.
+    expect(screen.getByText(f["flowForm.needs"].replace("\u00a0", " "))).toBeTruthy();
+    expect(await audit()).toEqual([]);
+    await user.type(screen.getByLabelText(t["flows.column.name"]), "x");
+    await user.selectOptions(screen.getByLabelText(t["flows.column.partner"]), "1");
+    await user.type(screen.getByLabelText(f["flowForm.format"]), "x");
+    await user.click(screen.getByRole("button", { name: t["form.save"] }));
+    await screen.findByText(f["flowForm.problem.formatYaml"]);
     expect(await audit()).toEqual([]);
   });
 

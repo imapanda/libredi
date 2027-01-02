@@ -34,15 +34,22 @@ revoked or expired*. On a development stack, the bootstrap token is the first on
 - *Your session has ended*: the token expired or was revoked while you worked; sign in again.
 - *The API cannot be reached*: you stay signed in; *Try again* once the API is back.
 
+On every page, an error of the API itself gives the id of the request: the log lines of the API have
+it (`reqId`), so the cause can be found in them.
+
 ## Dashboard
 
 Who you are signed in as (the name and role of the token), and whether the API is ready: when it
 is not, the dashboard says which check fails (the database, for example). Everyone sees it.
 
+**What waits for a person** comes first: for each environment of the token, production before
+test, how many messages are to take in hand and how many someone has acknowledged, with a link to
+the *Alerts* page of that environment. It is read again every five minutes.
+
 **Messages of the last 7 days** (#120), per partner and state, in the environment chosen (test
 first): one row per partner by name, and one for the messages from the ERP; a column per state
-that has messages, and the total. Failures are marked. It refreshes every minute
-(`GET /messages/counts`).
+that has messages, and the total. Failures are marked. Each count of a partner leads to those
+messages in the list, from the start of the first day counted. It refreshes every minute (`GET /messages/counts`).
 
 ### The getting-started guide
 
@@ -104,6 +111,9 @@ Everyone sees it.
   and *Show more* loads the next page. The days of the period are those of your browser's time
   zone: *Received from* starts at your midnight, and *Received before* stops at the midnight that
   starts its day.
+- **The address holds the filters** (`/messages?environment=production&state=failed`): reload it,
+  keep it, send it to a colleague, and find the same list on the way back from a message. *Show*
+  with the same filters reads the list again, for what came since.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
@@ -137,7 +147,9 @@ Everyone sees it.
 
 Everyone sees it; a token sees only the messages of its environments (#122).
 
-- **The facts**: its id, environment, direction, partner, state, size and SHA-256. A duplicate
+- **The facts**: its id, environment, direction, partner, the endpoint it came through, state, size
+  and SHA-256. While the worker has the message in hand, the page reads its state and its history
+  again by itself, every 3 seconds at first and then less and less often. A duplicate
   links to its original, a replay to the message it repeats, and a replayed message to each of
   its replays, with their state. **Processed with**: the flow and the mapping versions (`name vN`)
   of its move to *Mapped*; for a replay, **Replayed with**: the versions it was given. Each move
@@ -263,9 +275,24 @@ acknowledgement, its source and destination endpoints, and its chain of mappings
 version. Everyone sees them; an administrator creates them, **in test only**.
 
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
-- **In production, flows are never edited**: they arrive by promotion from test.
+  such as `ORDERS`) and its directory (`D.96A`), validation strict or lenient, the acknowledgement
+  (none or CONTRL, with the endpoint the CONTRLs go to) and the source and destination endpoints.
+  Then what the worker runs (#734):
+  - **the chain of mappings**, each at a version, in the order they run: one for a file of a
+    partner, two for a file of the ERP;
+  - **the ERP format**, the layout of the ERP's file, typed or taken from the format file of a
+    flow's folder ([`contracts/erp-formats`](../contracts/erp-formats/README.md));
+  - **the envelope** of an outbound flow: your identifier, the partner's, the character set.
+- *Change*, on a row, changes all of it but the partner, the direction and the message.
+- **What a flow still needs** is said in the form and in the list: a flow may be saved before it has
+  everything, and the worker fails the messages of a flow it cannot run
+  (`FLOW_NOT_CONFIGURED`).
+- *Disable* stops a flow of test, after a question: its messages fail until it is enabled again,
+  then are replayed. The list shows which flows are disabled.
+- **In production, flows are never edited**: they arrive by promotion from test. To stop what a
+  partner sends there, disable its endpoint (*Change*, on the Endpoints page): the files received
+  through it are refused and set aside, and have to be released once it is enabled again
+  ([files that keep failing](connectors.md#files-that-keep-failing)).
 
 ### Promotion to production
 
@@ -317,6 +344,10 @@ expiry dates, and whether they are revoked.
 - **Create a token**: a name (who or what uses it), a role, and how many days it lasts (90 if left
   empty). The token is shown **once**: *Copy the token*, give it to its user, then *I have copied
   it*. Only a hash of it is kept.
+- **Replace** a token before it expires, or to change a secret: a new one is made with the same
+  name, role and environments, for as many days, and shown once. The old one works for 24 hours
+  more, the time to give the new one to its user, and is then refused
+  (`POST /tokens/{id}/rotation`). Copy the new one before you replace another: it is shown once.
 - **Revoke** a token that is no longer used, or that may have leaked. The last active admin token
   cannot be revoked.
 - A lost admin token: `scripts/new-admin-token.sh` writes a new bootstrap token
@@ -324,7 +355,8 @@ expiry dates, and whether they are revoked.
 
 ## Alerts
 
-Everyone sees it; it shows the environment chosen (production first, when the token has it).
+Everyone sees it; it shows the environment chosen (production first, when the token has it), which
+the address holds (`/alerts?environment=production`).
 
 **What waits for a person** lists the messages of that environment that need someone now: failed,
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link

@@ -11,6 +11,13 @@ const ALL_ENVIRONMENTS: readonly Environment[] = ["test", "production"];
 
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
 
+/** How many days a token was made for, which the one that replaces it gets too. */
+function lifetime({ createdAt, expiresAt }: ApiToken): number {
+  if (expiresAt === null) return 90;
+  const days = Math.round((Date.parse(expiresAt) - Date.parse(createdAt)) / 86_400_000);
+  return Math.min(Math.max(days, 1), 3_650);
+}
+
 function status(token: ApiToken, now: number): "active" | "retiring" | "revoked" | "expired" {
   if (token.revokedAt !== null) return "revoked";
   if (token.expiresAt !== null && Date.parse(token.expiresAt) <= now) return "expired";
@@ -37,6 +44,7 @@ function TokensAdmin() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
+  const me = useMe();
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
   const [created, setCreated] = useState<
     { id: string; name: string; secret: string } | undefined
@@ -47,6 +55,17 @@ function TokensAdmin() {
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const now = Date.now();
 
+  // Same name, role and environments, and a day for both to work: a program changes its token
+  // without a gap, and nobody has to remember what the old one could do.
+  const rotate = useMutation({
+    mutationFn: (token: ApiToken) =>
+      api.rotateToken({ params: { id: token.id }, body: { expiresInDays: lifetime(token) } }),
+    onSuccess: ({ token, secret }) => {
+      setRevoked(undefined);
+      setCreated({ id: token.id, name: token.name, secret });
+      return queryClient.invalidateQueries({ queryKey: ["tokens"] });
+    },
+  });
   const revoke = useMutation({
     mutationFn: (id: string) => api.revokeToken({ params: { id } }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
@@ -61,6 +80,7 @@ function TokensAdmin() {
       </p>
       {created !== undefined && (
         <CreatedSecret
+          key={created.id}
           secret={created.secret}
           onDismiss={() => {
             setCreated(undefined);
@@ -120,6 +140,25 @@ function TokensAdmin() {
                       : t(`tokens.status.${state}`)}
                   </td>
                   <td>
+                    {state === "active" && (
+                      <>
+                        <BusyButton
+                          aria-label={t("tokens.rotateLabel", { name: token.name })}
+                          busy={rotate.isPending}
+                          // A secret is shown once: not before the one on the page was copied.
+                          disabled={created !== undefined}
+                          onClick={() => {
+                            const question = t(
+                              token.id === me.id ? "tokens.rotateOwn" : "tokens.rotateConfirm",
+                              { name: token.name, days: lifetime(token) },
+                            );
+                            if (globalThis.confirm(question)) rotate.mutate(token);
+                          }}
+                        >
+                          {t("tokens.rotate")}
+                        </BusyButton>{" "}
+                      </>
+                    )}
                     {(state === "active" || state === "retiring") && (
                       <BusyButton
                         aria-label={t("tokens.revokeLabel", { name: token.name })}
@@ -153,6 +192,7 @@ function TokensAdmin() {
       )}
       {/* A refused revoke says why (#585): the api's reason, such as the last admin token. */}
       <div aria-live="polite">
+        {rotate.isError && <ProblemMessage error={rotate.error} message="tokens.rotateError" />}
         {revoke.isError && <ProblemMessage error={revoke.error} message="tokens.revokeError" />}
       </div>
     </section>

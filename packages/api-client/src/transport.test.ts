@@ -63,6 +63,25 @@ describe("the API client", () => {
     expect((error as ApiError).message).toContain("gone");
   });
 
+  it("says how long to wait when the answer does, in seconds", async () => {
+    const after = async (value?: string) => {
+      const api = createApiClient({
+        baseUrl: "http://api.test",
+        fetch: (async () =>
+          new Response("Too many requests", {
+            status: 429,
+            ...(value === undefined ? {} : { headers: { "retry-after": value } }),
+          })) as typeof fetch,
+      });
+      const error = await api.getCurrentToken().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ApiError);
+      return (error as ApiError).retryAfterSeconds;
+    };
+    expect(await after("5")).toBe(5);
+    expect(await after("Fri, 01 Jan 2027 21:00:00 GMT")).toBeUndefined();
+    expect(await after()).toBeUndefined();
+  });
+
   it("turns a network failure or a timeout into an ApiError with status 0", async () => {
     const hanging = ((_input: unknown, init?: RequestInit) =>
       new Promise((_resolve, reject) => {

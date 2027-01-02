@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { expectNoViolation, expectStateWithin, openMessages, openPage, signIn } from "./support.ts";
 
 /*
  * The newest features of the console in a real browser, against the stack of
@@ -14,50 +14,11 @@ const STOPPED_FILE = "stopped-po-0100.edi";
 // The order number of the fixture (BGM), which the CSV carries.
 const ORDER_NUMBER = "PO-0100";
 const PARTNER = "Sample Retail";
+// A name of this run, so that the specs can run again on a stack that was kept.
+const ENDPOINT = `globex-pickup-${Date.now().toString(36)}`;
 const COUNTS = "Messages received in the last 7 days, per partner and state";
 
 test.describe.configure({ mode: "serial" });
-
-async function signIn(page: Page) {
-  const token = process.env["LIBREDI_E2E_TOKEN"];
-  if (token === undefined || token === "") throw new Error("LIBREDI_E2E_TOKEN is not set");
-  await page.goto("/");
-  await page.getByLabel("API token").fill(token);
-  await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-}
-
-/** Opens a page from the navigation, by its name there, which is its heading too. */
-async function openPage(page: Page, name: string) {
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name }).click();
-  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
-}
-
-const openMessages = (page: Page) => openPage(page, "Messages");
-
-/** The state shown on the page of a message; the page is reloaded until it is the one expected. */
-async function expectStateWithin(page: Page, state: string, seconds: number) {
-  const shown = page.locator("dd", { hasText: new RegExp(`^${state}$`) });
-  await expect(async () => {
-    await page.reload();
-    await expect(shown).toBeVisible({ timeout: 3_000 });
-  }).toPass({ intervals: [2_000], timeout: seconds * 1_000 });
-}
-
-// WCAG 2.0 to 2.2, A and AA, in the real browser: the contrast of colours is measured there, which
-// jsdom cannot do.
-const WCAG = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"];
-
-async function expectNoViolation(page: Page, what: string) {
-  const { violations } = await new AxeBuilder({ page }).withTags(WCAG).analyze();
-  const found = violations.map(
-    (violation) =>
-      `${violation.id}: ${violation.help}\n${violation.nodes
-        .map((node) => `  ${node.target.join(" ")}\n    ${node.failureSummary ?? ""}`)
-        .join("\n")}`,
-  );
-  expect(found, `axe on ${what}`).toEqual([]);
-}
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
@@ -161,7 +122,7 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   await openPage(page, "Endpoints");
   await page.getByRole("button", { name: "New endpoint" }).click();
   const form = page.getByRole("form", { name: "New endpoint" });
-  await form.getByLabel("Name", { exact: true }).fill("globex-pickup");
+  await form.getByLabel("Name", { exact: true }).fill(ENDPOINT);
   await form.getByLabel("Partner", { exact: true }).selectOption({ label: "Second Retail" });
   await form.getByLabel(/^Name or address of the server/).fill("sftp-gateway");
   await form.getByLabel(/^Port/).fill("2022");
@@ -173,11 +134,11 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   await form.getByLabel(/^Folder/).fill("/in");
   await expectNoViolation(page, "the form of an endpoint");
   await form.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
 
-  const panel = page.getByRole("region", { name: "Connection test of “globex-pickup”" });
+  const panel = page.getByRole("region", { name: `Connection test of “${ENDPOINT}”` });
   const run = async () => {
-    await page.getByRole("button", { name: "Test the connection to “globex-pickup”" }).click();
+    await page.getByRole("button", { name: `Test the connection to “${ENDPOINT}”` }).click();
     await panel.getByRole("button", { name: "Run the test" }).click();
   };
   await run();
@@ -186,12 +147,12 @@ test("an endpoint is created, changed, and its connection tested", async ({ page
   const fingerprint = ((await presented.textContent()) ?? "").replace("Host key presented: ", "");
   expect(fingerprint).toMatch(/^SHA256:/);
 
-  await page.getByRole("button", { name: "Change the endpoint “globex-pickup”" }).click();
-  const change = page.getByRole("form", { name: "Change the endpoint “globex-pickup”" });
+  await page.getByRole("button", { name: `Change the endpoint “${ENDPOINT}”` }).click();
+  const change = page.getByRole("form", { name: `Change the endpoint “${ENDPOINT}”` });
   await expect(change.getByLabel(/^Port/)).toHaveValue("2022");
   await change.getByLabel(/^Fingerprint/).fill(`${fingerprint} (ED25519)`);
   await change.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByText("The endpoint “globex-pickup” is saved.")).toBeFocused();
+  await expect(page.getByText(`The endpoint “${ENDPOINT}” is saved.`)).toBeFocused();
   await panel.getByRole("button", { name: "Close" }).click();
   await run();
   await expect(panel.getByRole("status")).toContainText("Every step passed");

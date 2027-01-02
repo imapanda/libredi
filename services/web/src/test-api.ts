@@ -48,6 +48,8 @@ export function fakeApi() {
     sampleLibrary: { registries: [], overrides: [] } as Schemas["SampleLibraryView"],
     sampleReport: undefined as Schemas["SampleValidationResult"] | undefined,
     samples: [] as Record<string, unknown>[],
+    /** The bodies of the rotations of tokens. */
+    rotations: [] as Record<string, unknown>[],
     /** The rows GET /usage answers, whatever the period asked. */
     usage: [] as Schemas["UsageRow"][],
     /** Documents of mapping versions, by "mappingId@version". */
@@ -118,7 +120,10 @@ export function fakeApi() {
   const json = (status: number, body?: unknown) =>
     new Response(body === undefined ? null : JSON.stringify(body), {
       status,
-      headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" },
+      headers: {
+        "content-type": status >= 400 ? "application/problem+json" : "application/json",
+        "x-request-id": "fake-request",
+      },
     });
   const problem = (status: number, title: string) =>
     json(status, { type: "about:blank", title, status });
@@ -651,6 +656,16 @@ export function fakeApi() {
       };
       const secret = add(body.name, body.role, body.environments ?? ["test"]);
       return json(201, { token: tokens.get(secret), secret });
+    }
+    const rotated = /^\/tokens\/(\w+)\/rotation$/.exec(path)?.[1];
+    if (rotated !== undefined && method === "POST") {
+      const [, old] = [...tokens].find(([, token]) => token.id === rotated) ?? [];
+      if (old === undefined) return problem(404, "Not Found");
+      if (old.revokedAt !== null || old.retiresAt !== null) return problem(409, "Conflict");
+      config.rotations.push(body());
+      Object.assign(old, { retiresAt: "2099-11-02T00:00:00.000Z" });
+      const secret = add(old.name, old.role, old.environments);
+      return json(201, { token: tokens.get(secret), secret, retiring: old });
     }
     const revoke = /^\/tokens\/(\w+)$/.exec(path);
     if (revoke !== null && method === "DELETE") {

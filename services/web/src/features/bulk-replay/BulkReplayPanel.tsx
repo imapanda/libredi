@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState } from "react";
 import { BusyButton } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
+import { ProblemMessage } from "../../ProblemMessage.tsx";
 import { randomId } from "../../random-id.ts";
 import { VersionChoice, type VersionMode } from "../../routes/ReplayPanel.tsx";
 import { useSession } from "../../session.tsx";
@@ -158,6 +159,9 @@ export function BulkReplayPanel({
             version={version}
             onVersion={setVersion}
           />
+          {mappings.isError && (
+            <ProblemMessage error={mappings.error} message="replay.mappingsError" />
+          )}
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input

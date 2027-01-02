@@ -427,6 +427,7 @@ export function EndpointForm({
           })}
         </p>
       )}
+      {partners.isError && <ProblemMessage error={partners.error} message="partners.error" />}
       <label htmlFor={`${id}-name`}>{t("endpoints.column.name")}</label>
       <input
         id={`${id}-name`}

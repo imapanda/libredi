@@ -112,6 +112,9 @@ export function ReplayPanel({ message }: { message: Message }) {
             version={version}
             onVersion={setVersion}
           />
+          {mappings.isError && (
+            <ProblemMessage error={mappings.error} message="replay.mappingsError" />
+          )}
           <p>
             <label htmlFor={`${id}-reason`}>{t("replay.reason")}</label>
             <input
