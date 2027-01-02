@@ -1,3 +1,4 @@
+import { canonicalSide } from "@libredi/contracts/canonical-check";
 import type { Mapping } from "@libredi/mapping";
 import { PermanentError } from "@libredi/queue";
 import { MappingFailed, type Translator } from "../pipeline/ports.ts";
@@ -7,6 +8,8 @@ import { MappingFailed, type Translator } from "../pipeline/ports.ts";
  * /v1/mappings/run with the mapping and the reference of the input, the reference of the output in
  * the answer. A 422 is a mapping that fails on the document; another 4xx but 408 and 429 is given
  * up (PermanentError); anything else (503, a network failure, a timeout) is thrown to be retried.
+ * So is an answer that does not say the canonical document was checked (#638): a translator of an
+ * earlier release, during a rolling upgrade, which the next try may not meet.
  */
 export class HttpTranslator implements Translator {
   readonly #url: URL;
@@ -34,12 +37,25 @@ export class HttpTranslator implements Translator {
     });
     const body = (await answer.json().catch(() => ({}))) as {
       output?: { sha256?: string };
+      canonical?: { documentType?: unknown; schemaVersion?: unknown };
       code?: string;
       field?: string | null;
       detail?: string;
       title?: string;
     };
-    if (answer.status === 200 && typeof body.output?.sha256 === "string") return body.output.sha256;
+    if (answer.status === 200 && typeof body.output?.sha256 === "string") {
+      const canonical = canonicalSide(mapping);
+      if (
+        canonical?.side === "output" &&
+        (body.canonical?.documentType !== canonical.documentType ||
+          body.canonical.schemaVersion !== canonical.schemaVersion)
+      ) {
+        throw new Error(
+          "the translator did not check the canonical document it gave: it is of an earlier release than the worker, upgrade it",
+        );
+      }
+      return body.output.sha256;
+    }
     if (answer.status === 422) {
       throw new MappingFailed(
         body.code ?? "MAPPING_FAILED",

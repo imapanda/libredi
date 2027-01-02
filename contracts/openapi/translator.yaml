@@ -82,6 +82,10 @@ paths:
         that reaches a limit fails alone; and a mapping cannot reach the network, the clock or the
         file system.
 
+        A mapping whose `flow` says it gives a canonical document (`direction: inbound`) is held to
+        it: an output that does not follow the schema of `contracts/canonical` that
+        `flow.canonical` names fails the mapping, with the code `CANONICAL_INVALID`.
+
         A mapping that fails on a document is a 422 with the code, the field and the position of
         the failure: nothing partial is written. A replica that is busy, or whose worker died, or
         whose archive does not answer, is a 503 with `Retry-After`: send the call again, to any
@@ -152,8 +156,8 @@ paths:
           description: |
             The call is understood and cannot succeed as it is: the input is too large or is not
             JSON, or the mapping failed on it (an invalid expression, an unavailable function, a
-            limit of time, depth, length or memory, which `limit` names, a failure of an expression).
-            Repeating it gives the same answer.
+            limit of time, depth, length or memory, which `limit` names, a failure of an expression, an
+            output that is not the canonical document it says). Repeating it gives the same answer.
           content:
             application/problem+json:
               schema:
@@ -241,7 +245,8 @@ components:
     Mapping:
       description: |
         A mapping document of `contracts/mapping/mapping.schema.json`. The runner reads its
-        `lookups` and its `fields`; the other properties (name, flow, fixtures) are ignored.
+        `lookups` and its `fields`, and the check of its output its `flow`; the other properties
+        (name, fixtures) are ignored. A mapping without a `flow` gives whatever its fields give.
       type: object
       required: [fields]
       properties:
@@ -287,8 +292,24 @@ components:
         output:
           $ref: "#/components/schemas/ArchiveReference"
           description: The JSON document that the mapping produced, written to the archive.
+        canonical:
+          description: |
+            The canonical document `output` was checked against, and follows: given for a mapping
+            whose `flow` says it gives one, absent for the others. A caller that expects one and
+            does not read this has the answer of a translator that did not check it.
+          type: object
+          required: [documentType, schemaVersion]
+          properties:
+            documentType:
+              type: string
+              examples: [invoice]
+            schemaVersion:
+              type: integer
+              examples: [1]
     MappingErrorCode:
-      description: Why a mapping failed, as `@libredi/mapping` names it.
+      description: |
+        Why a mapping failed, as `@libredi/mapping` names it, or `CANONICAL_INVALID`: it ran, and
+        what it gave is not a valid canonical document of the type its `flow` names.
       enum:
         - INVALID_MAPPING
         - INVALID_EXPRESSION
@@ -299,6 +320,7 @@ components:
         - TIMEOUT
         - OUT_OF_MEMORY
         - WORKER_FAILED
+        - CANONICAL_INVALID
     Problem:
       description: |
         Problem details for HTTP APIs (RFC 9457). `type` is `urn:libredi:problem:` and one of:
@@ -334,7 +356,9 @@ components:
           type:
             - string
             - "null"
-          description: The output field being computed when a mapping failed, such as `lines[2].unit`.
+          description: |
+            The output field being computed when a mapping failed, or the place in the output that
+            breaks the canonical schema, such as `lines[2].unit`.
         position:
           type:
             - integer

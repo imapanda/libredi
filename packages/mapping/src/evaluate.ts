@@ -26,15 +26,21 @@ interface CompiledNode {
   readonly fields?: readonly CompiledNode[];
 }
 
+export interface JsonOptions {
+  /** The time of this document, in milliseconds, when it is not that of the limits. */
+  readonly timeoutMs?: number;
+  /** Sees the output before it is text, and throws to refuse it. */
+  readonly inspect?: (output: unknown) => void;
+}
+
 /** A mapping whose expressions are parsed once, to run on any number of documents. */
 export interface CompiledMapping {
   /** The output for one input document, as JSON data. Throws a {@link MappingError}. */
   run(input: unknown): Promise<Record<string, unknown>>;
   /**
-   * The same output as JSON text, for a caller that writes it to a file. `timeoutMs`: the time of
-   * this document, when it is not that of the limits.
+   * The same output as JSON text, for a caller that writes it to a file.
    */
-  runToJson(input: unknown, timeoutMs?: number): Promise<string>;
+  runToJson(input: unknown, options?: JsonOptions): Promise<string>;
 }
 
 /**
@@ -258,7 +264,7 @@ export function compileMapping(
       return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
     },
 
-    async runToJson(input, timeoutMs = limits.timeoutMs) {
+    async runToJson(input, { timeoutMs = limits.timeoutMs, inspect } = {}) {
       // Before its time begins: it is not for this document if they have to be compiled again.
       const root = rootOf();
       const run: Run = {
@@ -323,9 +329,10 @@ export function compileMapping(
         return objects.length > 0 ? objects : undefined;
       };
 
-      const text = JSON.stringify(
-        (await build(root, "", { context: input, index: 0, from: "" })) ?? {},
-      );
+      const whole: Place = { context: input, index: 0, from: "" };
+      const output = (await build(root, "", whole)) ?? {};
+      inspect?.(output);
+      const text = JSON.stringify(output);
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.
       if (text.length > limits.maxOutputSize) throw overLimit("maxOutputSize", limits);

@@ -68,7 +68,8 @@ fields:
               postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
               country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
   references:
-    forEach: SG1.RFF
+    forEach: SG1.RFF[e1.c2]
+    note: A reference without its number (RFF+CT) is valid EDIFACT, and refers to nothing.
     fields:
       type:
         expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'

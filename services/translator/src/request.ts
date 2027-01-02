@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { canonicalSide } from "@libredi/contracts/canonical-check";
 import { DEFAULT_LIMITS, type Mapping } from "@libredi/mapping";
 import { type MappingSource, mappingSource } from "@libredi/mapping/pool";
 import { z } from "zod";
@@ -31,6 +32,13 @@ const runMappingRequest = z.looseObject({
 export interface RunMappingRequest {
   readonly mapping: MappingSource;
   readonly input: { readonly sha256: string };
+  /** The canonical document the mapping says it gives, which its output is held to (#638). */
+  readonly canonical?: CanonicalDocument;
+}
+
+export interface CanonicalDocument {
+  readonly documentType: string;
+  readonly schemaVersion: number;
 }
 
 export type Parsed =
@@ -112,10 +120,23 @@ export function parseRunMappingRequest(body: Uint8Array): Parsed {
     // The schema above is the one of Mapping. Only what the runner reads goes to the workers: a
     // mapping document comes with its fixtures, which would be copied with each document.
     const { lookups, fields } = result.data.mapping;
-    const mapping = { ...(lookups === undefined ? {} : { lookups }), fields } as Mapping;
+    const side = canonicalSide(result.data.mapping);
+    const canonical =
+      side?.side === "output"
+        ? { documentType: side.documentType, schemaVersion: side.schemaVersion }
+        : undefined;
+    const mapping = {
+      ...(lookups === undefined ? {} : { lookups }),
+      fields,
+      ...(canonical === undefined ? {} : { flow: { direction: "inbound", canonical } }),
+    } as Mapping;
     return {
       ok: true,
-      value: { mapping: mappingSource(mapping), input: { sha256: result.data.input.sha256 } },
+      value: {
+        mapping: mappingSource(mapping),
+        input: { sha256: result.data.input.sha256 },
+        ...(canonical === undefined ? {} : { canonical }),
+      },
     };
   }
   return {

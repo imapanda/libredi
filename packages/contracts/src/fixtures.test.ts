@@ -78,9 +78,9 @@ describe("fixtureProblems (#537)", () => {
       ]),
     );
     expect(problems.get("a number")).toBe(
-      "expected/lines/0/unitPrice/amount must be string: the expected of the fixture is not a valid canonical order (contracts/canonical/v1).",
+      'expected.lines[0].unitPrice.amount: it is 12.5, and must be text, in quotes ("2.50") (contracts/canonical/v1/order.schema.json, rule type). The expected of the fixture is not a valid canonical order.',
     );
-    expect(problems.get("a part")).toMatch(/^expected must have required property/);
+    expect(problems.get("a part")).toMatch(/^expected\.[a-zA-Z]+: it is missing/);
   });
 
   it("stops at the first error of a large document, and cuts what it echoes", () => {
@@ -96,7 +96,9 @@ describe("fixtureProblems (#537)", () => {
       ]),
     );
     expect(Date.now() - started).toBeLessThan(2_000);
-    expect(problems.get("many wrong lines")).toMatch(/^input\/lines\/0 must have required/);
+    expect(problems.get("many wrong lines")).toMatch(
+      /^input\.lines\[0\]\.[a-zA-Z]+: it is missing/,
+    );
     expect(problems.get("a long name")?.length).toBeLessThan(500);
   });
 
@@ -121,10 +123,10 @@ describe("fixtureProblems (#537)", () => {
     );
     expect([...problems.keys()]).toEqual(["no number", "unknown"]);
     expect(problems.get("no number")).toMatch(
-      /^input must have required property 'documentNumber': the input of the fixture/,
+      /^input\.documentNumber: it is missing.* The input of the fixture is not a valid canonical order\.$/,
     );
     expect(problems.get("unknown")).toMatch(
-      /^input must NOT have additional properties \(colour\): /,
+      /^input\.colour: it is not a property a canonical order has there /,
     );
   });
 });

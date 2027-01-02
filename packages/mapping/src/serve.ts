@@ -1,3 +1,4 @@
+import { canonicalProblemText, outputProblem } from "@libredi/contracts/canonical-check";
 import { MappingError, type MappingErrorData, toMappingError } from "./errors.ts";
 import { type CompiledMapping, compileMapping, type Mapping } from "./evaluate.ts";
 import type { Expression } from "./expression.ts";
@@ -70,6 +71,28 @@ const weightOf = (source: string): number => 18_000 + 75 * source.length;
  */
 const KEPT_CHARACTERS = 2_000_000;
 
+/**
+ * Refuses an output that is not the canonical document its mapping says it gives (`flow`, #638).
+ * For a file, whose output goes on to the archive as it is: checked here, where it is an object and
+ * the limits of the document hold, it is never read again for that.
+ */
+function holdTo(mapping: Mapping, output: unknown): void {
+  const problem = outputProblem(mapping, output);
+  if (problem === null) return;
+  throw new MappingError({
+    code: "CANONICAL_INVALID",
+    message: canonicalProblemText(problem),
+    field: problem.path === "" ? null : problem.path,
+    position: null,
+  });
+}
+
+/** A mapping of the cache: compiled, and what it says it gives, without the rest of it. */
+interface KnownMapping {
+  readonly compiled: CompiledMapping;
+  readonly given: Mapping;
+}
+
 /** What a worker does with each message, a thread or a process alike. */
 export interface Handler {
   run(job: Job): Promise<Reply>;
@@ -102,12 +125,17 @@ function parseJson(bytes: Uint8Array): unknown {
  */
 export function createHandler(limits: Limits, spent?: () => number): Handler {
   const expressions = new RecentlyUsed<Expression>(KEPT_BYTES, weightOf);
-  const mappings = new RecentlyUsed<CompiledMapping>(KEPT_CHARACTERS);
+  const mappings = new RecentlyUsed<KnownMapping>(KEPT_CHARACTERS);
   const surroundings = { expressions, ...(spent === undefined ? {} : { spent }) };
-  const compiled = (job: Job): CompiledMapping => {
+  const mappingOf = (job: Job): KnownMapping => {
     const known = mappings.get(job.key);
     if (known !== undefined) return known;
-    const mapping = compileMapping(JSON.parse(job.source) as Mapping, limits, surroundings);
+    const source = JSON.parse(job.source) as Mapping;
+    const { flow } = source as Mapping & { readonly flow?: unknown };
+    const mapping = {
+      compiled: compileMapping(source, limits, surroundings),
+      given: { fields: {}, flow } as Mapping,
+    };
     mappings.set(job.key, mapping, job.source.length);
     return mapping;
   };
@@ -116,10 +144,14 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
       try {
         if ("json" in job) {
           const input = parseJson(job.json);
-          const text = await compiled(job).runToJson(input, job.timeoutMs);
+          const { compiled, given } = mappingOf(job);
+          const text = await compiled.runToJson(input, {
+            inspect: (output) => holdTo(given, output),
+            ...(job.timeoutMs === undefined ? {} : { timeoutMs: job.timeoutMs }),
+          });
           return { id: job.id, ok: true, output: new TextEncoder().encode(text) };
         }
-        return { id: job.id, ok: true, output: await compiled(job).run(job.input) };
+        return { id: job.id, ok: true, output: await mappingOf(job).compiled.run(job.input) };
       } catch (thrown) {
         // JSONata may still be evaluating the rest of the document that failed. It only ever waits
         // for promises, so once the event loop turns nothing of it is left: the worker then
