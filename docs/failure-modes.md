@@ -95,6 +95,17 @@ help, and never when it could do something twice
 | The api | Does not answer in time | The call ends at its limit (10 s, 35 s for a tool of the MCP server, 60 s in the connectors) and is not made again: what it asked for may still be running | The error, where the call was made | The same |
 | The api | Stays down, or its database does | The MCP server and the connectors leave it alone after 10 failures in a row, as the worker does with the translator. The files stay with their source, or in the gateway's folder; an assistant is told when to call again | `the api keeps failing`, then `the api answers again`; `libredi_circuit_open{dependency="api"}`, `LibrediDependencyUnavailable` | `services/mcp/src/api-down.test.ts`, `services/connectors/internal/circuit/circuit_test.go` |
 
+## For a long time
+
+A service that forgets a timer, a socket or a listener at each failure works for days, then stops.
+`services/worker/src/pipeline/long-run.test.ts` runs the worker's loop while the archive, the
+translator and the statements of its jobs fail at random, and
+`services/api/src/storage/long-run.test.ts` the api on a PostgreSQL whose network cuts, freezes and
+refuses, with clients that leave in the middle. Every message arrives, each file is recorded once, no
+caller is told that it is wrong, and the process holds no more at the end than after a while: memory,
+sockets, timers, listeners. They take a few seconds; before a release, or after a change to one of
+these loops, make them last ([development](development.md)).
+
 ## With a pooler in front of PostgreSQL
 
 The limits are given to PostgreSQL when a connection opens (`statement_timeout`,

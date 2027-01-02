@@ -283,6 +283,16 @@ against the partner's identifiers. So (#480):
 | `scripts/test-sftp-intake.sh` | Check what a partner's upload becomes on SFTPGo itself, in one container, with the limits of `compose.yaml` and the rules, the sweeper's account and the users that `scripts/sftp-gateway.sh` makes: recorded once, kept under a name of its own while the connectors are down, never replaced, and sent again by the sweeper whatever the partner's own limits (needs `docker`, `go`, `node`, `curl`, `jq`, `ssh-keygen`): see the [SFTP gateway](sftp-gateway.md#files-left-in-in). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 
+The long runs (`long-run.test.ts`) use the loops of the worker and of the api again and again while
+everything fails at random, and fail when a message is lost or something is left behind. They take a
+few seconds; `LIBREDI_LONG_RUN` makes them as many times longer, and `LIBREDI_SEED`, which a run that
+fails prints, starts from the same draws. The one of the api needs a PostgreSQL
+(`scripts/test-database.sh` runs it):
+
+```bash
+LIBREDI_LONG_RUN=50 pnpm --filter @libredi/worker exec vitest run --silent=false src/pipeline/long-run.test.ts
+```
+
 Go, from `services/connectors`:
 
 ```bash

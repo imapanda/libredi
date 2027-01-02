@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Mapping } from "@libredi/mapping";
 import { Outage, PermanentError, UnavailableError } from "@libredi/queue";
 import { Circuit, CircuitOpenError, type CircuitOptions, type Verdict } from "@libredi/service-kit";
-import { unlessAborted } from "../pipeline/in-parallel.ts";
+import { unlessAborted, withinTime } from "../pipeline/in-parallel.ts";
 import { MappingFailed, MappingInputUnreadable, type Translator } from "../pipeline/ports.ts";
 
 /**
@@ -197,22 +197,26 @@ export class HttpTranslator implements Translator {
   }
 
   async #ask(request: string, signal: AbortSignal | undefined): Promise<string> {
-    const limit = AbortSignal.timeout(this.#timeoutMs);
     let status: number;
     let headers: Headers;
     let text: string;
+    let late = false;
     try {
-      const answer = await fetch(this.#url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: request,
-        signal: signal === undefined ? limit : AbortSignal.any([limit, signal]),
+      [status, headers, text] = await withinTime(this.#timeoutMs, signal, async (limited) => {
+        limited.addEventListener("abort", () => {
+          late = signal?.aborted !== true;
+        });
+        const answer = await fetch(this.#url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: request,
+          signal: limited,
+        });
+        return [answer.status, answer.headers, await answer.text()] as const;
       });
-      ({ status, headers } = answer);
-      text = await answer.text();
     } catch (error) {
       if (signal?.aborted === true) throw new Stopped(signal.reason);
-      throw await this.#unanswered(error, limit.aborted);
+      throw await this.#unanswered(error, late);
     }
     const body = objectIn(text);
     const sha256 = body.output?.sha256;
