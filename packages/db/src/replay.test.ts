@@ -211,6 +211,17 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
   const replays = async (id: string) =>
     Number((await one("SELECT count(*)::int AS n FROM api.messages WHERE replay_of = $1", [id])).n);
 
+  it("records a replay in the name of who asked, never of a service", async () => {
+    const original = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
+    await expect(
+      as("libredi_api", "SELECT api.replay_message($1, 'service', 'worker', $2, 'try') AS id", [
+        original,
+        [ids["orders2"], ids["erp1"]],
+      ]),
+    ).rejects.toThrow(/audit_log_replay_author/);
+    expect(await replays(original)).toBe(0);
+  });
+
   it("replays a message as a new message linked to it, with the versions chosen, and records who asked", async () => {
     const original = await failedMessage(ids["test"] as number, ids["flow-test"] as number);
     const [row] = await replay(original, [ids["orders2"], ids["erp1"]], "unit fixed in v2");
