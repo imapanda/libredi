@@ -568,7 +568,7 @@ func (s *Service) resultsLetIn(at endpointMetrics) func() {
 	var warned time.Time
 	return func() {
 		at.inc(func(m *serviceMetrics) *obs.Metric { return m.letIn })
-		if now := s.now(); warned.IsZero() || now.Sub(warned) >= 24*time.Hour {
+		if now := s.clock(); warned.IsZero() || now.Sub(warned) >= 24*time.Hour {
 			warned = now
 			s.log.Warn("a mail came with an Authentication-Results header of the mail server's own id, which that "+
 				"server should remove: see its settings in docs/connectors.md, files in (said once a day)",
