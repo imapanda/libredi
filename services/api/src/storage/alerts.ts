@@ -55,15 +55,16 @@ export class PgAlertMessageSource implements AlertMessageSource {
     // limit is for each kind, as the service counts them: many of one do not push the others out.
     const { rows } = await this.#pool.query<MessageRow>(
       `SELECT id, state, since, partner, file_name, error
-        FROM (
-          SELECT a.*, row_number() OVER (
-            PARTITION BY CASE WHEN a.state IN ('failed', 'delivered') THEN a.state ELSE 'stuck' END
-            ORDER BY a.since, a.id) AS place
-          FROM api.alert_messages($1, $2, $3, $4, $5) a
-        ) ranked
-        WHERE place <= ${MAX_CANDIDATES + 1}
+        FROM api.alert_messages($1, $2, $3, $4, $5, $6)
         ORDER BY since, id`,
-      [environment, query.receivedAfter, query.failed, query.stuckSince, query.unacknowledgedSince],
+      [
+        environment,
+        query.receivedAfter,
+        query.failed,
+        query.stuckSince,
+        query.unacknowledgedSince,
+        MAX_CANDIDATES + 1,
+      ],
     );
     return rows.map((row) => alertMessage(row, environment));
   }

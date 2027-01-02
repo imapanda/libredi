@@ -466,7 +466,7 @@ too long, or sent and not acknowledged. It is the one definition for the worker'
 (`api.worker_alert_messages`, which adds the reference) and for the console's list (#698), and it
 starts from what waits, never from all the messages of the period: the index of the failed ones,
 `api.messages_in_progress`, and `api.interchanges.acknowledgement_awaited_since`, which a trigger sets
-when a message is delivered and clears when it moves on.
+when a message is delivered and clears when it moves on. With a limit, it gives the oldest of each kind.
 
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
