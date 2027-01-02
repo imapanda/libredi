@@ -134,5 +134,8 @@ export function createStaticServer(options: StaticServerOptions): Server {
   server.requestTimeout = 10_000;
   server.headersTimeout = 5_000;
   server.keepAliveTimeout = 5_000;
+  // A connection on which nothing moves: a client that stopped reading its answer. Every answer is
+  // ready when it is asked for, so silence is never the server at work.
+  server.timeout = 30_000;
   return server;
 }

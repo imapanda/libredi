@@ -687,6 +687,49 @@ importers:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))
 
+  packages/simulation:
+    dependencies:
+      '@libredi/api':
+        specifier: workspace:*
+        version: link:../../services/api
+      '@libredi/db':
+        specifier: workspace:*
+        version: link:../db
+      '@libredi/edifact':
+        specifier: workspace:*
+        version: link:../edifact
+      '@libredi/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
+      '@libredi/mapping':
+        specifier: workspace:*
+        version: link:../mapping
+      '@libredi/queue':
+        specifier: workspace:*
+        version: link:../queue
+      '@libredi/worker':
+        specifier: workspace:*
+        version: link:../../services/worker
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.12
+      '@types/pg':
+        specifier: 'catalog:'
+        version: 8.23.1
+      pg:
+        specifier: 'catalog:'
+        version: 8.23.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(jsdom@31.3.0)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/x12:
     devDependencies:
       '@types/node':
