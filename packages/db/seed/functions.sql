@@ -402,6 +402,9 @@ BEGIN
     0, run.seed) AS sha256) AS f
   ORDER BY m.at, m.n;
 
+  INSERT INTO api.messages_in_progress (message_id)
+  SELECT m.id FROM day_messages m WHERE m.state IN ('received', 'parsed', 'validated', 'mapped');
+
   INSERT INTO api.transitions (message_id, from_state, to_state, at, component, login_role, flow_id,
     mapping_version_ids, detail)
   SELECT v.id, v.from_state, v.to_state, v.at, 'worker', 'libredi_worker_login', m.flow_id,
