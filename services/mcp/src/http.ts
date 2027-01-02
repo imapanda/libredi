@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
+import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { API_TIMEOUT_MS } from "./tool.ts";
 import { createTools } from "./tools.ts";
@@ -270,10 +271,11 @@ class Refusals {
 }
 
 /**
- * Requests of one token, and of them all, that one replica serves at once. Each may hold a body of
+ * Requests of one token, and of them all, that one replica holds at once. Each may have a body of
  * 1.5 MiB and the answers of the api while it runs (a list of every flow, a file of 4 MiB), in the
- * 512 MiB of its container: past these, a request is told to come back in a second, before its body
- * is read, and the others go on.
+ * 512 MiB of its container: past these, a request is told to come back, before its body is read, and
+ * the others go on. The places of work (server.ts) are fewer, and not shared out between tokens: these
+ * also count the requests whose client is sending, or reading, and has no place of work meanwhile.
  */
 export const AT_ONCE_PER_TOKEN = 8;
 export const AT_ONCE = 48;
@@ -524,7 +526,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const server = createServer({ connectionsCheckingInterval: 1_000 }, (request, response) => {
     for (const [name, value] of Object.entries(DATA_HEADERS)) response.setHeader(name, value);
     // A client that leaves in the middle of its request ends its read with an error: caught here.
-    serve(request, response).catch((error: unknown) => failed(response, error));
+    // The place of the request (server.ts) is given back once the work for it has ended.
+    holdPlace(request, serve(request, response)).catch((error: unknown) => failed(response, error));
   });
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -601,6 +604,19 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         problem(429, "Too Many Requests", `${why} Retry in ${seconds} seconds.`),
         { "content-type": "application/problem+json", "retry-after": String(seconds) },
       );
+    /** In the words of the refusals before this handler (server.ts): nothing was done, retry. */
+    const overloaded = (refusal: Parameters<typeof refusalOf>[0]) => {
+      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+      sendJson(
+        response,
+        503,
+        { ...problem(503, "Service Unavailable", detail), code },
+        {
+          "content-type": "application/problem+json",
+          "retry-after": String(retryAfterSeconds),
+        },
+      );
+    };
     // Not even the form of a token: refused here, neither asked to the api nor counted.
     if (!TOKEN_FORM.test(token)) {
       unauthorized();
@@ -675,18 +691,16 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       if (place === "token") {
         limited(1, `More than ${AT_ONCE_PER_TOKEN} requests of this token are running.`);
       } else {
-        sendJson(
-          response,
-          503,
-          problem(503, "Service Unavailable", "The server is busy. Retry in 1 second."),
-          { "content-type": "application/problem+json", "retry-after": "1" },
-        );
+        overloaded("full");
       }
       return;
     }
     // Once, however the request ends: answered, failed, or its client gone.
     response.once("close", place);
 
+    // A client that sends its body slowly has no place of work meanwhile (server.ts), and then goes
+    // ahead of the requests that have had none.
+    if (!request.complete) yieldPlace(request);
     const body =
       request.method === "POST"
         ? await inTime(readBody(request), options.bodyMs ?? BODY_MS)
@@ -712,6 +726,12 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         // What is left of the body is not read.
         { "content-type": "application/problem+json", connection: "close" },
       );
+      return;
+    }
+    const refusal = await retakePlace(request);
+    if (refusal === "left") return;
+    if (refusal !== undefined) {
+      overloaded(refusal);
       return;
     }
     const headers = new Headers();
@@ -744,6 +764,9 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
+    // A JSON answer is ready: reading it takes no place. An event stream is the tool at work.
+    if (!/^text\/event-stream\b/.test(answer.headers.get("content-type") ?? ""))
+      yieldPlace(request);
     // A client that leaves, or reads too slowly, ends it (and the error is the catch's).
     await relay(answer.body, response, options.answerMs ?? ANSWER_MS);
   }

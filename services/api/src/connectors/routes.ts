@@ -88,8 +88,14 @@ export function registerEndpointTestRoutes(
             "endpoint not tested",
           );
           await record({ ok: false, failedStep: null, code: null, durationMs: null });
+          const busy =
+            error instanceof EndpointTestUnavailable ? error.retryAfterSeconds : undefined;
+          if (busy !== undefined) reply.header("retry-after", String(busy));
           // Their messages are written for the operator, and hold nothing secret: shown as they are.
-          return sendProblem(request, reply, error.statusCode, { detail: error.message });
+          return sendProblem(request, reply, error.statusCode, {
+            ...(busy === undefined ? {} : { code: "OVERLOADED" }),
+            detail: error.message,
+          });
         }
         throw error;
       }

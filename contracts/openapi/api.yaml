@@ -4335,19 +4335,6 @@ components:
           type: integer
           minimum: 400
           maximum: 599
-        code:
-          type: string
-          pattern: "^[A-Z][A-Z0-9_]{0,63}$"
-          description: |
-            A stable code, for programs, of a refusal they have to tell from the others of its status.
-            The intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and
-            `IDEMPOTENCY_KEY_REUSED` (409),
-            `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`
-            (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
-            `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
-            `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-            twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
-            replay that several flows could run has `FLOW_AMBIGUOUS` (422).
         detail:
           type: string
         instance:
@@ -4355,6 +4342,33 @@ components:
         requestId:
           type: string
           description: Identifier of the request, as in the X-Request-Id header.
+        code:
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]*$"
+          description: |
+            The reason, for a program: it never changes once it is published, while `detail` is for a
+            person and may be reworded. Not every problem has one, and there may be new ones.
+
+            - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
+              done: send the request again after `Retry-After`.
+            - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+            - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
+              done: check before sending it again, or send it again with its `Idempotency-Key`.
+            - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+              after `Retry-After`.
+            - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+              `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+              of the file may send.
+            - `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file
+              waits at its source.
+            - `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`
+              (422): what the request names is not there.
+            - `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.
+            - `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.
+            - `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.
+            - `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay
+              that somebody has to confirm, or whose flow they name.
+          examples: [OVERLOADED]
         promotion:
           $ref: "#/components/schemas/PromotionReport"
           description: Why a promotion was refused (status 422).

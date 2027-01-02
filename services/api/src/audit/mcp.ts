@@ -100,6 +100,7 @@ export function registerMcpAudit(
     if (result.isAllowed || !result.isExceeded) return;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
+      code: "RATE_LIMITED",
       detail: `A token may make ${MCP_CALLS_PER_MINUTE} calls a minute for an assistant. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });

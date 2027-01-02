@@ -6569,11 +6569,6 @@ export const openapi: { readonly [key: string]: unknown } = {
             "minimum": 400,
             "maximum": 599
           },
-          "code": {
-            "type": "string",
-            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
-            "description": "A stable code, for programs, of a refusal they have to tell from the others of its status.\nThe intake gives one: `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` and\n`IDEMPOTENCY_KEY_REUSED` (409),\n`ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN` and `ARCHIVE_OBJECT_MISSING`\n(422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and\n`PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has\n`CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file\ntwice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A\nreplay that several flows could run has `FLOW_AMBIGUOUS` (422).\n"
-          },
           "detail": {
             "type": "string"
           },
@@ -6583,6 +6578,14 @@ export const openapi: { readonly [key: string]: unknown } = {
           "requestId": {
             "type": "string",
             "description": "Identifier of the request, as in the X-Request-Id header."
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was\n  done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be\n  done: check before sending it again, or send it again with its `Idempotency-Key`.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n- `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file\n  waits at its source.\n- `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`\n  (422): what the request names is not there.\n- `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.\n- `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.\n- `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.\n- `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay\n  that somebody has to confirm, or whose flow they name.\n",
+            "examples": [
+              "OVERLOADED"
+            ]
           },
           "promotion": {
             "$ref": "#/components/schemas/PromotionReport",
