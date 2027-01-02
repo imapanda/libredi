@@ -84,7 +84,7 @@ export function registerSpecificationRoutes(
   api.post(
     "/environments/:environment/specifications",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       // The base64 of a specification of the largest size, and the rest of the request.
       bodyLimit: Math.ceil(MAX_SPECIFICATION_BYTES / 3) * 4 + 64 * 1024,
       schema: {
@@ -162,7 +162,7 @@ export function registerSpecificationRoutes(
   api.delete(
     "/environments/:environment/specifications/:id",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: { params: ItemParams, response: { 204: z.null() } },
     },
     async (request, reply) => {

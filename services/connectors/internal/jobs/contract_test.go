@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -67,6 +68,7 @@ func postgresHarness(t *testing.T) harness {
 	if err := p.Create(t.Context(), name); err != nil {
 		t.Fatal(err)
 	}
+	createQueueState(t, pool)
 	return harness{q: p, pass: func() { time.Sleep(1100 * time.Millisecond) }, queue: name,
 		archived: func(t *testing.T) int {
 			_, a, _ := tables(name)
@@ -93,6 +95,39 @@ func postgresHarness(t *testing.T) harness {
 		}}
 }
 
+// createQueueState runs the migration of api.queue_state, which Stats calls, on a database that
+// has pgmq only. Found by its name, whatever its number.
+func createQueueState(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	files, err := filepath.Glob("../../../../packages/db/migrations/*_queue_state.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the queue_state migration: %v, %v", files, err)
+	}
+	sql, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := `select pg_advisory_xact_lock(7230002);`
+	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_worker", "libredi_connectors"} {
+		stub += `do $$ begin create role ` + role + ` nologin; exception when duplicate_object then null; end $$;`
+	}
+	stub += `create schema if not exists api; create schema if not exists connectors;
+		grant usage, create on schema api, connectors to libredi_owner;
+		drop function if exists connectors.queue_state; drop function if exists api.queue_state;`
+	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		for _, script := range []string{stub, string(sql), `reset role; alter function api.queue_state owner to current_user;
+			alter function connectors.queue_state owner to current_user`} {
+			if _, err := tx.Exec(t.Context(), script); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueContract(t *testing.T) {
 	for name, h := range map[string]func(*testing.T) harness{"memory": memoryHarness, "postgres": postgresHarness} {
 		t.Run(name, func(t *testing.T) {
@@ -105,6 +140,7 @@ func TestQueueContract(t *testing.T) {
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
+			t.Run("groups left out", func(t *testing.T) { contractLeaveOut(t, h(t)) })
 			t.Run("a deferred job keeps its turn", func(t *testing.T) { contractDeferredTurn(t, h(t)) })
 			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
@@ -368,6 +404,33 @@ func contractGroups(t *testing.T, h harness) {
 	}
 }
 
+// The jobs of the groups left out stay as they are, and the others go on.
+func contractLeaveOut(t *testing.T, h harness) {
+	sendGroups(t, h, "a", "a", "b", "b", "c", "")
+	claim := func(limit int, leaveOut ...string) (got []string) {
+		jobs, err := h.q.ClaimExcept(t.Context(), h.queue, limit, time.Minute, leaveOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.Attempt != 1 {
+				t.Fatalf("attempt %d", j.Attempt)
+			}
+			got = append(got, j.Group)
+		}
+		return got
+	}
+	if got := claim(9, "b", "no such group", "b"); !slices.Equal(got, []string{"a", "c", "", "a"}) {
+		t.Fatalf("without b: %q", got)
+	}
+	if got := claim(9, "b"); len(got) != 0 {
+		t.Fatalf("nothing but b is left: %q", got)
+	}
+	if got := claim(9, "", "a"); !slices.Equal(got, []string{"b", "b"}) {
+		t.Fatalf("b: %q", got)
+	}
+}
+
 // A job given back to be tried again does not wait for all those never claimed, nor they for
 // it: they are taken by turns.
 func contractTurns(t *testing.T, h harness) {
@@ -508,7 +571,19 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 		select now() + interval '1 hour', g % 2, case when g % 2 = 1 then now() end, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
 		t.Fatal(err)
 	}
-	sendGroups(t, h, "up")
+	// As many that are ready, for an endpoint that has all it takes at once.
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		select now() - interval '1 hour', '{"x-pgmq-group": "full"}', '{}' from generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		values (now(), '{"x-pgmq-group": "up"}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	// The gauges neither read the table: as many pages as jobs they count.
+	if s, err := h.q.Stats(t.Context(), h.queue); err != nil || s.Depth < countCap || s.InFlight != countCap || s.OldestAgeSeconds < 3600 {
+		t.Fatalf("stats %+v, %v", s, err)
+	}
 	conn, err := p.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -532,7 +607,8 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 	}
 	var text string
 	if err := conn.QueryRow(t.Context(), `explain (analyze, buffers, format json)
-		execute one_claim(60, '', '', '-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		execute one_claim(60, array['', 'down!'], array['down', chr(1114111)], array['', 'full!'], array['full', chr(1114111)],
+			'-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(text), &plan); err != nil {
