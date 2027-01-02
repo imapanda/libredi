@@ -271,7 +271,8 @@ messages). A CONTRL from a partner is a message of its own, with a `contrl.recei
 What each CONTRL said is kept with the message it is about (`api.acknowledgements`, migration
 `0038`): its outcome, its file, the message that carried it, and whether the answer was taken. The
 file is kept as long as the message it acknowledges, even when retention has removed the CONTRL's
-own message.
+own message. The api gives them with the history of the message (`GET /messages/{id}/history`,
+`acknowledgements`), and their files.
 
 The other way: an inbound interchange that asks for an acknowledgement (UNB 0031 = 1) gets its
 CONTRL in the `message.parse` step, whatever its check found: written by
@@ -348,7 +349,7 @@ the api's).
 | The CONTRLs of a file whose interchanges ask for more than 500 | None: the file is refused (`TOO_MANY_INTERCHANGES`) before one is written |
 | The same interchange twice, in two files, read at the same moment | One is accepted, the other rejected with 26 |
 | The step stops after the CONTRL is written, before it commits | Nothing of it stays, nor its number: the next attempt writes the one CONTRL |
-| The CONTRL cannot be delivered | The order goes on to the ERP. The failure is kept with the CONTRL and alerts (`acknowledgement-not-delivered`): the same file is sent again [from the dead-letter queue](../../docs/operations.md#the-dead-letter-queue), never another one |
+| The CONTRL cannot be delivered | The order goes on to the ERP. The failure is kept with the CONTRL and alerts (`acknowledgement-not-delivered`): a person sends the same file again through the api ([how](../../docs/runbook.md#in-app-acknowledgement-not-delivered)), never another one |
 
 ## When a job is given up
 

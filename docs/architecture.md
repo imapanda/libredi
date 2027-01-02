@@ -30,7 +30,9 @@ stateDiagram-v2
     Parsed --> Validated: directory and partner rules OK
     Validated --> Mapped: canonical document built, output rendered
     Mapped --> Delivered: written to destination, confirmed
-    Delivered --> Acknowledged: CONTRL / APERAK / MDN received or sent
+    Delivered --> Acknowledged: the partner accepts it (CONTRL)
+    Delivered --> Failed: the partner rejects it (CONTRL)
+    Validated --> Acknowledged: a partner's CONTRL, once read
     Received --> Failed
     Parsed --> Failed
     Validated --> Failed
