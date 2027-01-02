@@ -27,7 +27,8 @@ index_digest="sha256:$(sha256sum "$work/index.json" | cut -d ' ' -f 1)"
 
 # STUB_FAIL_READS: how many reads of a manifest fail first; STUB_STALE_READS: how many serve the
 # stale one next; STUB_FAIL_CREATES: how many `imagetools create` fail first; STUB_OTHER_BUILT: the
-# index pushed for amd64 holds another image. The counters reach the stand-in as variables of the
+# index pushed for amd64 holds another image; STUB_LATEST: the version that the tags 1.2, 1 and latest
+# hold, "missing" for none. The counters reach the stand-in as variables of the
 # command, then live in files of $STUB.
 mkdir "$work/bin"
 cat >"$work/bin/docker" <<'EOF'
@@ -42,6 +43,15 @@ case "$*" in
   "buildx imagetools create"*)
     if take STUB_FAIL_CREATES; then echo "ERROR: failed to push" >&2; exit 1; fi ;;
   *" --raw")
+    case "$*" in
+      *:1.2" --raw" | *:1" --raw" | *:latest" --raw")
+        # Once moved, a tag serves the index it was moved to.
+        if ! grep -q "create --tag ${4% --raw}" "$STUB/calls" && [ -n "${STUB_LATEST:-}" ]; then
+          if [ "$STUB_LATEST" = missing ]; then echo "ERROR: $4: not found" >&2; exit 1; fi
+          if [ "$STUB_LATEST" = broken ]; then echo "ERROR: 503" >&2; exit 1; fi
+          printf '{"annotations":{"org.opencontainers.image.version":"%s"}}' "$STUB_LATEST"; exit 0
+        fi ;;
+    esac
     if take STUB_FAIL_READS; then echo "ERROR: httpReadSeeker: failed open: not found" >&2; exit 1; fi
     if take STUB_STALE_READS; then cat "$STUB/stale.json"; exit 0; fi
     case "$*" in
@@ -63,7 +73,7 @@ run() { # run <expected status> <description> <publish-image.sh arguments...>
   rm -f "$work/calls" "$work/STUB_"* "$work/out"
   status=0
   PATH="$work/bin:$PATH" STUB="$work" GITHUB_OUTPUT="$work/out" GITHUB_STEP_SUMMARY=/dev/null \
-    RUNNER_TEMP="$work" GITHUB_REF=refs/heads/main \
+    RUNNER_TEMP="$work" GITHUB_REF="${REF:-refs/heads/main}" \
     GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 PUBLISH_RETRY_DELAY=0 \
     sh "$script" "$@" >"$work/stdout" 2>"$work/stderr" || status=$?
   if [ "$status" = "$want" ]; then
@@ -108,6 +118,29 @@ STUB_FAIL_CREATES=1 run 0 "tags: a create that fails is tried again" tags "$repo
 STUB_STALE_READS=9 PUBLISH_TRIES=2 run 1 "tags: fails when the tag never points to the index" \
   tags "$repo" "$index_digest"
 expect_in "$work/stderr" "is no longer $index_digest" "tags: says which tag is wrong"
+
+not_in() { # not_in <file> <text> <description>
+  if grep -qF -e "$2" "$1"; then
+    echo "FAIL  $3: '$2' is in $(basename "$1")" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok    $3"
+  fi
+}
+release() { # release <what the moving tags hold> <expected status> <description>: publishes v1.2.10
+  STUB_LATEST=$1 REF=refs/tags/v1.2.10 PUBLISH_TRIES=2 run "$2" "$3" tags "$repo" "$index_digest"
+}
+release 1.2.9 0 "tags: a release moves the tags of the one before"
+for tag in 1.2 1 latest; do expect_in "$work/calls" "create --tag $repo:$tag $repo@" "tags: $tag moves"; done
+release missing 0 "tags: the first release makes them"
+expect_in "$work/calls" "create --tag $repo:latest $repo@" "tags: latest is made"
+release 1.2.10 0 "tags: the same release again"
+expect_in "$work/calls" "create --tag $repo:latest $repo@" "tags: latest is written again"
+release 1.2.11 0 "tags: an earlier release started again"
+not_in "$work/calls" "imagetools create" "tags: no tag goes back"
+expect_in "$work/stdout" "$repo:latest stays on 1.2.11, which is newer than 1.2.10" "tags: says why"
+release broken 1 "tags: fails when the version of a tag cannot be read"
+not_in "$work/calls" "imagetools create" "tags: nothing is moved blindly"
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures case(s) failed" >&2

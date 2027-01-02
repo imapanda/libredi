@@ -11,7 +11,7 @@
 #   SHA256SUMS.sigstore.json    the signature of SHA256SUMS: cosign, keyless, by this workflow
 #
 # and a signed provenance attestation of the archive and of install.sh on GitHub. install.sh checks
-# the archive against SHA256SUMS, and SHA256SUMS against its signature when cosign is installed.
+# the archive against SHA256SUMS, and SHA256SUMS against its signature.
 # Nothing is published here. See docs/ci-cd.md, "The files of a release".
 name: Bundle
 

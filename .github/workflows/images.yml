@@ -12,7 +12,8 @@
 #   (.github/scripts/image-tags.sh). It is signed with cosign, keyless (the OIDC identity of this
 #   workflow), and gets a provenance attestation and an SBOM attestation per architecture from
 #   GitHub; only then do the tags that move (edge, latest...) point to it. Nothing is published
-#   unless every image passed on both architectures.
+#   unless every image passed on both architectures, nor, for a release, before a maintainer approved
+#   it in the environment `release`.
 #
 # See docs/ci-cd.md, "Container images", for what is published and how to verify it.
 name: Images
@@ -184,12 +185,31 @@ jobs:
           name: digest-${{ matrix.image }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/${{ matrix.arch }}
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7 # a release waits for its approval
+
+  # A release is signed for everybody who installs it, so a maintainer approves it, as for its files
+  # (bundle.yml): the environment `release`, with required reviewers in its settings, holds this job.
+  # A push to main publishes `edge` without it.
+  approve:
+    name: Approve the release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo "$GITHUB_REF_NAME may be published."
 
   publish:
     name: Publish (${{ matrix.image }})
-    needs: build
-    if: github.event_name == 'push' && github.repository == 'imapanda/libredi'
+    needs: [build, approve]
+    # Every image built, and the release approved: `approve` is skipped on main only, where it has
+    # nothing to hold. Refused or failed, nothing is published.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.repository == 'imapanda/libredi' &&
+      needs.build.result == 'success' &&
+      (needs.approve.result == 'success' || (needs.approve.result == 'skipped' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

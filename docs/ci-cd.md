@@ -192,7 +192,10 @@ required check: `ci.yml` keeps testing the amd64 image of what a pull request to
 On a push to `main` (except one that changes only documentation) and on a tag `v*`, the same jobs
 then publish what they have just tested to GitHub Container Registry, with the `GITHUB_TOKEN` of the
 run and no other secret. A **preflight** job runs first: it refuses a tag that is not a semantic
-version, and a tag whose commit is not on `main`, before anything is built.
+version, and a tag whose commit is not on `main`, before anything is built. The images of a tag then
+wait for a maintainer in the environment `release`, as the [files of the
+release](#the-files-of-a-release) do: with required reviewers set there, a write token alone cannot
+have a version signed. Those of `main` do not wait.
 
 | Image                                  | From                                 |
 | -------------------------------------- | ------------------------------------ |
@@ -254,9 +257,10 @@ The tags come from [`image-tags.sh`](../.github/scripts/image-tags.sh), tested b
 Any other tag is refused, so nothing is published under a name nobody chose. A running publication
 is never cancelled; GitHub keeps one run waiting behind it and replaces it with a newer one, so runs
 publish in the order of the commits and `edge` ends on the last one. A fork publishes nothing
-(`github.repository` is checked). `latest`, `X` and `X.Y` follow the last tag pushed: tag a fix of an
-older line only once a newer release exists in the same line, never after a newer major or minor
-version (before 1.0 there is one line, so this cannot happen).
+(`github.repository` is checked). `latest`, `X` and `X.Y` never go back:
+one that already has a later version keeps it, so the run of an earlier release can be started again,
+and an older line can be fixed after a newer one. Starting again an old run of `main` does move `edge`
+back, until the next push.
 
 #### Verifying an image
 
