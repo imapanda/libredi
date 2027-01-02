@@ -15,10 +15,7 @@ counter = itertools.count(1)
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
-            body = self.read_chunked()
-        else:
-            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = self.read_body()
         n = next(counter)
         kind = "mdn" if self.path.startswith("/mdn") else "msg"
         base = os.path.join(OUT, f"{n:04d}-{kind}")
@@ -31,7 +28,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def read_chunked(self):
+    def read_body(self):
+        if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
+            return self.rfile.read(int(self.headers.get("Content-Length", "0")))
         chunks = []
         while True:
             size = int(self.rfile.readline().split(b";")[0].strip(), 16)

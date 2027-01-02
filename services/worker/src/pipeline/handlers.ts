@@ -27,12 +27,12 @@ import {
 import { describeProblems, EInvoiceError, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
-  readCsv,
-  readFixedWidth,
+  readFiles,
   renderCsv,
   renderFixedWidth,
   renderJson,
   renderXml,
+  TooLargeError,
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
@@ -66,6 +66,7 @@ import {
   type AcknowledgementSent,
   type Archive,
   ArchiveNotShared,
+  type DeliveryReceipt,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
@@ -751,18 +752,30 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ): Promise<void> {
     const bytes = await archive.get(message.fileSha256);
     // A format of one file reads it whatever the name it was received under (a connector names
-    // files as the remote side does); a format of several tells them apart by name.
+    // files as the remote side does); a format of several tells them apart by name. XML and JSON
+    // formats name no file: the name received is the one an error gives.
+    const { format } = flow;
+    const files = "files" in format ? format.files : [];
     const name =
-      flow.format.files.length === 1
-        ? (flow.format.files[0]?.name as string)
-        : (message.fileName ?? flow.format.files[0]?.name ?? "file");
+      files.length === 1
+        ? (files[0]?.name as string)
+        : (message.fileName ?? files[0]?.name ?? "file");
     let read: unknown[];
     try {
-      read =
-        flow.format.format === "csv"
-          ? readCsv(flow.format, { [name]: bytes })
-          : readFixedWidth(flow.format, { [name]: bytes });
+      read = readFiles(format, { [name]: bytes }, { maxDocuments: mostMessages });
     } catch (error) {
+      // Read no further than the first document too many: an object of each is what takes memory.
+      if (error instanceof TooLargeError && error.limit === "maxDocuments") {
+        await moved(client, message.id, "received", "parsed", { component });
+        await moved(client, message.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "TOO_MANY_DOCUMENTS",
+            message: `The ERP file holds more than ${mostMessages} documents, the most the worker processes in one file: it is not processed. Write them in several files.`,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       await moved(client, message.id, "received", "failed", {
         component,
@@ -778,16 +791,6 @@ export function createPipeline(dependencies: PipelineDependencies) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
-      });
-      return;
-    }
-    if (read.length > mostMessages) {
-      await moved(client, message.id, "parsed", "failed", {
-        component,
-        error: {
-          code: "TOO_MANY_DOCUMENTS",
-          message: `The ERP file holds ${read.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
-        },
       });
       return;
     }
@@ -2001,6 +2004,7 @@ export function createEventHandler(
       outcome: "delivered" | "failed";
       at: string;
       error?: { code: string; message: string };
+      receipt?: DeliveryReceipt;
     };
     const at = new Date(result.at);
     const error = result.error ?? {
@@ -2022,6 +2026,10 @@ export function createEventHandler(
       return;
     }
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
+    // In the transaction of the mark: a message never says delivered without the proof it has.
+    if (result.receipt !== undefined && marked !== "unknown") {
+      await store.recordReceipt(client, message.id, result.archiveSha256, result.receipt);
+    }
     if (marked === "all" && message.state === "mapped") {
       await store.record(client, message.id, move("mapped", "delivered", { component, at }));
     } else if (marked === "all" && message.state === "failed") {

@@ -43,6 +43,7 @@ on:
       - "scripts/backup.sh"
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
+      - "scripts/check-archive.sh"
       - "scripts/check-stack.sh"
       - "scripts/probe.sh"
   schedule:

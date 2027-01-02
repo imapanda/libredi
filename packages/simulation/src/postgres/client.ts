@@ -43,6 +43,10 @@ function nameOf(text: string): string {
   return table === null ? words.slice(0, 32) : `${verb} ${table[2]}`;
 }
 
+/** The statements that add rows: a full disk refuses them for a while, and no other. */
+const ADDS_ROWS =
+  /^(INSERT |send$|try_transition|replay_message|allocate_\w*reference|worker_(record_|set_|claim_|mark_duplicate))/;
+
 const lost = () => new Error("Connection terminated unexpectedly");
 
 /** An error PostgreSQL gives for reasons of its own: the statement failed, the connection lives. */
@@ -123,7 +127,8 @@ export class SimClient implements SqlClient {
     // A rollback is the answer to a failure: PostgreSQL does not refuse it.
     const refusable = !/^(COMMIT|ROLLBACK|RELEASE|BEGIN)/.test(what);
     return this.#simulation.call<Result>({
-      to: "database",
+      to: ADDS_ROWS.test(what) ? "database disk" : "database",
+      partOf: "database",
       what,
       faults: [
         "crash",

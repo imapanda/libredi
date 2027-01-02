@@ -1,19 +1,35 @@
 import { canMove, replay, type State } from "@libredi/lifecycle";
 import { deadLetterQueue, type Job } from "@libredi/queue";
 import { DELIVER_QUEUE, EVENTS_QUEUE, MESSAGES_QUEUE } from "@libredi/worker/pipeline";
-import type { Simulation } from "./core/simulation.ts";
+import { EPOCH, type Simulation } from "./core/simulation.ts";
 import type { Change } from "./postgres/engine.ts";
 import {
+  acknowledgements,
   counters,
+  documents,
   type JobRow,
+  jobsOf,
   type MessageRow,
   messages,
   outputs,
   type TransitionRow,
   transitions,
 } from "./postgres/schema.ts";
-import type { Business, Workload } from "./workload.ts";
-import { DAMAGE, ordersOfCsv, type Received, readInterchange } from "./world/files.ts";
+import {
+  type Business,
+  PROMOTION_HEARD_MS,
+  PROMOTION_TOLD_MS,
+  type Sent,
+  type Workload,
+} from "./workload.ts";
+import {
+  DAMAGE,
+  ordersOfCsv,
+  type Received,
+  readInterchange,
+  secondOrdersVersion,
+  versionOfCsv,
+} from "./world/files.ts";
 import type { Arrival, OutgoingFolder } from "./world/outside.ts";
 import type { World } from "./world/world.ts";
 
@@ -32,11 +48,13 @@ export const INVARIANTS = [
   "delivered-means-arrived",
   "one-message-per-file",
   "settles",
+  "recovers",
   "processed-once",
   "erp-gets-each-order",
   "partner-gets-each-interchange",
   "numbering",
   "acknowledgements",
+  "right-version",
   "no-dead-letter",
   "history-explains",
   "no-unexplained-repeat",
@@ -49,9 +67,20 @@ const OF_CONCURRENCY = /deadlock detected|due to lock timeout|current transactio
 /** A connection ends by a fault only: every statement after it says so. */
 const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
-const OF_LEASES = /^(JobTimeoutError|LeaseLostError)\b/;
+const OF_LEASES = /^(JobTimeoutError|JobTooLongError|LeaseLostError)\b/;
 /** What the worker says of a translator that was too long with the documents of a job. */
 const OF_THE_TRANSLATOR = /^TimeoutError\b/;
+
+/**
+ * How long a message takes with no fault, or the lease of a worker that died: 60 s, a retry, and the
+ * lease of the connectors.
+ */
+const RECOVERS_WITHIN_MS = 120_000;
+
+/** The code of a message whose step failed at each of its attempts. */
+const STOPPED = "PROCESSING_STOPPED";
+/** The attempts it has before, as the runbook says (docs/operations.md). */
+const STOPPED_AFTER = 16;
 
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
@@ -60,12 +89,18 @@ export class Invariants {
   readonly #simulation: Simulation;
   readonly #world: World;
   readonly #workload: Workload;
+  /** When each message was recorded, in ms of the run. */
+  readonly #recorded = new Map<string, number>();
+  /** The messages with a delivery that was given up: a person sends it again, when they can. */
+  readonly #givenUp = new Set<string>();
+  /** The files the worker handed to the connectors. */
+  readonly #handed = new Set<string>();
 
   constructor(simulation: Simulation, world: World, workload: Workload) {
     this.#simulation = simulation;
     this.#world = world;
     this.#workload = workload;
-    world.onCommit = (changes) => this.#atCommit(changes);
+    world.onCommit = (changes, session) => this.#atCommit(changes, session);
     world.onError = (process, error) => this.#atError(process, error);
   }
 
@@ -86,7 +121,7 @@ export class Invariants {
 
   // At every commit.
 
-  #atCommit(changes: readonly Change[]): void {
+  #atCommit(changes: readonly Change[], session: string): void {
     const touched = new Set<string>();
     const moves = changes
       .filter((change) => change.table === transitions.name)
@@ -95,6 +130,8 @@ export class Invariants {
       if (change.table === messages.name) {
         touched.add(change.key);
         const before = change.before as MessageRow | undefined;
+        if (before === undefined) this.#recorded.set(change.key, this.#simulation.now);
+        this.#checkTime(before, change.after as MessageRow);
         this.#checkMoves(before?.state, change.after as MessageRow, moves);
       }
       if (change.table.startsWith("pgmq.q_")) {
@@ -102,6 +139,12 @@ export class Invariants {
         // A job read or put off is still there: only one that came or went counts.
         const moved = change.after === undefined || change.before === undefined;
         if (moved && job.messageId !== undefined) touched.add(job.messageId);
+        if (change.table === jobsOf(deadLetterQueue(DELIVER_QUEUE)).name) {
+          const { message } = (change.after ?? change.before) as { message: { message: Job } };
+          this.#givenUp.add(message.message.messageId ?? "");
+        }
+        const sent = change.before === undefined && session.startsWith("worker-");
+        if (sent && change.table === jobsOf(DELIVER_QUEUE).name) this.#checkHandedOnce(job);
       }
     }
     for (const move of moves) {
@@ -109,6 +152,38 @@ export class Invariants {
       this.#violate("lifecycle", `message ${move.messageId} moved from ${move.from} to ${move.to}`);
     }
     for (const id of touched) this.#checkOrphan(id);
+  }
+
+  /**
+   * A message goes on by itself: it ends two minutes after its receipt at most; or after the last
+   * fault, and as long again as it had waited by then, since each retry waits twice as long as the
+   * one before. A job waits as long as the clock of the database went back.
+   */
+  #checkTime(before: MessageRow | undefined, message: MessageRow): void {
+    const started = before === undefined || IN_PROGRESS.has(before.state);
+    if (!started || IN_PROGRESS.has(message.state) || this.#givenUp.has(message.id)) return;
+    // Given up after all its attempts: `settles` says that it is, and the checks at the end why.
+    if (message.error?.code === STOPPED) return;
+    const { now, disturbedUntil, faults } = this.#simulation;
+    const recorded = this.#recorded.get(message.id) ?? now;
+    const disturbed = Math.max(0, Math.min(now, disturbedUntil) - recorded);
+    const back = faults.struck
+      .filter(({ kind }) => kind === "database-clock")
+      .reduce((sum, { ms }) => sum + Math.abs(ms), 0);
+    const waited = now - recorded - disturbed;
+    if (waited <= RECOVERS_WITHIN_MS + disturbed + back) return;
+    const after = disturbed > 0 ? "the last fault" : "its receipt";
+    const text = `message ${message.id} is ${message.state} ${Math.round(waited / 1000)} s after ${after}`;
+    this.#violate("recovers", text);
+  }
+
+  /** The worker hands each file to the connectors once. A person may send a dead letter again. */
+  #checkHandedOnce(job: Partial<Job>): void {
+    const key = `${job.messageId} ${job.payload?.["fileName"]}`;
+    if (this.#handed.has(key)) {
+      this.#violate("no-unexplained-repeat", `${key} is handed to the connectors twice`);
+    }
+    this.#handed.add(key);
   }
 
   /** The state of a message changes by the moves recorded in the same commit, and no other way. */
@@ -219,9 +294,17 @@ export class Invariants {
   }
 
   #messagesOf(business: Business): MessageRow[] {
-    const keys = new Set(business.sent.map((sent) => sent.key));
+    const keys = new Set(business.sent.flatMap((sent) => sent.keys));
     return [...this.#world.database.committed(messages).values()].filter((message) =>
       keys.has(message.idempotencyKey ?? ""),
+    );
+  }
+
+  /** The replays a person asked for, of the message of a business. */
+  #replaysOf(business: Business): MessageRow[] {
+    const keys = new Set(business.replays.map((replay) => replay.key));
+    return [...this.#world.database.committed(messages).values()].filter(
+      (message) => message.replayOf !== null && keys.has(message.idempotencyKey ?? ""),
     );
   }
 
@@ -231,22 +314,68 @@ export class Invariants {
       const key = message.idempotencyKey ?? "";
       recorded.set(key, [...(recorded.get(key) ?? []), message.id]);
     }
-    for (const sent of this.#workload.businesses.flatMap((business) => business.sent)) {
-      const own = recorded.get(sent.key) ?? [];
-      recorded.delete(sent.key);
-      if (own.length !== 1) {
+    const take = (key: string | undefined) => {
+      const own = recorded.get(key ?? "") ?? [];
+      recorded.delete(key ?? "");
+      return own;
+    };
+    const files = this.#workload.businesses.flatMap((business) => business.sent);
+    // By the key of its own, then by the one a sweep gives: that of the second it was written.
+    const made = new Map(files.map((sent) => [sent, take(sent.keys[0])]));
+    for (const sent of files) {
+      const own = made.get(sent) as string[];
+      if (own.length === 0) own.push(...take(sent.keys[1]));
+      if (own.length > 1 || (own.length === 0 && !this.#absorbed(sent))) {
         this.#violate(
           "one-message-per-file",
           `${sent.folder.name}/${sent.name} was taken, and is ${own.length} messages`,
         );
       }
-      if (sent.folder.rejected.some((file) => file.name === sent.name)) {
+      if (sent.folder.rejected.some((file) => file.sha256 === sent.sha256)) {
         this.#violate("one-message-per-file", `${sent.folder.name}/${sent.name} was rejected`);
+      }
+    }
+    // A sweep that had no answer records the file again, as a duplicate; or one that compared the
+    // time of the file with a time of receipt taken from a clock that was behind.
+    const behind = this.#simulation.faults.struck.some(
+      ({ at, kind }) => kind === "clock" && /^(connectors|api)-/.test(at),
+    );
+    for (const sent of files) {
+      const again = take(sent.keys[1]);
+      const blind = behind || this.#world.unanswered.has(`${sent.folder.name} ${sent.keys[1]}`);
+      const duplicates = again.every((id) => this.#world.message(id)?.state === "duplicate");
+      if (again.length === 0 || (again.length === 1 && blind && duplicates)) continue;
+      const text = `${sent.folder.name}/${sent.name} was recorded again by a sweep`;
+      this.#violate("one-message-per-file", text);
+    }
+    for (const replay of this.#workload.businesses.flatMap((business) => business.replays)) {
+      const own = recorded.get(replay.key) ?? [];
+      recorded.delete(replay.key);
+      if (own.length !== 1) {
+        this.#violate("one-message-per-file", `${replay.key} is ${own.length} messages`);
       }
     }
     for (const ids of recorded.values()) {
       this.#violate("one-message-per-file", `message ${ids.join(", ")} comes from no file`);
     }
+  }
+
+  /**
+   * A file that the gateway left in the folder is asked for first, by its name, its content and
+   * the time it was written: the message of the same file sent before it, recorded since by a
+   * sweep, passes for its own. It is then put away with no message, and nothing is lost but the
+   * trace of a duplicate.
+   */
+  #absorbed(sent: Sent): boolean {
+    if (!sent.folder.processed.some((file) => file.at === sent.at)) return false;
+    const others = this.#workload.businesses
+      .flatMap((business) => business.sent)
+      .filter((one) => one.folder === sent.folder && one.name === sent.name && one.at < sent.at)
+      .filter((one) => one.sha256 === sent.sha256);
+    const keys = new Set(others.flatMap((one) => one.keys));
+    return [...this.#world.database.committed(messages).values()].some(
+      (row) => keys.has(row.idempotencyKey ?? "") && (this.#recorded.get(row.id) ?? 0) >= sent.at,
+    );
   }
 
   /** The moves of a message lead from its receipt to its state; a failure says why. */
@@ -277,9 +406,20 @@ export class Invariants {
   }
 
   #deadLetters(): void {
+    const stopped = new Set(
+      this.#workload.businesses
+        .filter((business) => business.kind === "stopped orders")
+        .flatMap((business) => this.#messagesOf(business))
+        .filter((message) => message.state !== "duplicate")
+        .map((message) => message.id),
+    );
     for (const queue of [MESSAGES_QUEUE, DELIVER_QUEUE, EVENTS_QUEUE].map(deadLetterQueue)) {
       for (const row of this.#world.jobs(queue)) {
         const { reason, message } = row.message as { reason: string; message: Job };
+        // A document that stops its step each time is given up, and no other one with it.
+        const own =
+          queue === deadLetterQueue(MESSAGES_QUEUE) && stopped.has(message.messageId ?? "");
+        if (own) continue;
         this.#violate(
           "no-dead-letter",
           `${queue}: ${message.type} of ${message.messageId}: ${reason}`,
@@ -292,33 +432,153 @@ export class Invariants {
     const all = this.#messagesOf(business);
     const say = (text: string) =>
       `${business.kind} ${business.reference}: ${text} (${all.map((m) => `${m.state}${m.error === null ? "" : ` ${m.error.code}`}`).join(", ")})`;
-    const originals = all.filter((message) => message.state !== "duplicate");
-    const damaged = business.kind === "damaged orders";
+    const firsts = all.filter((message) => message.state !== "duplicate");
+    const replays = this.#replaysOf(business);
+    // Refused before its interchange is claimed: the next file that holds it is refused too.
+    const damaged = business.kind === "damaged orders" || business.kind === "strange orders";
     // Bytes that differ are two originals when none of them claims its interchange: a damaged file.
     const contents = new Set(business.sent.map((sent) => sent.sha256)).size;
-    if (originals.length !== (damaged ? contents : 1)) {
-      this.#violate("processed-once", say(`${originals.length} messages are not duplicates`));
+    const stopped = business.kind === "stopped orders";
+    // One given up before its interchange was claimed leaves it to the next file that holds it.
+    if (firsts.length !== (damaged || this.#unread(business, firsts) ? contents : 1)) {
+      this.#violate("processed-once", say(`${firsts.length} messages are not duplicates`));
     }
+    const strays = replays.filter((one) => !firsts.some((first) => first.id === one.replayOf));
+    if (strays.length > 0) this.#violate("processed-once", say("a replay is of another message"));
+    // A replay is a message of its own, which ends as the one it repeats.
+    const originals = [...firsts, ...replays];
     const ids = new Set(all.map((message) => message.id));
     if (all.some((one) => one.duplicateOf !== null && !ids.has(one.duplicateOf))) {
       this.#violate("processed-once", say("a duplicate is not one of this file"));
     }
-    const ends = {
-      orders: "delivered",
-      "damaged orders": "failed",
-      confirmation: "acknowledged",
-      contrl: "acknowledged",
-    }[business.kind];
     for (const message of originals) {
-      if (message.state !== ends) this.#violate("processed-once", say(`it must end ${ends}`));
-      // For its own fault, not for one of ours.
-      if (damaged && message.error?.code !== DAMAGE) {
-        this.#violate("processed-once", say(`it must fail with ${DAMAGE}`));
+      const end = [message.state, ...(message.error === null ? [] : [message.error.code])].join(
+        " ",
+      );
+      const ends = this.#endsOf(business, message);
+      this.#simulation.count(`${business.kind} ${end}`);
+      if (!ends.includes(end)) {
+        this.#violate("processed-once", say(`it ends ${end}, not ${ends.join(" or ")}`));
       }
     }
-    if (business.kind === "contrl") return;
+    if (stopped) this.#checkLetters(firsts);
+    for (const message of originals) this.#checkDocuments(business, message, say);
+    if (business.kind === "contrl" || business.kind === "mixed") {
+      for (const message of originals) this.#checkAnswer(business, message, say);
+      return;
+    }
     if (business.kind === "confirmation") this.#checkConfirmation(business, originals, say);
     else this.#checkOrders(business, originals, all, say);
+    this.#checkVersions(business, originals, say);
+  }
+
+  /** How a message may end: for a failure, its code too, as it must fail for its own fault. */
+  #endsOf(business: Business, message: MessageRow): readonly string[] {
+    switch (business.kind) {
+      case "orders":
+        return ["delivered"];
+      case "damaged orders":
+        return [`failed ${DAMAGE}`];
+      case "stopped orders":
+        // Once mended, and sent through again, it goes to its end.
+        return message.replayOf === null ? [`failed ${STOPPED}`] : ["delivered"];
+      case "strange orders":
+        return ["failed SENDER_NOT_PARTNER"];
+      case "mixed":
+        return ["failed CONTRL_MIXED"];
+      case "confirmation": {
+        // What its partner answered, to this message and not to the one it repeats.
+        const applied = this.#answersTo(this.#referenceOf(message.id))
+          .filter((answer) => this.#stateOf(answer) === "acknowledged")
+          .map((answer) => answer.answer);
+        const said = new Set(applied);
+        if (said.size > 1) return ["one answer only"];
+        if (said.has("accepted")) return ["acknowledged"];
+        return said.has("rejected") ? ["failed CONTRL_REJECTED"] : ["an answer"];
+      }
+      case "contrl": {
+        const [reference = ""] = business.numbers;
+        const answers = this.#answersTo(reference);
+        const contrary = answers.filter((other) => other.answer !== business.answer);
+        if (contrary.length === 0) return ["acknowledged"];
+        // Two that say the contrary: one is taken, whichever was read first, and the other fails.
+        const taken = contrary.some((other) => this.#stateOf(other) === "acknowledged");
+        return [taken ? "failed CONTRL_NOT_MATCHED" : "acknowledged"];
+      }
+    }
+  }
+
+  /** What is recorded of a CONTRL of a partner: what it says, and whether it was taken. */
+  #checkAnswer(business: Business, message: MessageRow, say: (text: string) => string): void {
+    const own = [...this.#world.database.committed(acknowledgements).values()]
+      .filter((row) => row.contrlMessageId === message.id)
+      .map((row) => {
+        const taken = row.applied === true ? "taken" : "not taken";
+        return `${row.outcome} ${this.#referenceOf(row.messageId)} ${taken}`;
+      });
+    const taken = message.state === "acknowledged" ? "taken" : "not taken";
+    const due =
+      business.kind === "mixed" ? "" : `${business.answer} ${business.numbers[0]} ${taken}`;
+    if (own.join("; ") === due) return;
+    this.#violate("processed-once", say(`its answer is recorded as ${own.join("; ") || "none"}`));
+  }
+
+  /** The CONTRLs of the run that answer an interchange, but those in a file refused whole. */
+  #answersTo(reference: string): Business[] {
+    return this.#workload.businesses.filter(
+      (business) => business.kind === "contrl" && business.numbers[0] === reference,
+    );
+  }
+
+  #referenceOf(messageId: string): string {
+    const output = this.#world.database.committed(outputs).get(messageId);
+    const sha256 = output?.files[0]?.sha256 ?? "";
+    for (const partner of this.#world.partners) {
+      const arrival = partner.server.arrivals.find((got) => got.sha256 === sha256);
+      if (arrival !== undefined) return readInterchange(arrival.bytes).reference;
+    }
+    return "";
+  }
+
+  #stateOf(business: Business): string | undefined {
+    return this.#messagesOf(business).find((message) => message.state !== "duplicate")?.state;
+  }
+
+  /** What a person reads of a message that went to its end: each of its documents, in both forms. */
+  #checkDocuments(business: Business, message: MessageRow, say: (text: string) => string): void {
+    if (!["delivered", "acknowledged"].includes(message.state) || business.kind === "contrl")
+      return;
+    const own = this.#world.database.committed(documents);
+    const whole = [...own.values()].filter(
+      ({ messageId, edifact, canonical }) =>
+        messageId === message.id &&
+        [edifact, canonical].every((sha256) => this.#world.archive.objects.has(sha256 ?? "")),
+    );
+    if (whole.length === business.numbers.length) return;
+    this.#violate("history-explains", say(`${whole.length} documents can be read`));
+  }
+
+  /** A document that ended the worker before its file was said to be read, each time. */
+  #unread(business: Business, given: readonly MessageRow[]): boolean {
+    if (business.kind !== "stopped orders") return false;
+    const moves = [...this.#world.database.committed(transitions).values()];
+    return !moves.some(
+      ({ messageId, to }) => to === "validated" && given.some(({ id }) => id === messageId),
+    );
+  }
+
+  /** A message that was given up has one dead letter, which holds the job that failed. */
+  #checkLetters(stopped: readonly MessageRow[]): void {
+    const letters = this.#world
+      .jobs(deadLetterQueue(MESSAGES_QUEUE))
+      .map((row) => row.message as { message: Job; attempts: number });
+    for (const { id } of stopped) {
+      const own = letters.filter((letter) => letter.message.messageId === id);
+      const attempts = own.map((letter) => letter.attempts);
+      if (own.length === 1 && attempts.every((n) => n >= STOPPED_AFTER)) continue;
+      const text = `message ${id} was given up, and has letters of ${attempts.join(", ") || "no"} attempts`;
+      this.#violate("processed-once", text);
+    }
   }
 
   /** The orders reach the ERP in one file, and the partner gets the CONTRL it asked for. */
@@ -336,7 +596,10 @@ export class Invariants {
       }
     }
     const given = [...files.values()].map((file) => ordersOfCsv(file.bytes).join(" "));
-    const expected = business.kind === "orders" ? [business.numbers.join(" ")] : [];
+    // One file for the message, and one for each of its replays.
+    const expected = originals
+      .filter((message) => message.state === "delivered")
+      .map(() => business.numbers.join(" "));
     if (given.join("; ") !== expected.join("; ")) {
       this.#violate("erp-gets-each-order", say(`the ERP got ${given.join("; ") || "nothing"}`));
     }
@@ -344,21 +607,24 @@ export class Invariants {
       .filter((one) => one.type === "CONTRL" && one.answers?.reference === business.reference)
       .map((one) => (one.answers?.accepted === true ? "accepted" : "rejected"))
       .sort();
-    // One for each message that was read: a duplicate by content never is.
-    const read = all.filter(
-      (message) =>
-        originals.includes(message) ||
-        [...this.#world.database.committed(transitions).values()].some(
-          (move) => move.messageId === message.id,
-        ),
+    // One for each message that was read: a duplicate by content never is, and a replay is read for
+    // the ERP alone.
+    const moved = new Set(
+      [...this.#world.database.committed(transitions).values()].map((move) => move.messageId),
+    );
+    const read = all.filter((message) =>
+      message.state === "duplicate" ? moved.has(message.id) : !this.#unread(business, [message]),
     ).length;
-    const accepted = business.kind === "orders" ? 1 : 0;
-    const due = business.acknowledge
-      ? [
-          ...Array(accepted).fill("accepted"),
-          ...Array(Math.max(0, read - accepted)).fill("rejected"),
-        ]
-      : [];
+    const accepted = business.kind === "damaged orders" ? 0 : 1;
+    const due =
+      business.acknowledge &&
+      business.kind !== "strange orders" &&
+      !this.#unread(business, originals)
+        ? [
+            ...Array(accepted).fill("accepted"),
+            ...Array(Math.max(0, read - accepted)).fill("rejected"),
+          ]
+        : [];
     if (answers.join() !== due.join()) {
       this.#violate(
         "acknowledgements",
@@ -367,9 +633,84 @@ export class Invariants {
         ),
       );
     }
+    // The records say the same, and that each arrived: a replay has one if its original has none.
+    const ids = new Set([...all, ...originals].map((message) => message.id));
+    const records = [...this.#world.database.committed(acknowledgements).values()]
+      .filter((row) => row.role === "acknowledgement-sent" && ids.has(row.messageId))
+      .map(
+        (row) =>
+          `${row.outcome === "accepted" ? "accepted" : "rejected"}${row.delivered === true ? "" : ", not delivered"}`,
+      )
+      .sort();
+    if (records.join() !== due.join()) {
+      const text = say(`its CONTRLs are recorded as ${records.join("; ") || "none"}`);
+      this.#violate("acknowledgements", text);
+    }
   }
 
-  /** The partner gets one interchange for the file of the ERP. */
+  /**
+   * What a message gave was made by the versions its history names; a replay's are those chosen;
+   * and a promotion is heard within a minute, a minute after it at the latest.
+   */
+  #checkVersions(
+    business: Business,
+    originals: readonly MessageRow[],
+    say: (text: string) => string,
+  ): void {
+    const moves = [...this.#world.database.committed(transitions).values()];
+    for (const message of originals) {
+      const mapped = moves.find((move) => move.messageId === message.id && move.to === "mapped");
+      if (mapped === undefined) continue;
+      const named = mapped.versions?.join() ?? "none";
+      const replay = business.replays.find((one) => one.key === message.idempotencyKey);
+      if (message.replayOf !== null && named !== replay?.versions.join()) {
+        this.#violate("right-version", say(`the replay ran ${named}, not ${replay?.versions}`));
+      }
+      const output = this.#world.database.committed(outputs).get(message.id);
+      if (output?.versions.join() !== named) {
+        this.#violate("right-version", say(`its output says ${output?.versions}, not ${named}`));
+      }
+      if (business.kind !== "orders") continue;
+      const files = this.#world.erp.arrivals.filter((got) =>
+        output?.files.some((file) => file.fileName === got.name),
+      );
+      const made = files.map((file) => versionOfCsv(file.bytes));
+      if (made.some((version) => version !== named)) {
+        this.#violate("right-version", say(`version ${made} made what ${named} is said to`));
+      }
+      if (message.replayOf === null) this.#checkPromotion(mapped, named, say);
+    }
+  }
+
+  #checkPromotion(mapped: TransitionRow, named: string, say: (text: string) => string): void {
+    const { promotedAt } = this.#world;
+    if (promotedAt === undefined) return;
+    // A fault may make a step long between the reading of its flow and its end, or move the clock
+    // that says how old a flow is, or when the message was mapped.
+    const { struck } = this.#simulation.faults;
+    const heard = struck
+      .filter(({ at, kind }) => kind !== "clock" || at.startsWith("worker-"))
+      .reduce((sum, { ms }) => sum + Math.abs(ms), PROMOTION_HEARD_MS);
+    // When nothing happened to the workers nor to the database, the news is enough: it does not wait
+    // for the flows a worker keeps to expire.
+    const disturbed = struck.some(
+      ({ at }) => at.startsWith("worker-") || at.includes(" database "),
+    );
+    const within = disturbed ? heard : PROMOTION_TOLD_MS;
+    const after = mapped.at - EPOCH - promotedAt;
+    if (after <= within) return;
+    this.#simulation.count(
+      after <= PROMOTION_HEARD_MS
+        ? "messages mapped seconds after a promotion"
+        : "messages mapped a minute after a promotion",
+    );
+    if (named !== secondOrdersVersion.id) {
+      const seconds = Math.round(after / 1000);
+      this.#violate("right-version", say(`an old version ran ${seconds} s after the promotion`));
+    }
+  }
+
+  /** The partner gets one interchange for the file of the ERP, and one for each replay. */
   #checkConfirmation(
     business: Business,
     originals: readonly MessageRow[],
@@ -378,7 +719,7 @@ export class Invariants {
     const interchanges = this.#received(business.partner.server).filter((one) =>
       one.documents.includes(business.reference),
     );
-    if (originals.length === 1 && interchanges.length !== 1) {
+    if (interchanges.length !== originals.length) {
       const got = interchanges.map((one) => one.reference).join(", ");
       this.#violate("partner-gets-each-interchange", say(`the partner got ${got || "nothing"}`));
     }
@@ -426,10 +767,11 @@ export class Invariants {
   }
 
   /**
-   * A file is written a second time only once its receiver has taken the first, by the same
-   * delivery, tried again because a fault struck the connectors or the database: with the same name
-   * and the same bytes, so that the receiver can tell. No transfer over SFTP can do better
-   * (services/connectors/internal/remote/push.go). Two deliveries of one file are a bug.
+   * A file is written a second time only once its receiver has taken the first, because a fault
+   * struck the connectors or the database: with the same name and the same bytes, so that the
+   * receiver can tell. No transfer over SFTP can do better
+   * (services/connectors/internal/remote/push.go). That the worker hands it once is checked at
+   * each commit.
    */
   #repeats(): void {
     const excuse = this.#simulation.faults.struck.some(
@@ -447,11 +789,9 @@ export class Invariants {
         const wrong =
           before.sha256 !== arrival.sha256
             ? "with other bytes"
-            : before.delivery !== arrival.delivery
-              ? "by two deliveries"
-              : excuse
-                ? undefined
-                : "and no fault struck the connectors or the database";
+            : excuse
+              ? undefined
+              : "and no fault struck the connectors or the database";
         if (wrong !== undefined) {
           const text = `${folder.name} got ${arrival.name} twice, ${wrong}`;
           this.#violate("no-unexplained-repeat", text);

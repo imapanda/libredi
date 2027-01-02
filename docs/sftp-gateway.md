@@ -46,7 +46,8 @@ Libredi honours these terms as follows:
 - **Version and link stay in step**: the source link names the exact tag of the pinned
   image. Updating the image means updating the tag in this page, the README and
   `services/web/src/licences.ts` in the same pull request.
-- SFTPGo's own web admin and web client, if enabled, keep their built-in branding.
+- SFTPGo's own web admin and web client, off in `compose.yaml`, keep their built-in branding if you
+  turn them on.
 
 ## Image
 
@@ -80,12 +81,35 @@ revoke all on database sftpgo from public;
 SQL
 ```
 
-No default admin is created: SFTPGo's own default would use well-known credentials. Users
-are added through SFTPGo's REST API from the private network, and later from the console; the
-[install guide](install.md#first-partner-over-sftp) creates an admin with a random password of
-`.env`, its API on `127.0.0.1` only, in `compose.override.yaml`.
 `scripts/smoke-compose.sh` starts the profile, and checks the health of SFTPGo, its SSH
-handshake on 127.0.0.1 and its tables in the `sftpgo` database.
+handshake on 127.0.0.1, its tables in the `sftpgo` database, and that nobody can claim its
+administrator's account.
+
+### The administrator
+
+- **None exists until you create it**: SFTPGo's own default would use well-known credentials. The
+  [install guide](install.md#first-partner-over-sftp) creates one with a random password of `.env`,
+  through settings of `compose.override.yaml` that also publish the REST API on `127.0.0.1`, and
+  takes both away when you are done. Users, folders and rules are managed through that API.
+- **The web admin is off** (`SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN: "false"`), and so are the
+  web client and the pages that document the API. While SFTPGo has no administrator, the web admin
+  serves a setup page that makes an administrator, with every permission, of whoever posts it
+  first; without the web admin there is no such page (404), before or after the administrator
+  exists (#611). If you turn it on in `compose.override.yaml`, create the administrator first, as
+  the install guide does, and set `SFTPGO_HTTPD__SETUP__INSTALLATION_CODE` to a random value, which
+  the setup page then asks for.
+- **A gateway that ran with an earlier version**, where the web admin was on, and was left without
+  an administrator for a while: check that every administrator is yours.
+  `scripts/check-go-live.sh` lists them, and so does:
+
+  ```bash
+  docker compose exec postgres psql -U libredi -d sftpgo -c 'select username, status, email from admins'
+  ```
+
+  An administrator you do not know had every right on the gateway: its users, their files and its
+  event rules. Stop the gateway and treat it as [a leak](security-operations.md#when-something-leaks):
+  its users, rules and host keys are to be checked one by one, or restored from a backup taken
+  before.
 
 SFTPGo logs at `info` (`SFTPGO_LOG_LEVEL` in `compose.yaml`): at its default, `debug`, it logs every
 connection opened and closed, which fills the logs of a busy gateway (#454). To diagnose a
@@ -219,16 +243,24 @@ Like every Libredi service, the gateway scales to N replicas
 
 ## Network exposure
 
-To publish its port, Docker needs the gateway on a network that is not internal: in
-Compose it sits on `edge`, next to the proxy, and so it can open connections to the
-Internet. That breaks the rule that only `connectors` reaches out. SFTPGo has no reason to,
-except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage
-backends, plugins). In production, close that path:
+In Compose the gateway has two networks ([networks](operations.md#networks)):
 
-- an egress firewall on the host or the network that drops new outbound connections from
-  the gateway's containers, except to PostgreSQL, the storage and the connectors hook; or
-- a TCP proxy (or the load balancer) on its own network in front of the gateway, with the
-  gateway itself on internal networks only.
+- `edge-sftp`, for its published port: Docker publishes none on an internal network. The gateway
+  is alone on it, and it does not masquerade the gateway's address: partners get their answers, but
+  a connection that SFTPGo opens to the Internet gets none. SFTPGo has no reason to open one,
+  except for features Libredi leaves off (HTTP actions to outside hosts, cloud storage backends,
+  plugins).
+- `sftp`, internal, with its database (PostgreSQL) and the connectors (the upload hook, and the
+  sweeper that calls SFTPGo's REST API). It reaches neither the api, nor the MCP server, nor the
+  proxies.
+
+It resolves no outside name either (`dns: 127.0.0.1`). What stays open from `edge-sftp`: packets
+that need no answer leave the machine with a private source address, which the router of a cloud
+network drops, and the services that the machine itself listens with on all its addresses (its SSH
+port, say) answer. Where that matters, behind a router that rewrites any source address, or with a
+storage backend outside the machine, which needs a way out, put an egress firewall on the host
+(Docker's `DOCKER-USER` chain), or a TCP proxy (or the load balancer) in front of the gateway, with
+the gateway itself on internal networks only.
 
 ## From an upload to a Libredi message
 
@@ -527,6 +559,6 @@ turn that check off, or upload under a temporary name, then rename.
 
 ## Not decided yet
 
-- Whether the SFTPGo web admin is exposed at all, or every user and folder is managed from
-  the Libredi console through SFTPGo's REST API (preferred: one console, one set of roles).
+- How the Libredi console manages users and folders through SFTPGo's REST API (one console, one set
+  of roles); SFTPGo's web admin stays [off](#the-administrator).
 - FTPS: off by default; enabled per deployment for partners who cannot use SFTP.

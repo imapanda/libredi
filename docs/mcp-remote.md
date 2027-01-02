@@ -91,6 +91,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `get_partner_numbering` | Read how the interchanges to a partner are numbered | **`environment`**, **`id`** |
 | `set_partner_numbering` | Set how the interchanges to a partner are numbered, in test | **`id`**, **`prefix`**, **`width`**, `environment`, `next`, `dry_run` |
 | `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
+| `list_as2_certificates` | List AS2 certificates | **`environment`**, `as2Id`, `start`, `limit` |
 | `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
 | `create_endpoint` | Create an endpoint in test | **`name`**, **`kind`**, `environment`, `partnerId`, `settings`, `enabled`, `dry_run` |
 | `update_endpoint` | Change an endpoint in test | **`id`**, `environment`, `name`, `settings`, `enabled`, `dry_run` |

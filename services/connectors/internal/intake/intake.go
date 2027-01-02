@@ -18,10 +18,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/circuit"
@@ -276,6 +279,26 @@ func (c *Client) refused(resp *http.Response, answer []byte) *StatusError {
 	code, _ := problemOf(resp.StatusCode, answer)
 	return &StatusError{StatusCode: resp.StatusCode, Problem: code,
 		RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
+}
+
+// FileName makes a name that the contract takes of one that a sender chose, which may be a path, hold
+// control characters, or be missing: fallback then.
+func FileName(name, fallback string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(path.Base(strings.ReplaceAll(name, `\`, "/")))
+	for utf16Length(name) > maxRemoteName {
+		_, size := utf8.DecodeRuneInString(name) // the end stays, with the extension
+		name = name[size:]
+	}
+	if strings.Trim(name, "./ ") == "" {
+		return fallback
+	}
+	return name
 }
 
 // storedName is a name as the api keeps it. An old FTP server sends bytes that are not UTF-8, which

@@ -6,10 +6,10 @@ import type { Invariant } from "./invariants.ts";
 import { INVARIANTS } from "./invariants.ts";
 import type { Interpreter, Transaction } from "./postgres/engine.ts";
 import { send } from "./postgres/pgmq.ts";
-import { counters, type JobRow, jobsOf, transitions } from "./postgres/schema.ts";
+import { counters, type JobRow, jobsOf, transitions, versions } from "./postgres/schema.ts";
 import { planOf, simulate } from "./simulate.ts";
 import type { OutgoingFolder } from "./world/outside.ts";
-import type { World } from "./world/world.ts";
+import { World } from "./world/world.ts";
 
 /*
  * A check that has never failed proves nothing. Each promise is broken here on purpose, by a bug
@@ -82,6 +82,7 @@ const BUGS: Record<Invariant, Bug> = {
           to: "acknowledged",
           at: tx.database.clock(),
           component: "worker",
+          versions: null,
           detail: {},
         });
         return usual();
@@ -121,6 +122,19 @@ const BUGS: Record<Invariant, Bug> = {
         return result;
       }),
   },
+  recovers: {
+    bug: "a job is hidden for an hour once it is read, so that one left by a worker that dies waits",
+    plant: (world) =>
+      planted(world, /FROM pgmq\.read/, async (usual, tx, [queue]) => {
+        const result = await usual();
+        for (const { msg_id } of result.rows) {
+          const of = jobsOf(String(queue));
+          const job = tx.get(of, String(msg_id)) as JobRow;
+          tx.put(of, String(msg_id), { ...job, visibleAt: job.visibleAt + 3_600_000 });
+        }
+        return result;
+      }),
+  },
   "processed-once": {
     bug: "an interchange received already is not recognised in another file",
     plant: (world) =>
@@ -151,6 +165,19 @@ const BUGS: Record<Invariant, Bug> = {
       planted(world, /pgmq\.send/, async (usual, _tx, [, job]) =>
         String(job).includes(".contrl.edi") ? nothing : usual(),
       ),
+  },
+  "right-version": {
+    bug: "a promoted version runs the document of the one before it",
+    plant: (world) =>
+      planted(world, /api\.worker_flow/, async (usual, tx) => {
+        const result = await usual();
+        for (const row of result.rows) {
+          for (const mapping of row["mappings"] as { versionId: string; document: unknown }[]) {
+            if (mapping.versionId === "4") mapping.document = tx.get(versions, "1")?.document;
+          }
+        }
+        return result;
+      }),
   },
   "no-dead-letter": {
     bug: "a job read once counts as read ten times, and is given up at its first retry",
@@ -223,6 +250,89 @@ const MORE: readonly (Bug & { readonly invariant: Invariant })[] = [
         if (queue === "connectors_deliver") await send(tx, queue, JSON.parse(String(job)), 90);
         return sent;
       }),
+  },
+  {
+    invariant: "right-version",
+    bug: "the flow of the orders is never read again after a promotion",
+    plant: (world) =>
+      planted(world, /api\.worker_flow/, async (usual, tx) => {
+        const result = await usual();
+        const first = tx.get(versions, "1");
+        for (const row of result.rows) {
+          for (const mapping of row["mappings"] as Record<string, unknown>[]) {
+            if (mapping["versionId"] !== "4" || first === undefined) continue;
+            Object.assign(mapping, { versionId: "1", version: 1, document: first.document });
+          }
+        }
+        return result;
+      }),
+  },
+  {
+    invariant: "processed-once",
+    bug: "the answer of a partner is taken, and not recorded",
+    plant: (world) =>
+      planted(world, /api\.worker_record_acknowledgements_received/, async () => nothing),
+  },
+  {
+    invariant: "one-message-per-file",
+    bug: "an upload whose hook call failed stays in the folder, where the next of its name replaces it",
+    plant: (world) => {
+      for (const folder of world.gateways.values()) {
+        const put = folder.put.bind(folder);
+        folder.setWaiting = async () => {};
+        folder.put = (name, bytes) => {
+          folder.files.delete(name);
+          return put(name, bytes);
+        };
+      }
+    },
+  },
+  {
+    invariant: "one-message-per-file",
+    bug: "a sweep never learns that the hook recorded the file",
+    plant: (world) => {
+      world.askApi = (what, run) =>
+        what === "GET messages"
+          ? Promise.resolve({ status: 200 })
+          : World.prototype.askApi.call(world, what, run);
+    },
+  },
+  {
+    invariant: "processed-once",
+    bug: "a CONTRL finds the interchange it answers only once its delivery is known (#607)",
+    plant: (world) =>
+      planted(world, /api\.worker_sent_interchanges/, async (usual) => {
+        const { rows } = await usual();
+        const known = rows.filter((row) => row["state"] === "delivered");
+        return { rows: known, rowCount: known.length };
+      }),
+  },
+  {
+    invariant: "acknowledgements",
+    bug: "a replay answers an interchange that has its CONTRL already (#606)",
+    plant: (world) =>
+      planted(world, /api\.worker_earlier_readings/, async () => ({
+        rows: [{ to_state: "failed", error_code: "SENDER_NOT_PARTNER" }],
+        rowCount: 1,
+      })),
+  },
+  {
+    invariant: "no-orphan",
+    bug: "a job is given up after all its attempts, and its message is not told",
+    plant: (world) =>
+      planted(world, /api\.try_transition/, async (usual, _tx, values) =>
+        JSON.stringify(values).includes("PROCESSING_STOPPED")
+          ? { rows: [{ moved: true, try_transition: true, recorded: true }], rowCount: 1 }
+          : usual(),
+      ),
+  },
+  {
+    invariant: "history-explains",
+    bug: "the canonical documents of a message are not recorded",
+    plant: (world) =>
+      planted(world, /api\.worker_record_documents/, async (usual, _tx, [, form]) =>
+        form === "canonical" ? nothing : usual(),
+      ),
   },
   {
     invariant: "no-orphan",

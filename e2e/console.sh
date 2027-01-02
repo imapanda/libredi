@@ -71,7 +71,7 @@ started=$(date +%s)
 # The token from this shell's environment, not the command line, where `ps` and `docker inspect`
 # would show it.
 export LIBREDI_E2E_TOKEN="$LIBREDI_ADMIN_TOKEN"
-if docker run --rm --network "${project}_edge" --user "$(id -u):$(id -g)" \
+if docker run --rm --network "${project}_edge-http" --user "$(id -u):$(id -g)" \
   --volume "$repo:/work:ro" --volume "$work/playwright:/results" --workdir /work \
   --env HOME=/tmp --env CONSOLE_URL=http://proxy --env LIBREDI_E2E_TOKEN \
   --env PLAYWRIGHT_OUTPUT=/results/traces --env CI=1 \

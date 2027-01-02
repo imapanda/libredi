@@ -1,6 +1,35 @@
-import { encode } from "./encoding.ts";
-import { FormatError } from "./errors.ts";
+import { describeCharacter, encode, firstUnencodable, unwritableProblem } from "./encoding.ts";
+import { FormatError, type LayoutProblem } from "./errors.ts";
 import { throwIfAny, validateSchema } from "./layout.ts";
+import { toFileText } from "./records.ts";
+import {
+  DESCRIBED_KEYS,
+  descend,
+  edgeProblem,
+  emptyNode,
+  fileValues,
+  itemsToWrite,
+  onlyItem,
+  type ParsedPath,
+  type Plan,
+  type PlanNode,
+  planFields,
+  planRecord,
+  refusePadding,
+  type TreeConfig,
+  type TreeField,
+  type TreeLayout,
+  treeLayout,
+  type WrittenItem,
+  writtenCell,
+  writtenItems,
+} from "./tree.ts";
+
+/** A value of a JSON file, and what it is there. */
+export interface JsonField extends TreeField {
+  /** What JSON has in the file: 12.50, "12,50", or true. */
+  kind: "string" | "number" | "boolean";
+}
 
 /** A JSON format, checked and with its defaults filled in: see contracts/erp-formats. */
 export interface JsonFormat {
@@ -10,21 +39,152 @@ export interface JsonFormat {
   indent: number;
   bom: boolean;
   lineEnding: "crlf" | "lf";
+  /** Where the array of the documents is in an object around it, as the format writes it. */
+  wrapper?: string;
+  /** Whether a missing value leaves its property out, or writes null. */
+  missingValues: "omit" | "null";
+  /** Whether spaces around a text are padding. */
+  trimValues: boolean;
+  /** Whether a reader of JSON Lines refuses an empty line, or reads on. */
+  blankLines: "error" | "skip";
+  /** What the documents are made of; without it, the format writes any document and reads none. */
+  tree?: TreeLayout<JsonField>;
+  plan?: Plan<JsonField>;
+}
+
+/** The part of a format that describes its documents, which a reader needs. */
+export type DescribedJson = Required<Pick<JsonFormat, "tree" | "plan">>;
+
+interface JsonConfig extends Partial<Omit<JsonFormat, "tree" | "plan">>, TreeConfig {
+  name?: string;
+  numbers?: "number" | "string";
 }
 
 /** Checks a JSON format configuration and fills in the defaults. Throws a LayoutError. */
 export function loadJsonFormat(config: unknown): JsonFormat {
   throwIfAny(validateSchema("json", config));
-  const raw = config as Partial<JsonFormat>;
-  return {
+  const raw = config as JsonConfig;
+  const format: JsonFormat = {
     format: "json",
     ...(raw.name === undefined ? {} : { name: raw.name }),
     layout: raw.layout ?? "document",
     indent: raw.indent ?? 2,
     bom: raw.bom ?? false,
     lineEnding: raw.lineEnding ?? "lf",
+    ...(raw.wrapper === undefined ? {} : { wrapper: raw.wrapper }),
+    missingValues: raw.missingValues ?? "omit",
+    trimValues: raw.trimValues ?? false,
+    blankLines: raw.blankLines ?? "error",
   };
+  const problems: LayoutProblem[] = [];
+  if (raw.fields !== undefined || raw.records !== undefined) {
+    Object.assign(format, describe(format, raw, problems));
+  } else {
+    for (const key of DESCRIBED_ONLY) {
+      if (raw[key] === undefined) continue;
+      problems.push({
+        path: `/${key}`,
+        message: "needs the fields or records that describe a document",
+      });
+    }
+  }
+  throwIfAny(problems);
+  return format;
 }
+
+const DESCRIBED_ONLY = [...DESCRIBED_KEYS, "wrapper", "numbers", "blankLines"] as const;
+
+const WRITTEN_IN_TEXT = ["decimalMark", "thousandsSeparator", "sign"] as const;
+
+/** The layout of a format that describes its documents, and its plan of the file. */
+function describe(format: JsonFormat, raw: JsonConfig, problems: LayoutProblem[]): DescribedJson {
+  const at = (path: string, message: string) => problems.push({ path, message });
+  const numbers = raw.numbers ?? "number";
+  const tree = treeLayout<JsonField>(raw, problems, (field, config, place) => {
+    const { numbers: own, ...column } = field as TreeField & { numbers?: "number" | "string" };
+    const isNumber = column.type === "decimal" || column.type === "integer";
+    if (own !== undefined && !isNumber) {
+      at(`${place}/numbers`, "applies to decimal and integer fields only");
+    }
+    for (const key of ["value", "emptyAs"] as const) {
+      const text = column[key];
+      if (text === undefined) continue;
+      const edge = format.trimValues ? edgeProblem(text) : undefined;
+      if (edge !== undefined) at(`${place}/${key}`, `${edge} (trimValues)`);
+      const unwritable = unwritableProblem(text, "utf-8");
+      if (unwritable !== undefined) at(`${place}/${key}`, unwritable);
+    }
+    if (config.value !== undefined) {
+      if (typeof config.value === "number" && !Number.isSafeInteger(config.value)) {
+        at(`${place}/value`, "is a number that loses digits: give it as a text, in quotes");
+      }
+      const kind = typeof config.value;
+      return { ...column, kind: kind === "number" || kind === "boolean" ? kind : "string" };
+    }
+    if (column.type === "boolean") {
+      if (column.emptyAs !== undefined) {
+        at(`${place}/emptyAs`, "does not apply to true and false: null stands for no value");
+      }
+      return { ...column, kind: "boolean" };
+    }
+    if (!isNumber || (own ?? numbers) === "string") return { ...column, kind: "string" };
+    for (const key of WRITTEN_IN_TEXT) {
+      if (config[key] === undefined) continue;
+      at(`${place}/${key}`, "is for a number in a text: a JSON number has a point and no more");
+    }
+    if (column.emptyAs !== undefined && !/^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(column.emptyAs)) {
+      at(`${place}/emptyAs`, "is not a number: give the field numbers: string, or leave it out");
+    }
+    const { thousandsSeparator: _thousands, sign: _sign, ...plain } = column;
+    return { ...plain, decimalMark: ".", kind: "number" };
+  });
+
+  const top = emptyNode<JsonField>("");
+  const plan: Plan<JsonField> = { isDocument: false, fields: tree.file, node: top };
+  if (tree.file.length > 0 && format.wrapper === undefined) {
+    at("/file", "needs a wrapper: the values of the file are outside the documents");
+  } else {
+    planFields(tree.file, top, parsePath, problems, "/file");
+  }
+  if (tree.rows !== undefined && format.layout === "document") {
+    at("/rows", "is for a file that repeats its rows: layout array or lines");
+  }
+  if (raw.blankLines !== undefined && format.layout !== "lines") {
+    at("/blankLines", "is for JSON Lines: layout: lines");
+  }
+  const place = documentsPlace(format, top);
+  if (typeof place === "string") at("/wrapper", place);
+  else place.record = planRecord(tree, emptyNode(place.name), true, parsePath, problems, "");
+  return { tree, plan };
+}
+
+/** The node of the documents: the file itself, or the array at the wrapper; or what is wrong. */
+function documentsPlace(
+  format: JsonFormat,
+  top: PlanNode<JsonField>,
+): PlanNode<JsonField> | string {
+  if (format.wrapper === undefined) return top;
+  if (format.layout !== "array") return "is around an array of documents: layout: array";
+  const parsed = parsePath(format.wrapper);
+  const place = typeof parsed === "string" ? parsed : descend(top, parsed.steps);
+  if (typeof place === "string") return place;
+  if (place === top) return "is the file itself: leave it out";
+  return place.field || place.children.size > 0
+    ? "is already the place of a value of the file"
+    : place;
+}
+
+/** Cuts a path: names of properties joined by slashes. `.` is the item itself. */
+function parsePath(path: string): ParsedPath | string {
+  if (path === ".") return { steps: [] };
+  const names = path.split("/");
+  if (names.includes("")) return "has a name that is empty";
+  return { steps: names.map((name) => ({ key: name, name })) };
+}
+
+/** Whether a format describes its documents, so that it can read them too. */
+export const isDescribedJson = (format: JsonFormat): format is JsonFormat & DescribedJson =>
+  format.tree !== undefined && format.plan !== undefined;
 
 /**
  * Refuses what JSON.stringify would drop or change without a word: undefined, functions,
@@ -40,6 +200,12 @@ export function checkJsonValue(
   const fail = (reason: string) => {
     throw new FormatError(reason, { document, path: path || "the document" });
   };
+  // JSON would write it as an escape, and no reader takes it, ours included.
+  const checkText = (text: string, what = "") => {
+    const unwritable = unwritableProblem(text, "utf-8");
+    if (unwritable !== undefined) fail(`${what}${unwritable}`);
+  };
+  if (typeof value === "string") checkText(value);
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number") {
     if (!Number.isFinite(value) || Object.is(value, -0)) fail(`${value} cannot be written in JSON`);
@@ -58,18 +224,23 @@ export function checkJsonValue(
     const prototype = Object.getPrototypeOf(object);
     if (prototype !== Object.prototype && prototype !== null) fail("is not a plain object");
     for (const [key, item] of Object.entries(object)) {
+      checkText(key, "has a name that ");
       checkJsonValue(item, path ? `${path}.${key}` : key, document, ancestors);
     }
   }
   ancestors.delete(object);
 }
 
-/** Writes documents as one JSON file, in UTF-8, with the properties in their order. */
+/**
+ * Writes documents as one JSON file, in UTF-8: as the fields and records of the format describe
+ * them, or as they are, with the properties in their order.
+ */
 export function renderJson(format: JsonFormat, documents: readonly unknown[]): Uint8Array {
+  const eol = format.lineEnding === "crlf" ? "\r\n" : "\n";
+  if (isDescribedJson(format)) return renderDescribed(format, documents, eol);
   documents.forEach((document, index) => {
     checkJsonValue(document, "", index + 1);
   });
-  const eol = format.lineEnding === "crlf" ? "\r\n" : "\n";
   // JSON.stringify escapes line breaks inside strings, so every \n it writes is a line end.
   const write = (value: unknown, indent: number) =>
     JSON.stringify(value, null, indent).replaceAll("\n", eol);
@@ -79,12 +250,94 @@ export function renderJson(format: JsonFormat, documents: readonly unknown[]): U
   } else if (format.layout === "array") {
     text = write(documents, format.indent) + eol;
   } else {
-    if (documents.length !== 1) {
-      throw new FormatError(
-        `the document layout writes one document per file, not ${documents.length}: use the array or lines layout`,
-      );
-    }
+    if (documents.length !== 1) throw new FormatError(onlyOne(String(documents.length)));
     text = write(documents[0], format.indent) + eol;
   }
   return encode(text, "utf-8", format.bom);
 }
+
+const onlyOne = (found: string): string =>
+  `the document layout writes one document per file, not ${found}: use the array or lines layout`;
+
+/** Writes documents as the fields and records of the format describe them, one at a time. */
+function renderDescribed(
+  format: JsonFormat & DescribedJson,
+  documents: readonly unknown[],
+  eol: string,
+): Uint8Array {
+  const { tree, plan } = format;
+  const nulls = format.missingValues === "null";
+  const indent = format.layout === "lines" ? 0 : format.indent;
+
+  /** What an object or an array holds, between its brackets, laid out as JSON.stringify does. */
+  const between = (open: string, close: string, parts: readonly string[], depth: number) => {
+    if (parts.length === 0) return `${open}${close}`;
+    if (indent === 0) return `${open}${parts.join(",")}${close}`;
+    const inner = `${eol}${" ".repeat((depth + 1) * indent)}`;
+    return `${open}${inner}${parts.join(`,${inner}`)}${eol}${" ".repeat(depth * indent)}${close}`;
+  };
+  /** The text of a node of an item, or undefined when it holds nothing and is left out. */
+  const written = (
+    node: PlanNode<JsonField>,
+    item: WrittenItem,
+    depth: number,
+  ): string | undefined => {
+    if (node.field) return scalar(format, node.field.column, item) ?? (nulls ? "null" : undefined);
+    if (node.record) {
+      const { source, isDocument, node: inner } = node.record;
+      const list = isDocument
+        ? itemsToWrite(tree, documents)
+        : writtenItems(item.value, source as string, item.where);
+      const parts: string[] = [];
+      for (const each of list) parts.push(whole(inner, each, depth + 1));
+      return parts.length > 0 || nulls || isDocument ? between("[", "]", parts, depth) : undefined;
+    }
+    const parts: string[] = [];
+    for (const child of node.children.values()) {
+      const value = written(child, item, depth + 1);
+      if (value !== undefined) {
+        parts.push(`${JSON.stringify(child.name)}:${indent > 0 ? " " : ""}${value}`);
+      }
+    }
+    return parts.length > 0 ? between("{", "}", parts, depth) : undefined;
+  };
+  /** An item, which keeps its place in its array when it holds nothing. */
+  const whole = (node: PlanNode<JsonField>, item: WrittenItem, depth: number): string =>
+    written(node, item, depth) ?? (node.field ? "null" : "{}");
+
+  let text = "";
+  if (format.layout === "array") {
+    const file: WrittenItem = { value: fileValues(tree, documents), where: {} };
+    text = whole(plan.node, file, 0) + eol;
+  } else {
+    const { node } = plan.node.record as Plan<JsonField>;
+    if (format.layout === "document") {
+      text = whole(node, onlyItem(tree, documents, onlyOne), 0) + eol;
+    } else {
+      for (const item of itemsToWrite(tree, documents)) text += whole(node, item, 0) + eol;
+    }
+  }
+  return encode(text, "utf-8", format.bom);
+}
+
+/** The text of a field as JSON writes it, or undefined for no value. */
+function scalar(format: JsonFormat, column: JsonField, item: WrittenItem): string | undefined {
+  const { text: cell, at } = writtenCell(column, item);
+  if (cell === "") return undefined;
+  // A JSON number has no zeros in front: with implied decimals, 0.05 is 5 and not 005.
+  const text = toFileText(
+    column,
+    cell,
+    () => at,
+    column.kind === "number" ? withoutZeros : undefined,
+  );
+  if (column.kind !== "string") return text;
+  const bad = firstUnencodable(text, "utf-8");
+  if (bad >= 0) {
+    throw new FormatError(`${describeCharacter(text, bad)} cannot be written in utf-8`, at);
+  }
+  refusePadding(format.trimValues, column, text, at);
+  return JSON.stringify(text);
+}
+
+const withoutZeros = (digits: string) => digits.replace(/^(-?)0+(?=[0-9])/, "$1");

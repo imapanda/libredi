@@ -32,7 +32,7 @@ compose up --detach --wait --scale connectors=3 connectors >/dev/null 2>&1
 replicas_counted() {
   for replicas_id in $(compose ps --quiet connectors); do
     replicas_host=$(docker inspect --format '{{.Name}}' "$replicas_id" | tr -d /)
-    replicas_value=$(docker run --rm --network "${project}_db" "$node_image" node -e "
+    replicas_value=$(docker run --rm --network "${project}_data" "$node_image" node -e "
       fetch('http://$replicas_host:9464/metrics').then((r) => r.text()).then((text) => {
         const lines = text.split('\n').filter((l) => l.startsWith('$1{') && l.includes('endpoint=\"$2\"'));
         console.log(lines.reduce((sum, l) => sum + Number(l.split(' ').pop()), 0));
