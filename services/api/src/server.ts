@@ -16,6 +16,7 @@ import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, SERVICE, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { As2CertificateService } from "./configuration/as2.ts";
 import { MappingChecker } from "./configuration/document-checker.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
@@ -30,6 +31,7 @@ import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
+import { checkConnections } from "./storage/room.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -160,6 +162,12 @@ export async function createApiServer(
     repository: storage?.endpointSecrets,
     sealKey: sealKeyFromEnv(env),
   });
+  // The certificates of the AS2 gateway (#169), our private keys sealed the same way.
+  const as2Certificates = new As2CertificateService({
+    configuration,
+    repository: storage?.as2Certificates,
+    sealKey: sealKeyFromEnv(env),
+  });
   // A partner's specifications and samples (#143): kept as given, behind the roles and
   // environments of their routes (docs/threat-model.md).
   const specifications = new SpecificationService({
@@ -229,12 +237,22 @@ export async function createApiServer(
     ...(storage === undefined ? {} : { audit: storage.audit, usage: storage.usage }),
     configuration,
     endpointSecrets,
+    as2Certificates,
     specifications,
   });
   app.addHook("onClose", async () => forwarders.close());
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
+  }
+  if (storage !== undefined) {
+    try {
+      await checkConnections(storage.room, databaseConnections, app.log);
+    } catch (error) {
+      await app.close();
+      await storage.close();
+      throw error;
+    }
   }
   // The gauges of the messages (#453), counted in the database only when the metrics are served.
   const figures: MessageMetrics | undefined =

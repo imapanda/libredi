@@ -137,8 +137,40 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
   that runs the migrations must be able to create it. A message that failed without a recorded error
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
+- **ERP formats** (#741, #963): the `erp-formats` check
+  ([`scripts/upgrade-checks/erp-formats.sql`](../scripts/upgrade-checks/erp-formats.sql)) lists the
+  flows whose format the new version refuses, because it changed data without a word. Some files and
+  documents that rc.1 took are now an error of their message, with the position: a file read as
+  `iso-8859-1` with a byte 0x80 to 0x9F (it is in `windows-1252`, where 0x80 is the euro sign: say
+  so in the format), a file with a NUL character, or over one of the
+  [limits](../contracts/erp-formats/README.md#limits) (200,000 records, for instance), a fixed-width
+  number with its sign among the zeros of its padding, a fixed-width value that holds a line break
+  (a mapping replaces it with a space), and a fixed-width file that ends with a carriage return
+  alone. A CSV value that holds `=`, `+`, `-` or `@` after a comma, a semicolon, a bar, a tab or a
+  line break now gets an apostrophe there, as it did at its start, and with `formulaGuard: reject`
+  its document is refused ([formulas in cells](../contracts/erp-formats/README.md#csv)). Save a
+  description that uses a new key or a new encoding once every worker is upgraded: an old one
+  refuses it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate, one
+  whose totals are not those of its lines
+  ([rules between fields](../contracts/canonical/README.md#rules-between-fields)), or a date the ERP
+  writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
+  runs the last messages of the instance through their mappings again and lists those this version
+  would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
+  no setting to keep the former behaviour. A flow whose mappings do not meet on one canonical
+  document (each `flow.direction` and `flow.canonical` in its place, as `libredi flow import`
+  requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
+  In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
+  document from a translator that does not check it, and tries again until it meets one that does.
+- **Flows copied from `examples/flows`** (#692): the examples of 1.0.0-rc.1 dropped without a word what
+  they do not read: a cancelled order was booked as a new one, a price for a hundred as the price of
+  one, a discount on a supplier's invoice was lost. They now carry it or refuse the file. A copy of
+  yours keeps its former behaviour: compare its mappings with the new ones, and take the checks you
+  need.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
@@ -263,6 +295,27 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
 
+### The networks and the SFTP gateway's web admin
+
+Also since 1.0.0-rc.1, two changes of `compose.yaml` may ask something of an installation:
+
+- **Networks** (#612): the networks of `compose.yaml` are new ones, with new names, which
+  `docker compose up` creates while it replaces the containers. Look at your `compose.override.yaml`
+  before the upgrade:
+  - one that names `edge`, `db` or `work` stops every `docker compose` command, since they are gone:
+    `app` is where the proxies, the api, the MCP server and the console meet, `data` where
+    PostgreSQL is, `translate` the translator's;
+  - one that publishes a port of the api, the MCP server or the console, or sends them to a host
+    outside, must give them a network that can, and so must a service of your own that was on `edge`
+    to reach the Internet (a tunnel, for example): [networks](operations.md#networks) has the
+    examples.
+
+  The old networks (`libredi_edge`, `libredi_db`, `libredi_work`) stay, with nothing on them:
+  `docker network rm` removes them once the new version runs.
+- **SFTPGo's web admin is off** (#611). In 1.0.0-rc.1, the port that the install guide publishes for
+  the REST API served it too. The API stays ([the administrator](sftp-gateway.md#the-administrator));
+  check that every administrator of the gateway is yours.
+
 ### An installation made by install.sh
 
 An installation of `scripts/install.sh` is the files of a release (no `.git`) and runs its signed,
@@ -314,8 +367,11 @@ the folder of the stack:
    `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
    fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
    the new version, and run the check again. The versions that no flow runs any more are listed
-   apart, as warnings: only the replay of an old message runs them. A release that changes the
-   engine is best upgraded all at once, not one service at a time.
+   apart, as warnings: only the replay of an old message runs them. The command then runs the last
+   messages of each environment (50 in each state; `--messages` changes it) through what their flow
+   runs now, up to their canonical document, and lists those this version would refuse, and what it
+   could not check. A release that changes the engine is best upgraded all at once, not one service
+   at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -442,6 +498,11 @@ docker compose up --wait
 - **What runs again**: the jobs that waited when the backup was made. The upgrade stops the services
   before its backup, so few do; a message delivered since, from a job of the backup, is delivered
   again.
+- **The archive keeps the id of the database set aside**, when the backup is of a version before
+  migration 0055. After the next upgrade, retention would take the two for two installations on one
+  archive, say so at each sweep and remove no file ([retention](operations.md#retention)). Before
+  that upgrade, make the archive forget it: `rm -r data/archive/databases`. `restore.sh` does it
+  when it is given `--archive`.
 - **To which versions**: back to 1.0.0-rc.1 and later.
 - The SFTP gateway's host keys and folders are in volumes of their own, kept; its database is
   restored with the rest.
@@ -489,6 +550,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `erp-formats` | The version after 1.0.0-rc.1 | Each flow whose ERP format is refused when it is loaded, which fails its messages with `FLOW_NOT_CONFIGURED`: a fixed-width column of numbers whose `pad` is not a space or `0`, and a CSV format whose `quote` is `=`, `+`, `-` or `@` while its `formulaGuard` is on. | Correct the format of the flow: `pad: "0"` or no `pad`, another `quote` or `formulaGuard: none`, and check the file that the ERP receives. |
 | `shared-sources` | The api of this version (#679) | Each endpoint of the ERP (without a partner) that several enabled outbound flows take the files of. An ERP file does not say which flow it is for: the first flow runs them all, whatever partner they are for. The api refuses a second one (`SOURCE_TAKEN`), and leaves those that are there: this check is an advice, and the upgrade goes on. | After the upgrade, disable the flows that never ran: in production, `PATCH /api/environments/production/flows/<id>` with `{"enabled": false}`. Before it, production refuses that (409): disable the flow in test, and promote it. Never stop the flow that runs while another enabled one waits for the same files: they would all go to the partner of that one, and the new version refuses it (`SOURCE_TAKEN`). Then give each flow you need an endpoint of its own in test, and promote it. Look for the files that went to the wrong partner meanwhile: in *Messages*, those of the flow that runs. |
 | `partner-endpoints` | The api of this version (#781) | Each enabled flow that takes its files from an endpoint of another partner, delivers to one, or sends its CONTRLs to one: that partner reads them. The api refuses to create, enable or promote such a flow, and leaves those that run: this check is an advice, and the upgrade goes on. | If the endpoint is that of the flow's own partner, set it right (`PATCH /api/environments/<env>/endpoints/<id>` with `{"partnerId": "<id>"}`, until a file came through it). If several partners share it, as behind one provider, create an endpoint without a partner for it. Otherwise give the flow an endpoint of its partner. Do it in test and in production, then promote the flow. |
 | `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
@@ -576,6 +638,19 @@ The `endpoint` of a folder's `deliver.yaml` is `--destination`, and its
 `acknowledgements.endpoint` is `--acknowledgements`. Then remove the two variables from `.env` and
 the `flows` folder of the configuration.
 
+### Room for the workers in PostgreSQL (#776)
+
+A worker replica now stops at its start, with `PostgreSQL has no room for this replica`, when its
+connections (12 by default) would leave fewer than 30 to the other services; it only warned before.
+An installation that runs more workers than that, and worked because the api had not needed all its
+connections yet, sees the last replicas start again in a loop. Before the upgrade, count them with
+the table of [Scaling](scaling.md#the-connections-of-postgresql): with the default
+`LIBREDI_POSTGRES_MAX_CONNECTIONS` (200) up to 13 workers fit, and with 100, 5. Raise it in `.env`,
+or run fewer.
+
+The connectors poll 32 partners' servers and mailboxes at once at most, per replica; before, all
+those due were polled together. `polling.concurrency` in `connectors.json` changes it.
+
 ### Numbers read from EDIFACT (#534)
 
 From this version, a value of a data element of type `n` comes to a mapping in the form of a
@@ -605,6 +680,23 @@ by a token made for it ([remote MCP server](mcp-remote.md#connect)), then revoke
 of an earlier version does not know the difference, and gives such a token all that its role allows:
 make the first once every replica of the api is upgraded, and revoke them before an earlier api is
 started on this database, which [rolling back](#rolling-back) never does.
+
+### AS2 endpoints (migration 0053)
+
+An endpoint of kind `as2` could be created before there was a gateway, and did nothing. Now:
+
+- **The migration stops when two of them in use have the same two identifiers** (`as2From`,
+  `as2To`), either way round, in one environment or in two: a message says nothing else of whom it
+  is for. `scripts/check-upgrade.sh` names them before you start: disable all but one of each, or
+  give them other identifiers. A migration that stopped has changed nothing, and is run again with
+  the upgrade. It also stops when it cannot have the lock of `api.endpoints` or `api.output_files`
+  within 5 seconds.
+- **The api checks their settings** when they are written. One from before with settings the gateway
+  cannot use stays as it is and stays out of the gateway's configuration, and the alert
+  `LibrediAs2EndpointNotReady` says so once [AS2 is on](as2-gateway.md).
+- **Switch AS2 on after the upgrade, not during it**: a worker of the earlier version refuses the
+  result of a delivery that holds a receipt. Without AS2, nothing changes and the order of the
+  services does not matter.
 
 ### PostgreSQL itself
 

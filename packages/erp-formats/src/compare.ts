@@ -1,8 +1,11 @@
 import { type CsvFormat, readCsvRecords } from "./csv.ts";
+import { readDate } from "./dates.ts";
+import type { TextEncoding } from "./encoding.ts";
 import { FormatError, type Position } from "./errors.ts";
 import { type FixedColumn, type FixedWidthFormat, readFixedWidthRecords } from "./fixed-width.ts";
-import type { Column, RecordFile, RecordType } from "./layout.ts";
+import { belongingTo, type Column, type RecordFile, type RecordType } from "./layout.ts";
 import type { ReadRecord } from "./records.ts";
+import { readDecimal } from "./values.ts";
 
 /*
  * Compares two files of one ERP format, such as the one Libredi wrote and the one another tool
@@ -17,7 +20,20 @@ import type { ReadRecord } from "./records.ts";
 /** The two sides of a comparison. */
 export type Side = "ours" | "theirs";
 
+/**
+ * What two tools may write differently without changing a value, each as a rule with its reason:
+ * on, unless it is turned off. A comparison says each time that a rule took two things as equal.
+ */
+export const COMPARE_RULES = {
+  numbers:
+    "the decimal mark, the zeros that do not count, the sign and the thousands separators of the format and the spaces around it, in the columns that hold numbers; not a number whose mark may be a thousands separator. In the columns of dates, two ways the pattern allows of writing one day; in any column, what the format says stands for no value (emptyAs)",
+  writing: "the byte order mark and the line endings of the file",
+} as const;
+export type CompareRule = keyof typeof COMPARE_RULES;
+
 export interface CompareOptions {
+  /** The rules turned off. */
+  readonly off?: readonly CompareRule[];
   /**
    * By record type, the columns that sort the records of that type, where several follow each
    * other, before the comparison: for records whose order carries no meaning, such as the lines
@@ -53,7 +69,59 @@ export interface RecordDifference {
   readonly values: readonly string[];
 }
 
-export type Difference = FieldDifference | RecordDifference;
+/** How the two files are written, with the rule that takes it as equal turned off. */
+export interface WritingDifference {
+  readonly kind: "writing";
+  readonly what: string;
+  readonly ours: string;
+  readonly theirs: string;
+}
+
+export type Difference = FieldDifference | RecordDifference | WritingDifference;
+
+/** How many pairs of values of a column a comparison keeps, of those that a rule took as equal. */
+const MAX_EXAMPLES = 20;
+
+/** The values, or the ways of writing the file, that a rule took as equal at one place. */
+export interface Absorbed {
+  /** The rule, or `ignore` for a column left out. */
+  readonly rule: CompareRule | "ignore";
+  /** The column, as `record.COLUMN`; or what of the file. */
+  readonly what: string;
+  /** How many pairs in all. */
+  readonly count: number;
+  /**
+   * The first of them: a tool that writes another decimal mark has one at each line, and a file
+   * may have a million.
+   */
+  readonly examples: readonly { readonly ours: string; readonly theirs: string }[];
+}
+
+/** What the rules took as equal, counted by rule and by place. */
+class Tally {
+  readonly #places = new Map<
+    string,
+    Omit<Absorbed, "count" | "examples"> & {
+      count: number;
+      examples: { ours: string; theirs: string }[];
+    }
+  >();
+
+  add(rule: Absorbed["rule"], what: string, ours: string, theirs: string): void {
+    const key = `${rule} ${what}`;
+    let place = this.#places.get(key);
+    if (place === undefined) {
+      place = { rule, what, count: 0, examples: [] };
+      this.#places.set(key, place);
+    }
+    place.count++;
+    if (place.examples.length < MAX_EXAMPLES) place.examples.push({ ours, theirs });
+  }
+
+  list(): Absorbed[] {
+    return [...this.#places.values()];
+  }
+}
 
 /** What a comparison of two files found. */
 export type FileComparison =
@@ -61,6 +129,7 @@ export type FileComparison =
       readonly result: "identical" | "different";
       readonly records: { readonly ours: number; readonly theirs: number };
       readonly differences: readonly Difference[];
+      readonly absorbed: readonly Absorbed[];
       /** False when the files differ too much to be aligned, and were compared line by line. */
       readonly aligned: boolean;
     }
@@ -103,36 +172,52 @@ export function compareFiles(
   if (!file) throw new FormatError("is not a file of this format", { file: name });
   const ignored = ignoredColumns(file, options.ignore ?? []);
   const sortKeys = sortColumns(file, options.sortKeys ?? {});
+  const off = new Set(options.off ?? []);
 
-  const sides: Partial<Record<Side, Line[]>> = {};
+  const sides: Partial<Record<Side, readonly Line[]>> = {};
   for (const [side, bytes] of [
     ["ours", ours],
     ["theirs", theirs],
   ] as const) {
     try {
-      const lines = readLines(format, file, bytes, ignored);
-      sides[side] = sortRuns(lines, sortKeys);
+      const lines = readLines(format, file, bytes, ignored, !off.has("numbers"));
+      sides[side] = sortRuns(lines, sortKeys, belongingTo(file));
     } catch (error) {
       if (!(error instanceof FormatError)) throw error;
       return { result: "unreadable", side, message: error.message, position: error.position };
     }
   }
-  const a = sides.ours as Line[];
-  const b = sides.theirs as Line[];
-  const script = align(
+  const a = sides.ours as readonly Line[];
+  const b = sides.theirs as readonly Line[];
+  const script = alignSequences(
     a.map((line) => line.signature),
     b.map((line) => line.signature),
   );
   const differences: Difference[] = [];
+  const absorbed = new Tally();
+  for (const [what, of] of [
+    ["byte order mark", byteOrderMark],
+    ["line ending", lineEnding],
+  ] as const) {
+    const [mine, other] = [of(ours, format.encoding), of(theirs, format.encoding)];
+    if (mine === other) continue;
+    if (off.has("writing")) differences.push({ kind: "writing", what, ours: mine, theirs: other });
+    else absorbed.add("writing", what, mine, other);
+  }
   const pending: { ours: Line[]; theirs: Line[] } = { ours: [], theirs: [] };
   const flush = () => {
-    differences.push(...pairUp(pending.ours, pending.theirs, ignored));
+    // One by one: a call takes about 100,000 arguments at most, and a file has more lines.
+    for (const difference of pairUp(pending.ours, pending.theirs, ignored, absorbed)) {
+      differences.push(difference);
+    }
     pending.ours = [];
     pending.theirs = [];
   };
   for (const step of script ?? lineByLine(a.length, b.length)) {
     if (step.kind === "same") {
       flush();
+      // Equal once normalized: what the rules made so.
+      fields(a[step.ours] as Line, b[step.theirs] as Line, ignored, absorbed);
     } else if (step.kind === "ours") {
       pending.ours.push(a[step.index] as Line);
     } else if (step.kind === "theirs") {
@@ -149,9 +234,29 @@ export function compareFiles(
     result: differences.length === 0 ? "identical" : "different",
     records: { ours: a.length, theirs: b.length },
     differences,
+    absorbed: absorbed.list(),
     aligned: script !== undefined,
   };
 }
+
+const startsWith = (bytes: Uint8Array, ...start: number[]) =>
+  start.every((byte, i) => bytes[i] === byte);
+const byteOrderMark = (bytes: Uint8Array): string =>
+  startsWith(bytes, 0xef, 0xbb, 0xbf)
+    ? "UTF-8"
+    : startsWith(bytes, 0xff, 0xfe) || startsWith(bytes, 0xfe, 0xff)
+      ? "UTF-16"
+      : "none";
+/** The line ending of the first line: the format says that they are all the same. */
+const lineEnding = (bytes: Uint8Array, encoding: TextEncoding): string => {
+  // A character of UTF-16 has two bytes, the low one first.
+  const size = encoding === "utf-16le" ? 2 : 1;
+  const isAt = (at: number, code: number) =>
+    bytes[at] === code && (size === 1 || bytes[at + 1] === 0);
+  let end = bytes.indexOf(0x0a);
+  while (end >= 0 && (end % size !== 0 || !isAt(end, 0x0a))) end = bytes.indexOf(0x0a, end + 1);
+  return end < 0 ? "none" : isAt(end - size, 0x0d) ? "CRLF" : "LF";
+};
 
 /** Before a value kept as written because its mark may group thousands: no number starts so. */
 const KEPT = "\u0000";
@@ -172,7 +277,10 @@ const mayBeGrouped = (whole: string, after: string) =>
  * and a half to some tools and fifteen hundred to others. Such a value is not read as a number.
  */
 export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
-  if (column.value !== undefined || column.type === "string") return false;
+  if (column.value !== undefined || column.type === "string" || column.type === "date")
+    return false;
+  // Where the format says which character is between thousands, nothing is left to doubt.
+  if (column.thousandsSeparator !== undefined) return false;
   const match = NUMBER.exec(text.trim());
   return (
     match !== null &&
@@ -189,14 +297,26 @@ export function otherMarkMayBeGrouping(column: Column, text: string): boolean {
  * it there could make two different numbers equal: such a value is kept as written, behind a NUL,
  * so that it never equals a number read (1.123 kept must not equal 1,123 read as 1.123). Any other
  * value that is not read as a number stays as written, so that it shows as different from a number.
+ * A date is compared as the day it names, and what stands for no value (emptyAs) as no value.
  */
 export function normalizeValue(column: Column, text: string): string {
-  if (column.value !== undefined || column.type === "string") return text;
+  if (column.value !== undefined) return text;
+  if (column.emptyAs !== undefined && text === column.emptyAs) return "";
+  if (column.type === "string") return text;
   // Trimmed first, and zeros stripped by hand: no pattern here can backtrack on a long value.
   const trimmed = text.trim();
-  const match = NUMBER.exec(trimmed);
-  if (!match || ((match[2] ?? "") === "" && (match[4] ?? "") === "")) return text;
-  if (otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
+  if (column.date !== undefined) {
+    // A date written another way is another text to the ERP: it never equals one read.
+    return trimmed === "" ? text : (readDate(trimmed, column.date) ?? `${KEPT}${trimmed}`);
+  }
+  // As the format writes numbers, thousands separators and sign included, or else as others may.
+  const own = readDecimal(trimmed, column);
+  const match = NUMBER.exec(own ?? trimmed);
+  if (!match || ((match[2] ?? "") === "" && (match[4] ?? "") === "")) {
+    // A text that starts as a kept value does is not one.
+    return text.startsWith(KEPT) ? `${KEPT}${text}` : text;
+  }
+  if (own === undefined && otherMarkMayBeGrouping(column, trimmed)) return `${KEPT}${trimmed}`;
   const digits = match[2] ?? "";
   let first = 0;
   while (first < digits.length && digits[first] === "0") first++;
@@ -264,6 +384,7 @@ function readLines(
   file: RecordFile,
   bytes: Uint8Array,
   ignored: Set<string>,
+  numbers: boolean,
 ): Line[] {
   const records: Iterable<ReadRecord<Column>> =
     format.format === "csv"
@@ -275,36 +396,54 @@ function readLines(
     const values = record.columns.map((column, index) =>
       ignored.has(`${record.name}.${column.name}`)
         ? ""
-        : normalizeValue(column, read.cells[index] ?? ""),
+        : numbers
+          ? normalizeValue(column, read.cells[index] ?? "")
+          : (read.cells[index] ?? ""),
     );
     lines.push({ read, values, signature: JSON.stringify([record.name, ...values]) });
   }
   return lines;
 }
 
-/** Sorts each run of records of a type that has a sort key, keeping equal keys in their order. */
-function sortRuns(lines: Line[], sortKeys: Map<string, number[]>): Line[] {
+/**
+ * Sorts each run of records of a type that has a sort key, keeping equal keys in their order. A
+ * record moves with those that belong to it: apart, the batches of a line would change lines, and
+ * two files that say different things would be the same.
+ */
+function sortRuns(
+  lines: readonly Line[],
+  sortKeys: ReadonlyMap<string, number[]>,
+  belongs: ReadonlyMap<string, ReadonlySet<string>>,
+): readonly Line[] {
   if (sortKeys.size === 0) return lines;
-  const result: Line[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const recordName = (lines[index] as Line).read.record.name;
-    let end = index + 1;
-    while (end < lines.length && (lines[end] as Line).read.record.name === recordName) end++;
-    const run = lines.slice(index, end);
-    const key = sortKeys.get(recordName);
-    if (key) {
-      const keyOf = (line: Line) => JSON.stringify(key.map((column) => line.values[column]));
-      run.sort((x, y) => {
-        const kx = keyOf(x);
-        const ky = keyOf(y);
-        return kx < ky ? -1 : kx > ky ? 1 : 0;
-      });
+  const nameAt = (index: number) => lines[index]?.read.record.name ?? "";
+  const sorted = (from: number, to: number): Line[] => {
+    const result: Line[] = [];
+    let index = from;
+    while (index < to) {
+      const name = nameAt(index);
+      const under = belongs.get(name);
+      const run: Line[][] = [];
+      while (index < to && nameAt(index) === name) {
+        let end = index + 1;
+        while (end < to && under?.has(nameAt(end))) end++;
+        run.push([lines[index] as Line, ...sorted(index + 1, end)]);
+        index = end;
+      }
+      const key = sortKeys.get(name);
+      if (key) {
+        const keyOf = ([line]: Line[]) => JSON.stringify(key.map((column) => line?.values[column]));
+        run.sort((x, y) => {
+          const kx = keyOf(x);
+          const ky = keyOf(y);
+          return kx < ky ? -1 : kx > ky ? 1 : 0;
+        });
+      }
+      for (const block of run) for (const line of block) result.push(line);
     }
-    result.push(...run);
-    index = end;
-  }
-  return result;
+    return result;
+  };
+  return sorted(0, lines.length);
 }
 
 type Step =
@@ -317,7 +456,7 @@ type Step =
  * The shortest edit script from `a` to `b` (Myers, 1986), as the records both have and those
  * only one has; undefined when it needs more than MAX_EDITS edits.
  */
-function align(a: readonly string[], b: readonly string[]): Step[] | undefined {
+export function alignSequences(a: readonly string[], b: readonly string[]): Step[] | undefined {
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
   let suffix = 0;
@@ -394,7 +533,7 @@ function align(a: readonly string[], b: readonly string[]): Step[] | undefined {
   }
   const steps: Step[] = [];
   for (let i = 0; i < prefix; i++) steps.push({ kind: "same", ours: i, theirs: i });
-  steps.push(...middle);
+  for (const step of middle) steps.push(step);
   for (let i = suffix; i > 0; i--) {
     steps.push({ kind: "same", ours: a.length - i, theirs: b.length - i });
   }
@@ -416,32 +555,36 @@ function lineByLine(n: number, m: number): Step[] {
  * Between two records both files have, pairs the records of the same type in their order, so
  * that a changed value shows as one field and not as a record removed and another added.
  */
-function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[] {
+function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>, absorbed: Tally): Difference[] {
   const differences: Difference[] = [];
+  // How many records of each type are left on their side, counted once.
+  const left = new Map<string, number>();
+  for (const { read } of theirs) left.set(read.record.name, (left.get(read.record.name) ?? 0) + 1);
+  const passed = (line: Line) =>
+    left.set(line.read.record.name, (left.get(line.read.record.name) ?? 0) - 1);
   let i = 0;
   let j = 0;
   const only = (kind: RecordDifference["kind"], line: Line): RecordDifference => ({
     kind,
     record: line.read.record.name,
-    line: line.read.where.line ?? 0,
+    line: line.read.line,
     values: line.read.cells,
   });
   while (i < ours.length || j < theirs.length) {
     const a = ours[i];
     const b = theirs[j];
     if (a && b && a.read.record.name === b.read.record.name) {
-      differences.push(...fields(a, b, ignored));
+      differences.push(...fields(a, b, ignored, absorbed));
       i++;
       j++;
-    } else if (
-      a &&
-      (!b || theirs.slice(j).every((line) => line.read.record.name !== a.read.record.name))
-    ) {
+      passed(b);
+    } else if (a && !left.get(a.read.record.name)) {
       differences.push(only("onlyOurs", a));
       i++;
     } else if (b) {
       differences.push(only("onlyTheirs", b));
       j++;
+      passed(b);
     }
   }
   return differences;
@@ -449,22 +592,28 @@ function pairUp(ours: Line[], theirs: Line[], ignored: Set<string>): Difference[
 
 const OTHER_MARK = `written with the other decimal mark than the column's, which may also be a thousands separator: not read as a number`;
 
-function fields(a: Line, b: Line, ignored: Set<string>): FieldDifference[] {
+/** The columns that differ between two records, adding what a rule took as equal to `absorbed`. */
+function fields(a: Line, b: Line, ignored: Set<string>, absorbed: Tally): FieldDifference[] {
   const record: RecordType = a.read.record;
   const differences: FieldDifference[] = [];
   record.columns.forEach((column, index) => {
-    if (ignored.has(`${record.name}.${column.name}`)) return;
-    if (a.values[index] === b.values[index]) return;
+    const what = `${record.name}.${column.name}`;
     const ours = a.read.cells[index] ?? "";
     const theirs = b.read.cells[index] ?? "";
+    if (a.values[index] === b.values[index]) {
+      if (ours !== theirs) {
+        absorbed.add(ignored.has(what) ? "ignore" : "numbers", what, ours, theirs);
+      }
+      return;
+    }
     const grouping = [ours, theirs].some((value) => otherMarkMayBeGrouping(column, value));
     differences.push({
       kind: "field",
       record: record.name,
       column: column.name,
       columnNumber: index + 1,
-      ours: { line: a.read.where.line ?? 0, value: ours },
-      theirs: { line: b.read.where.line ?? 0, value: theirs },
+      ours: { line: a.read.line, value: ours },
+      theirs: { line: b.read.line, value: theirs },
       ...(grouping ? { reason: OTHER_MARK } : {}),
     });
   });

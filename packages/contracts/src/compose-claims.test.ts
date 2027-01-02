@@ -6,10 +6,10 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 /*
- * What docs/threat-model.md says of compose.yaml and no other test keeps: which services have a way
- * out of the machine, who holds the password of the database's owner and the private sealing keys,
- * and that what is pulled from a registry is pinned by digest. How a container runs is in
- * compose.test.ts, the published ports in compose-tls.test.ts.
+ * What docs/threat-model.md says of compose.yaml and no other test keeps: who holds the password of
+ * the database's owner and the private sealing keys, and that what is pulled from a registry is
+ * pinned by digest. How a container runs is in compose.test.ts, who reaches whom and the Internet in
+ * compose-networks.test.ts, the published ports in compose-tls.test.ts.
  */
 
 interface Service {
@@ -17,16 +17,13 @@ interface Service {
   env_file?: unknown;
   secrets?: unknown;
   image?: string;
-  networks?: string[];
 }
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const compose = parse(readFileSync(join(root, "compose.yaml"), "utf8"), { merge: true }) as {
-  networks: Record<string, { internal?: boolean } | null>;
   services: Record<string, Service>;
 };
 const services = Object.entries(compose.services);
-const internal = (network: string) => compose.networks[network]?.internal === true;
 
 /** The services that have a variable whose value in compose.yaml reads `name` of .env. */
 const holders = (name: string) =>
@@ -38,33 +35,6 @@ const holders = (name: string) =>
     )
     .map(([service]) => service)
     .sort();
-
-describe("the networks of compose.yaml", () => {
-  it.each(services)("%s names its networks: the default one reaches the Internet", (_, service) => {
-    expect(service.networks?.length).toBeGreaterThan(0);
-    for (const network of service.networks ?? []) expect(compose.networks).toHaveProperty(network);
-  });
-
-  it.each(["postgres", "migrate", "worker", "translator"])("%s has no way out", (name) => {
-    for (const network of compose.services[name]?.networks ?? []) {
-      expect(internal(network), `${name} is on ${network}`).toBe(true);
-    }
-  });
-
-  it("gives the network of the transports to the connectors alone", () => {
-    expect(internal("egress")).toBe(false);
-    const names = services.filter(([, { networks }]) => networks?.includes("egress"));
-    expect(names.map(([name]) => name)).toEqual(["connectors"]);
-  });
-
-  it("keeps the translator away from PostgreSQL: they share no network", () => {
-    const database = compose.services["postgres"]?.networks ?? [];
-    expect(database.length).toBeGreaterThan(0);
-    for (const network of compose.services["translator"]?.networks ?? []) {
-      expect(database).not.toContain(network);
-    }
-  });
-});
 
 describe("the secrets of compose.yaml", () => {
   // The two others read `environment` only: a whole .env given to a service would pass them by.

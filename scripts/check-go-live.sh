@@ -88,6 +88,12 @@ age_key='AGE-SECRET-KEY-1[02-9ACDEFGHJKLMNPQRSTUVWXYZ]{58}'
 # Every call to Docker or PostgreSQL has a time limit, as in check-stack.sh.
 limit=${CHECK_STACK_TIMEOUT:-20}
 compose() { timeout "$limit" docker compose "$@"; }
+# Whether a container of a service has the setting $2 with the value $3: compared there, since the
+# answer of `printenv` alone would be the same for a setting that is not there and a service down.
+has_setting() {
+  # shellcheck disable=SC2016 # expanded in the container
+  compose exec -T "$1" sh -c 'test "$(printenv "$1")" = "$2"' sh "$2" "$3" >/dev/null 2>&1
+}
 # A read-only query of a database of the stack's PostgreSQL (libredi by default), on its input:
 # one row per line, its columns separated by |. Rows come separated by NUL, so that a value with a
 # line break cannot pass for a row of its own.
@@ -447,6 +453,22 @@ else
     "" | 127.0.0.1:* | "[::1]":*) ok "the gateway's admin API is not published beyond this machine" ;;
     *) problem "the gateway's admin API is published on $(printf '%s' "$admin" | clean): keep it on 127.0.0.1 (docs/install.md#first-partner-over-sftp)" ;;
   esac
+  # Its web admin gives the account of the administrator to the first who asks, while there is none.
+  if has_setting sftp-gateway SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN false; then
+    ok "the gateway's web admin is off"
+  else
+    problem "the gateway's web admin is not off (or the gateway does not run): while it has no administrator, whoever reaches it first can become it. Set SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN to \"false\" (docs/sftp-gateway.md#the-administrator)"
+  fi
+  if [ -n "$database" ] && admins=$(query sftpgo <<'SQL'
+SELECT string_agg(username, ', ' ORDER BY username) FROM admins
+SQL
+  ); then
+    if [ -n "$admins" ]; then
+      confirm "the gateway's administrators are yours, every one: $admins (docs/sftp-gateway.md#the-administrator)"
+    else
+      note "the gateway has no administrator yet (docs/install.md#first-partner-over-sftp)"
+    fi
+  fi
   [ -z "$(setting SFTPGO_ADMIN_PASSWORD)" ] ||
     note "SFTPGO_ADMIN_PASSWORD is still in .env: close the gateway's admin when you are done (docs/install.md#first-partner-over-sftp)"
   # A user with a password logs in with it over SSH unless it denies keyboard-interactive as well

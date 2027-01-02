@@ -1,8 +1,10 @@
 import { runCli as registry } from "@libredi/registry/cli";
 import { compare } from "./compare.ts";
+import { compareEdifact } from "./compare-edifact.ts";
 import { type CliContext, EXIT } from "./context.ts";
 import { convert } from "./convert.ts";
 import { flowCommand } from "./flow-import.ts";
+import { formatCommand } from "./format-propose.ts";
 import { inspect } from "./inspect.ts";
 import { pilotCommand } from "./pilot.ts";
 import { recheck } from "./recheck.ts";
@@ -22,18 +24,27 @@ Commands:
   compare <ours> <theirs> --flow <flow>
     Compare the ERP files that two tools wrote for the same messages, such as Libredi and the
     provider it replaces, record by record and field by field (text, or JSON with --json).
+  compare-edifact <ours> <theirs>
+    Compare the EDIFACT messages that two tools wrote for the same documents, element by element,
+    with the rules that say what may differ (text, or JSON with --json).
   test <mapping>
     Run the fixtures of a mapping in the sandbox, and show how the output differs from what
     each fixture expects.
-  pilot day <pilot.yaml> [--date <day>]
-    Compare the ERP files that Libredi and the EDI provider wrote on one day, for each flow of
-    the shadow pilot, and write the reports of the day.
+  pilot day | differences | report <pilot.yaml>
+    The shadow pilot: compare what Libredi and the EDI provider wrote on one day, list the
+    differences that are not explained, and say whether the pilot may end.
   recheck --api <url>
     Run the fixtures of every promoted and retired mapping version of an instance on this
     release's engine, before upgrading it.
   flow import <flow.yaml> --api <url> --partner <name> --destination <endpoint>
     Import a flow file, its mappings and its ERP format into a test environment through the
     api: the worker runs the flows the api stores.
+  format propose <sample>
+    Draft the description of an ERP file (CSV, fixed width, XML, JSON) from a sample of it, with
+    each choice it made and how sure it is, for its author to correct.
+  format check <description> [<file>...]
+    Check the description of an ERP file, and read files of the ERP with it: what each one holds,
+    what does not follow, and what has no value in any of them.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 
@@ -87,6 +98,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return convert(rest, context);
     case "compare":
       return compare(rest, context);
+    case "compare-edifact":
+      return compareEdifact(rest, context);
     case "test":
       return testMapping(rest, context);
     case "pilot":
@@ -95,6 +108,8 @@ export async function run(argv: readonly string[], context: CliContext): Promise
       return recheck(rest, context);
     case "flow":
       return flowCommand(rest, context);
+    case "format":
+      return formatCommand(rest, context);
     case "registry":
       return registryCommand(argv, context);
     case "-h":

@@ -1,4 +1,11 @@
 import {
+  CANONICAL_INVALID,
+  canonicalProblemText,
+  inputProblem,
+  outputProblem,
+  withCanonicalType,
+} from "@libredi/contracts/canonical-check";
+import {
   buildInterchange,
   DocumentError,
   formatIssue,
@@ -12,15 +19,7 @@ import {
   validate,
 } from "@libredi/edifact";
 import { EInvoiceError, problemText, writeEInvoices } from "@libredi/einvoice";
-import {
-  FormatError,
-  readCsv,
-  readFixedWidth,
-  renderCsv,
-  renderFixedWidth,
-  renderJson,
-  renderXml,
-} from "@libredi/erp-formats";
+import { FormatError, readFiles, renderFiles } from "@libredi/erp-formats";
 import { MappingError } from "@libredi/mapping";
 import type { MappingPool } from "@libredi/mapping/pool";
 import type { Flow } from "./flow.ts";
@@ -32,7 +31,10 @@ import type { Flow } from "./flow.ts";
  *   outbound: ERP files -> read -> mapping (sandbox) -> buildInterchange -> validate -> EDIFACT
  *
  * The EDIFACT side is validated against the registries in both directions: an inbound file
- * with errors is not converted, and an outbound file with errors is not written.
+ * with errors is not converted, and an outbound file with errors is not written. The canonical
+ * document between the two mappings is checked against its schema where it is produced, as in the
+ * translator and the worker (#638): by the mapping that gives it, or by the ERP format when no
+ * mapping stands between the file and it.
  */
 
 /** Issues listed in the message of a validation failure; the others are counted. */
@@ -91,13 +93,21 @@ function checked(
 async function mapped(flow: Flow, pool: MappingPool, documents: readonly unknown[]) {
   const outputs: Record<string, unknown>[] = [];
   for (const [i, document] of documents.entries()) {
+    const which = documents.length === 1 ? "" : ` (document ${i + 1})`;
     let current = document;
     for (const mapping of flow.mappings) {
       try {
         current = await pool.run(mapping, current);
+        const invalid = outputProblem(mapping, current);
+        if (invalid !== null) {
+          const field = invalid.path === "" ? "" : ` in ${invalid.path}`;
+          throw new ConvertError(
+            "mapping",
+            `The mapping "${mapping.name}" failed${which}: ${CANONICAL_INVALID}${field}: ${canonicalProblemText(invalid)}`,
+          );
+        }
       } catch (error) {
         if (!(error instanceof MappingError)) throw error;
-        const which = documents.length === 1 ? "" : ` (document ${i + 1})`;
         const field = error.field === null ? "" : ` in ${error.field}`;
         throw new ConvertError(
           "mapping",
@@ -160,18 +170,10 @@ export async function convertInbound(
   });
   const outputs = await mapped(flow, pool, documents);
   try {
-    switch (flow.format.format) {
-      case "csv":
-        return renderCsv(flow.format, outputs);
-      case "fixed-width":
-        return renderFixedWidth(flow.format, outputs);
-      case "json":
-        return [{ name: flow.outputName, bytes: renderJson(flow.format, outputs) }];
-      case "xml":
-        return [{ name: flow.outputName, bytes: renderXml(flow.format, outputs) }];
-      case "einvoice":
-        return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
+    if (flow.format.format === "einvoice") {
+      return await all(writeEInvoices(flow.format, () => outputs, outputs.length));
     }
+    return renderFiles(flow.format, outputs, flow.outputName);
   } catch (error) {
     if (error instanceof EInvoiceError) {
       const listed = error.problems.map((problem) => `${problem.code} at ${problemText(problem)}`);
@@ -196,11 +198,12 @@ export async function convertOutbound(
   pool: MappingPool,
   options: OutboundOptions,
 ): Promise<Uint8Array> {
+  const { format } = flow;
+  // loadFlow refuses such a flow before it gets here.
+  if (format.format === "einvoice") throw new ConvertError("input", "einvoice is written only.");
   let documents: unknown[];
   try {
-    if (flow.format.format === "csv") documents = readCsv(flow.format, files);
-    else if (flow.format.format === "fixed-width") documents = readFixedWidth(flow.format, files);
-    else throw new ConvertError("input", `A ${flow.format.format} format cannot be read.`);
+    documents = readFiles(format, files);
   } catch (error) {
     if (error instanceof FormatError) {
       throw new ConvertError("input", `The ERP file cannot be read: ${error.message}`);
@@ -208,6 +211,21 @@ export async function convertOutbound(
     throw error;
   }
   if (documents.length === 0) throw new ConvertError("input", "The ERP file holds no document.");
+  // Without an ERP mapping, the format gives the canonical document itself.
+  const [reader] = flow.mappings;
+  if (reader !== undefined) {
+    documents = documents.map((document) => withCanonicalType(reader, document));
+    for (const [i, document] of documents.entries()) {
+      const invalid = inputProblem(reader, document);
+      if (invalid === null) continue;
+      const which = documents.length === 1 ? "" : ` (document ${i + 1})`;
+      const field = invalid.path === "" ? "" : ` in ${invalid.path}`;
+      throw new ConvertError(
+        "input",
+        `The ERP file does not give a valid canonical document${which}: ${CANONICAL_INVALID}${field}: ${canonicalProblemText(invalid)}`,
+      );
+    }
+  }
   const outputs = await mapped(flow, pool, documents);
   let bytes: Uint8Array;
   try {

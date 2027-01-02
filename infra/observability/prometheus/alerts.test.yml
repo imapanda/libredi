@@ -533,6 +533,91 @@ tests:
               description: "Its cron job stopped, a volume cannot be measured (cron mails why), or it cannot write in the folder of the textfile collector: storage is not watched."
             exp_labels: { severity: warning }
 
+  - name: files that the check of the archive finds wrong
+    interval: 1m
+    input_series:
+      - series: 'libredi_archive_check_files{part="1/30",read="true",finished="true",state="missing"}'
+        values: '0x20'
+      # Two damaged in its last check; the one of tonight stopped after the first of them.
+      - series: 'libredi_archive_check_files{part="2/30",read="true",finished="true",state="damaged"}'
+        values: '2x10 0x10'
+      - series: 'libredi_archive_check_files{part="2/30",read="true",finished="false",state="damaged"}'
+        values: '1x10 _x10 stale'
+      # Harmless.
+      - series: 'libredi_archive_check_files{part="2/30",read="true",finished="true",state="orphan"}'
+        values: '700x20'
+      - series: 'libredi_archive_check_timestamp_seconds{part="1/30",read="true"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediArchiveNotSound
+        exp_alerts:
+          - exp_labels: { severity: critical, state: damaged, part: 2/30 }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotsound"
+              summary: "2 files of the archive are damaged, in part 2/30"
+              description: "The database refers to them: their messages can no longer be downloaded, replayed or delivered again. The output of scripts/check-archive.sh names them, and the messages that need them. See docs/operations.md#the-check-of-the-archive."
+      - eval_time: 5m
+        alertname: LibrediArchiveCheckStopped
+        exp_alerts:
+          - exp_labels: { severity: warning, part: 2/30, read: "true" }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivecheckstopped"
+              summary: "The check of part 2/30 of the archive did not go to its end"
+              description: "What is in the rest of that part is not known. Its output says what stopped it: run it again by hand with the same options. See docs/operations.md#the-check-of-the-archive."
+      # That part was checked again to its end, with the files back in their place.
+      - eval_time: 20m
+        alertname: LibrediArchiveNotSound
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediArchiveCheckStopped
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+
+  - name: an archive that was never checked
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
+              summary: "The archive, or a part of it, is a week late for its check against the database"
+              description: "The cron job of scripts/check-archive.sh is not there, stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
+
+  - name: a part of the archive that is no longer checked
+    interval: 1m
+    input_series:
+      # Two parts: the first is not checked again, the second is, every two days.
+      - series: 'libredi_archive_check_timestamp_seconds{part="1/2",read="true"}'
+        values: '0x14400'
+      - series: 'libredi_archive_check_timestamp_seconds{part="2/2",read="true"}'
+        values: '86400x4319 259200x2879 432000x2879 604800x4323'
+      # A quick check of the whole, every night, does not stand for it.
+      - series: 'libredi_archive_check_timestamp_seconds{part="1/1",read="false"}'
+        values: '0x1439 86400x1439 172800x1439 259200x1439 345600x1439 432000x1439 518400x1439 604800x1439 691200x2880'
+    alert_rule_test:
+      - eval_time: 215h
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+      - eval_time: 218h
+        alertname: LibrediArchiveNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning, read: "true" }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
+              summary: "The archive, or a part of it, is a week late for its check against the database"
+              description: "The cron job of scripts/check-archive.sh is not there, stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
+
   # Every minute, as a scrape would: a series not sampled for 5 minutes is gone.
 
   - name: no backup at all, while node_exporter is scraped
@@ -661,6 +746,82 @@ tests:
       - eval_time: 3m
         alertname: LibrediEndpointUntrusted
         exp_alerts: []
+
+  - name: an AS2 certificate warns 30 days before its end, and is critical in its last week (#169)
+    interval: 1m
+    input_series:
+      # Two replicas of the connectors say the same; the 31st day, the 30th, the 29th, the 7th, the 6th, the one after.
+      - series: 'libredi_as2_certificate_days_left{as2_id="ACME",environment="production",instance="a"}'
+        values: '31x60 30x60 29x60 7x60 6x60 -1x60'
+      - series: 'libredi_as2_certificate_days_left{as2_id="ACME",environment="production",instance="b"}'
+        values: '31x60 30x60 29x60 7x60 6x60 -1x60'
+      - series: 'libredi_as2_certificate_days_left{as2_id="LIBREDI",environment="production"}'
+        values: '80x365'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts: []
+      - eval_time: 170m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, as2_id: ACME, environment: production }
+            exp_annotations:
+              summary: "The AS2 certificate of ACME (production) ends in 29 days"
+              description: "Agree on the next one with the partner, add it, then make it the current one: messages go on in between. See docs/as2-gateway.md#changing-a-certificate."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateexpiring"
+      - eval_time: 170m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts: []
+      # The 7th day is still a warning.
+      - eval_time: 230m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts: []
+      - eval_time: 350m
+        alertname: LibrediAs2CertificateExpiring
+        exp_alerts: []
+      - eval_time: 350m
+        alertname: LibrediAs2CertificateEnding
+        exp_alerts:
+          - exp_labels: { severity: critical, as2_id: ACME, environment: production }
+            exp_annotations:
+              summary: "The AS2 certificate of ACME (production) has -1 days left"
+              description: "Once it has ended, messages in both directions are refused. See docs/as2-gateway.md#changing-a-certificate."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2certificateending"
+
+  - name: an AS2 endpoint that cannot exchange, and files the gateway or the connectors do not take
+    interval: 1m
+    input_series:
+      - series: 'libredi_as2_endpoint_ready{endpoint="acme-as2",environment="production"}'
+        values: '1 1 0x12'
+      - series: 'libredi_as2_endpoint_ready{endpoint="other-as2",environment="production"}'
+        values: '1x14'
+      - series: 'libredi_as2_oldest_file_age_seconds{direction="to_send"}'
+        values: '0+120x14'
+      - series: 'libredi_as2_oldest_file_age_seconds{direction="received"}'
+        values: '3x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LibrediAs2EndpointNotReady
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LibrediAs2EndpointNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, endpoint: acme-as2, environment: production }
+            exp_annotations:
+              summary: "The AS2 endpoint acme-as2 of production can neither send nor receive"
+              description: "A certificate is missing or has ended, or its settings cannot be used: the connectors' log says which (an AS2 endpoint cannot exchange)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2endpointnotready"
+      - eval_time: 12m
+        alertname: LibrediAs2FilesWaiting
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LibrediAs2FilesWaiting
+        exp_alerts:
+          - exp_labels: { severity: critical, direction: to_send }
+            exp_annotations:
+              summary: "Files of the AS2 gateway (to_send) have waited 28m 0s"
+              description: "to_send: the gateway does not take them, look at its health. received: the connectors cannot record them, look at their log and at the api."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredias2fileswaiting"
 
   - name: connections past 80 % warn, past 95 % are critical (#557)
     interval: 1m

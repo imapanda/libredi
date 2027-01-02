@@ -7,7 +7,7 @@ import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
 import { mappingVersions } from "./mapping-versions.ts";
-import { reason } from "./plain.ts";
+import { plain, reason } from "./plain.ts";
 
 /*
  * `libredi flow import`: a flow file (contracts/flow, as examples/flows has them) into the
@@ -59,6 +59,8 @@ export interface FlowImport {
     readonly name: string;
     readonly document: Readonly<Record<string, unknown>>;
   }[];
+  /** What the flow file has that is probably a mistake: see Flow. */
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -106,6 +108,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
         : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
+    warnings: flow.warnings,
   };
 }
 
@@ -342,6 +345,9 @@ export async function flowCommand(
   } catch (error) {
     context.stderr(`libredi flow import: ${reason(error)}\n`);
     return EXIT.unreadable;
+  }
+  for (const warning of flow.warnings) {
+    context.stderr(`libredi flow import: warning: ${plain(warning)}\n`);
   }
   const baseUrl = (values["api"] as string).replace(/\/+$/, "");
   try {

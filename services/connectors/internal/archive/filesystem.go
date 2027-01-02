@@ -134,9 +134,17 @@ func (f *Filesystem) publish(temp string, ref Ref) error {
 		return fmt.Errorf("publish: %w", err)
 	}
 	if !created {
-		// Already there: the same bytes, unless the stored copy is damaged or cannot be read, in
-		// which case the good copy just written replaces it.
-		if stored, err := f.hashFile(target); err != nil || stored != string(ref) {
+		// Already there: the same bytes, dated from now since they were stored again (the clean-up of
+		// files that nothing refers to goes by it). A stored copy that is damaged, cannot be read or
+		// went meanwhile is replaced by the good one just written.
+		stored, err := f.hashFile(target)
+		if err == nil && stored == string(ref) {
+			err = f.fs().Touch(target)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("date: %w", err)
+			}
+		}
+		if err != nil || stored != string(ref) {
 			if err := f.fs().Rename(temp, target); err != nil {
 				return fmt.Errorf("repair: %w", err)
 			}
@@ -204,22 +212,39 @@ func (f *Filesystem) Get(_ context.Context, ref Ref) (io.ReadCloser, error) {
 	if err := f.open(); err != nil {
 		return nil, err
 	}
-	file, err := f.fs().Open(f.pathOf(ref))
+	file, size, err := f.openFile(f.pathOf(ref))
 	if err != nil {
 		return nil, f.missing(err, ref)
 	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	return &verifying{file: file, left: info.Size(), h: sha256.New(), want: string(ref)}, nil
+	return &verifying{file: file, left: size, h: sha256.New(), want: string(ref)}, nil
 }
 
-// missing is ErrNotFound when err says that an object has no file, ErrUnavailable otherwise.
+// openFile opens a file of the archive, which is a regular one or nothing (errNotAFile), and gives
+// its size, which an object keeps for good.
+func (f *Filesystem) openFile(path string) (readFile, int64, error) {
+	file, err := f.fs().Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errNotAFile
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+// missing is what an error on the file of an object says of it: ErrNotFound when there is none,
+// ErrCorrupted when something else has its place, ErrUnavailable when it says nothing of it.
 // Without its folder of objects, the archive is not there (a volume that is not mounted): nothing
 // can be said of the object.
 func (f *Filesystem) missing(err error, ref Ref) error {
+	if errors.Is(err, errNotAFile) {
+		return fmt.Errorf("%w: %s: %w", ErrCorrupted, ref, err)
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		if _, gone := f.fs().Stat(f.objects()); gone == nil {
 			return fmt.Errorf("%w: %s", ErrNotFound, ref)
@@ -291,13 +316,13 @@ func (v *verifying) check() error {
 func (v *verifying) Close() error { return v.file.Close() }
 
 func (f *Filesystem) hashFile(path string) (string, error) {
-	file, err := f.fs().Open(path)
+	file, size, err := f.openFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = file.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
+	if _, err := io.Copy(h, io.LimitReader(file, size+1)); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
@@ -311,7 +336,10 @@ func (f *Filesystem) Stat(_ context.Context, ref Ref) (int64, error) {
 	if err := f.open(); err != nil {
 		return 0, err
 	}
-	info, err := f.fs().Stat(f.pathOf(ref))
+	info, err := f.fs().Lstat(f.pathOf(ref))
+	if err == nil && !info.Mode().IsRegular() {
+		err = errNotAFile
+	}
 	if err != nil {
 		return 0, f.missing(err, ref)
 	}

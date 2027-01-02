@@ -36,8 +36,10 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { deferralNotice, outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { claimArchive } from "./orphans.ts";
 import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
+import { admit } from "./room.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
 import { Wakeup } from "./wakeup.ts";
@@ -53,6 +55,15 @@ export const PIPELINE_RETRY: Partial<RetryPolicy> = {
   baseDelaySeconds: 5,
   maxDelaySeconds: 300,
 };
+
+/**
+ * The retries of the results of deliveries: about three days, every 5 minutes once 5 minutes have
+ * passed. A result given up leaves a message that was delivered `mapped` for ever, as nobody else
+ * tells what became of it; and a database whose disk is full, which a night may last, refuses the
+ * dead letter too. Recording one twice changes nothing, and one that can never be recorded (a
+ * message that is not known) is given up at once (PermanentError).
+ */
+export const RESULTS_RETRY: Partial<RetryPolicy> = { ...PIPELINE_RETRY, maxAttempts: 875 };
 
 export type Log = (entry: Record<string, unknown>) => void;
 
@@ -73,6 +84,9 @@ export interface RunningWorker {
  * of its queues: short statements.
  */
 export const SHARED_CONNECTIONS = 2;
+
+/** The consumers beside those of the pipeline: the events, the schedules and the retention. */
+const OTHER_CONSUMERS = 3;
 
 /**
  * How long a statement of the worker may run (docs/failure-modes.md): those of a message are short,
@@ -95,7 +109,7 @@ const IDLE_IN_TRANSACTION_MS = 6 * 60_000;
  * notified queue.
  */
 export function connectionsOf(config: Pick<WorkerConfig, "concurrency" | "notify">): number {
-  return config.concurrency + 3 + SHARED_CONNECTIONS + 1 + (config.notify ? 2 : 0);
+  return config.concurrency + OTHER_CONSUMERS + SHARED_CONNECTIONS + 1 + (config.notify ? 2 : 0);
 }
 
 /**
@@ -263,6 +277,23 @@ export async function startWorker(
       warn: (msg, fields) => log({ level: "warn", msg, ...fields }),
     },
   });
+  // Before any other connection: a replica there is no room for takes none.
+  const admitted = await admit(
+    connect,
+    connectionsOf(config),
+    log,
+    undefined,
+    options.signal,
+  ).catch((error: unknown) => {
+    clearInterval(cleaning);
+    throw error;
+  });
+  // Once every consumer and the shared pool have their connections, the next replica may count them.
+  let toOpen = config.concurrency + OTHER_CONSUMERS + 1;
+  const opened = () => {
+    toOpen -= 1;
+    if (toOpen === 0) void admitted();
+  };
   const clients: pg.Client[] = [];
   const run = async (
     name: string,
@@ -274,6 +305,7 @@ export async function startWorker(
     // A connection that ends is told as an event too, and one without a listener would stop the
     // process with the driver's own text. It fails the consumer at once, even between two jobs.
     const lost = new Promise<never>((_, reject) => client.on("error", reject));
+    opened();
     log({ level: "info", msg: "consuming", queue: name });
     return Promise.race([start(client as unknown as SqlClient), lost]);
   };
@@ -318,21 +350,36 @@ export async function startWorker(
     // holding it forever.
     ...connectionConfig(databaseUrl, { statementMs: limits.shared }),
     max: SHARED_CONNECTIONS,
-    idleTimeoutMillis: 60_000,
+    // Never closed for being idle: a replica holds all it may take, for the others to count it.
+    idleTimeoutMillis: 0,
   });
   // A connection that PostgreSQL ends while idle in the pool: the pool drops it, the next
   // statement opens another.
   shared.on("error", (error) =>
     log({ level: "warn", msg: "a shared connection failed", ...errorFields(error) }),
   );
-  await checkConnections(shared, connectionsOf(config), log);
+  const held = await Promise.all(
+    Array.from({ length: SHARED_CONNECTIONS }, () => shared.connect()),
+  );
+  for (const client of held) client.release();
+  opened();
   const heartbeat = shared as unknown as SqlClient;
+  // Now, and not at the first sweep of retention only: from here on, another database that uses this
+  // archive removes none of the files that this one stores.
+  void claimArchive(heartbeat, files).catch((error: unknown) =>
+    log({
+      level: "error",
+      msg: "the archive is not this database's alone, or does not say",
+      error: String(error),
+    }),
+  );
   const events = createEventHandler({ store, alertResult: alertResult(log) });
   const sweep = createAlertSweep({ settings: alertSettings ?? new Map(), archive, log });
   const retention = createRetentionSweep({
     ...(retentionPolicy === undefined ? {} : { policy: retentionPolicy }),
     apply: config.retentionApply,
     archive: files,
+    orphans: { archive: files },
     log,
   });
   const consumers = [
@@ -360,6 +407,7 @@ export async function startWorker(
         handBack: handBack.signal,
         batch: config.batch,
         heartbeat,
+        retry: RESULTS_RETRY,
         ...waitFor(EVENTS_QUEUE),
         onOutcome: onOutcome(EVENTS_QUEUE),
       }),
@@ -451,6 +499,7 @@ export async function startWorker(
       // Each of them: one that failed must not hide a job another still works on.
       await Promise.allSettled(consumers);
       clearTimeout(handingBack);
+      await admitted();
       await scheduler;
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
@@ -463,34 +512,4 @@ export async function startWorker(
       await shared.query("SELECT 1");
     },
   };
-}
-
-/**
- * Says at start how many connections the replica takes, and warns when PostgreSQL has fewer free
- * for the services: its consumers would then fail to connect, and the replica restart in a loop,
- * or take the last connections of the api and the connectors (docs/operations.md#connections).
- */
-async function checkConnections(database: pg.Pool, needed: number, log: Log): Promise<void> {
-  try {
-    const { rows } = await database.query<{ usable: number; used: number }>(
-      `SELECT current_setting('max_connections')::int
-          - current_setting('superuser_reserved_connections')::int
-          - current_setting('reserved_connections')::int AS usable,
-        (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')::int AS used`,
-    );
-    const { usable, used } = rows[0] ?? { usable: 0, used: 0 };
-    // The query's own connection is counted in `used`, and is one of `needed`.
-    const free = usable - used + 1;
-    log({ level: "info", msg: "PostgreSQL connections", replica: needed, usable, used });
-    if (free < needed) {
-      log({
-        level: "warn",
-        msg: "PostgreSQL has fewer connections free than this replica takes: run fewer replicas, a lower LIBREDI_WORKER_CONCURRENCY, or raise LIBREDI_POSTGRES_MAX_CONNECTIONS (docs/operations.md#connections)",
-        replica: needed,
-        free,
-      });
-    }
-  } catch (error) {
-    log({ level: "warn", msg: "cannot count PostgreSQL's connections", ...errorFields(error) });
-  }
 }

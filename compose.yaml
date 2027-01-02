@@ -16,20 +16,51 @@
 # LIBREDI_UID:LIBREDI_GID, so that each reads what the others archived (docs/install.md).
 name: libredi
 
-# Networks enforce who may talk to whom (docs/architecture.md, ADR 2):
-#   edge    the proxy, and the services it routes to. It can reach the Internet.
-#   db      PostgreSQL and the services allowed to use it. No Internet access. The api and the
-#           connectors share it (pgmq); the service secret authenticates their calls.
-#   work    worker and translator only. No Internet access.
-#   egress  connectors only, for outbound transports to partners.
-# The translator is on `work` alone: it cannot reach PostgreSQL, whatever its code does.
+# Networks enforce who may talk to whom (docs/architecture.md, ADR 2), and who may reach the
+# Internet: `connectors` for the transports, `proxy-tls` for its certificates, nothing else.
+#   edge-http  the plain proxy alone, for its published port. No way out.
+#   edge-tls   the HTTPS proxy alone: its published ports, and the Internet (Let's Encrypt).
+#   edge-sftp  the SFTP gateway alone, for its published port. No way out.
+#   egress     connectors alone, for outbound transports to partners and alert receivers.
+#   app        the proxies and the services they route to (api, mcp, web). Internal.
+#   data       PostgreSQL and the services allowed to use it. Internal. The api and the connectors
+#              share it (pgmq); the service secret authenticates their calls.
+#   sftp       the SFTP gateway, its database (PostgreSQL) and the connectors (its upload hook, and
+#              their sweeper). Internal. The gateway reaches no other service.
+#   translate  worker and translator only. Internal.
+# The translator is on `translate` alone: it cannot reach PostgreSQL, whatever its code does.
+#
+# An internal network has no route out, and is `isolated`: the machine has no address on it, so its
+# containers reach no service of the machine (its SSH port, say), and no process of the machine
+# reaches them (PostgreSQL, say) but through Docker. A published port needs a network that is not
+# internal: where the service behind it has no reason to go out, that network does not masquerade
+# its addresses, so that no answer comes back to a connection opened from it, and the service asks
+# no resolver for outside names (`dns: 127.0.0.1`, where nothing answers: Docker itself answers for
+# the names of the services).
+# A network whose options change takes a new name: `docker compose up` cannot replace one that the
+# containers of the version before are still on, and an older Compose keeps it as it was, without a
+# word. So no name here is one that an earlier version gave other options (edge, db and work were).
+# packages/contracts/src/compose-networks.test.ts says who is on what, and fails on any other
+# network or service; scripts/smoke-compose.sh tries the connections. To give a service another way
+# (a port for a tool, a collector of traces outside), add a network in compose.override.yaml
+# (docs/operations.md, "Networks").
+x-internal: &internal
+  internal: true
+  driver_opts:
+    com.docker.network.bridge.gateway_mode_ipv4: isolated
+x-published-only: &published-only
+  driver_opts:
+    com.docker.network.bridge.enable_ip_masquerade: "false"
+
 networks:
-  edge:
-  db:
-    internal: true
-  work:
-    internal: true
+  edge-http: *published-only
+  edge-tls:
+  edge-sftp: *published-only
   egress:
+  app: *internal
+  data: *internal
+  sftp: *internal
+  translate: *internal
 
 # Limits of every container (ADR 10, section 7: a TypeScript service idles within 150 MiB, a Go one
 # within 50 MiB). A limit is the most a service may use at its busiest, so it is a multiple of the
@@ -118,7 +149,7 @@ services:
     memswap_limit: 1g
     cpus: 2
     pids_limit: 512
-    networks: [db]
+    networks: [data, sftp]
     environment:
       POSTGRES_USER: libredi
       POSTGRES_DB: libredi
@@ -141,7 +172,7 @@ services:
     <<: *service
     restart: "no"
     cpus: 0.5
-    networks: [db]
+    networks: [data]
     # The image of the api, which ships the runner and the migrations (services/api/Dockerfile).
     build:
       context: .
@@ -165,7 +196,7 @@ services:
   api:
     <<: *service
     user: *archive-user
-    networks: [edge, db]
+    networks: [app, data]
     build:
       context: .
       dockerfile: services/api/Dockerfile
@@ -184,6 +215,7 @@ services:
       # Limits of the api (#396); empty: the defaults of services/api/src/limits.ts.
       LIBREDI_API_REQUESTS_PER_MINUTE: ${LIBREDI_API_REQUESTS_PER_MINUTE:-}
       LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: ${LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN:-}
+      LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE: ${LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE:-}
       LIBREDI_API_HEADERS_TIMEOUT_MS: ${LIBREDI_API_HEADERS_TIMEOUT_MS:-}
       LIBREDI_API_REQUEST_TIMEOUT_MS: ${LIBREDI_API_REQUEST_TIMEOUT_MS:-}
       LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS: ${LIBREDI_API_KEEP_ALIVE_TIMEOUT_MS:-}
@@ -211,7 +243,7 @@ services:
   worker:
     <<: *service
     user: *archive-user
-    networks: [db, work]
+    networks: [data, translate]
     build:
       context: .
       dockerfile: services/worker/Dockerfile
@@ -262,7 +294,7 @@ services:
     memswap_limit: 768m
     cpus: 2
     pids_limit: 512
-    networks: [work]
+    networks: [translate]
     build:
       context: .
       dockerfile: services/translator/Dockerfile
@@ -271,17 +303,17 @@ services:
     volumes:
       - *archive
 
-  # The MCP server only talks to the api (through the proxy network).
+  # The MCP server only talks to the api (on the network `app`).
   mcp:
     <<: *service
     user: node
     cpus: 0.5
-    networks: [edge]
+    networks: [app]
     build:
       context: .
       dockerfile: services/mcp/Dockerfile
     environment:
-      # The api, reached directly on the edge network; the token of each MCP client is passed on.
+      # The api, reached directly on the network `app`; the token of each MCP client is passed on.
       LIBREDI_API_URL: http://api:8080
       # The hosts whose pages may call the server from a browser; none by default (docs/mcp-remote.md).
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
@@ -298,7 +330,7 @@ services:
   web:
     <<: *service
     user: node
-    networks: [edge]
+    networks: [app]
     build:
       context: .
       dockerfile: services/web/Dockerfile
@@ -313,7 +345,7 @@ services:
     mem_limit: 256m
     memswap_limit: 256m
     cpus: 1
-    networks: [db, egress]
+    networks: [data, sftp, egress]
     build: ./services/connectors
     environment:
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
@@ -361,7 +393,8 @@ services:
     # A thread for each transfer that waits for the disk: 209 seen with 200 partners uploading at once
     # on a busy disk (scripts/test-sftp-intake.sh), and Go stops a process that cannot start one.
     pids_limit: 1024
-    networks: [edge, db]
+    networks: [edge-sftp, sftp]
+    dns: 127.0.0.1
     environment:
       SFTPGO_DATA_PROVIDER__DRIVER: postgresql
       SFTPGO_DATA_PROVIDER__NAME: sftpgo
@@ -374,6 +407,12 @@ services:
       SFTPGO_DATA_PROVIDER__POOL_SIZE: "5"
       SFTPGO_DATA_PROVIDER__CREATE_DEFAULT_ADMIN: "false"
       SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_CLIENT: "false"
+      # No web admin either (#611): while no administrator exists, its setup page makes one of
+      # whoever posts it first. The REST API has no such page: docs/install.md creates the
+      # administrator with a password of .env, and manages everything through it.
+      SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN: "false"
+      # Nor the pages that document the REST API.
+      SFTPGO_HTTPD__BINDINGS__0__RENDER_OPENAPI: "false"
       # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
       # a refused key of a known user scores 1, an unknown user name 3, a connection refused for
       # the rate or the connections of an address 1, and an address that reaches 10 within 10
@@ -440,7 +479,8 @@ services:
     restart: unless-stopped
     # Compose stops it first: the requests under way have as long to end as the api gives them.
     stop_grace_period: 20s
-    networks: [edge]
+    networks: [edge-http, app]
+    dns: 127.0.0.1
     environment:
       <<: *proxy-limits
       # Host names the proxy answers to; any other Host header gets 421 (DNS rebinding).
@@ -504,7 +544,7 @@ services:
     build: ./infra/caddy
     restart: unless-stopped
     stop_grace_period: 20s
-    networks: [edge]
+    networks: [edge-tls, app]
     command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile.tls", "--adapter", "caddyfile"]
     environment:
       <<: *proxy-limits

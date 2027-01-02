@@ -223,7 +223,8 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: fix the cause (the limit of the endpoint or of the partner, the flow that is missing), then
   give the file back: [files that keep failing](connectors.md#files-that-keep-failing) says where
   each kind of endpoint puts it; `in/.rejected/` of the user for the SFTP gateway; the error mailbox
-  for a mail. Or ask the partner for another file.
+  for a mail; `set-aside/` for [AS2](as2-gateway.md#a-file-set-aside). Or ask the partner for another
+  file.
 - **Resolved when**: no file was set aside for a day. It does not know whether they were handled.
 
 ### LibrediMailsRefused
@@ -310,6 +311,52 @@ names the endpoint and its environment, as `connectors.json` does.
   `docker compose restart sftp-gateway connectors` lifts it.
 - **Resolved when**: the sweeper looks at every user
   (`libredi_sftp_gateway_unswept_users` back at 0).
+
+### LibrediAs2CertificateExpiring
+
+- **Means**: the current certificate of an AS2 identifier in use, ours or a partner's, ends in less
+  than 30 days. Messages still go through.
+- **Confirm**: `GET /environments/<environment>/as2-certificates` lists the certificates of each
+  identifier, with their end and which one is current.
+- **Do**: [change it](as2-gateway.md#changing-a-certificate). Ours takes the longest: each partner
+  has to install the new one before it is made current.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2CertificateEnding
+
+- **Means**: as above, with less than 7 days left, or none (a negative number): the gateway and the
+  partner then refuse each other's messages and receipts.
+- **Confirm** and **do**: as [LibrediAs2CertificateExpiring](#libredias2certificateexpiring),
+  today, and by telephone. What could not be sent waits on the message, and is sent again with a
+  replay.
+- **Resolved when**: the new certificate is the current one.
+
+### LibrediAs2EndpointNotReady
+
+- **Means**: the gateway was not given an AS2 endpoint: it neither sends to the partner nor takes
+  its messages.
+- **Confirm**: `docker compose logs connectors | grep 'cannot exchange'` names the endpoint and the
+  reason: `NO_CERTIFICATE` or `NO_PARTNER_CERTIFICATE` (none that is valid today), `PRIVATE_KEY`
+  (ours cannot be opened: the sealing keys changed), `SETTINGS`, `NO_PARTNER`.
+- **Do**: add the certificate ([docs](as2-gateway.md#certificates)), or correct the endpoint. An
+  endpoint you do not need any more: switch it off.
+- **Resolved when**: the endpoint is ready; the connectors look every few seconds.
+
+### LibrediAs2FilesWaiting
+
+- **Means**: for a quarter of an hour, files have waited in the folders the connectors share with
+  the AS2 gateway. `to_send`: the gateway does not take them. `received`: the connectors do not
+  record what it received. Nothing is lost: they wait.
+- **Confirm**: `docker compose ps as2-gateway`, then its log and the connectors'.
+- **Do**:
+  - `to_send`: the gateway is down or not healthy; its health check says why (a disk nearly full,
+    outcomes it cannot write). It starts again by itself after a crash. A partner that is slow to
+    answer does not set this alert off: its files wait their turn.
+  - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota):
+    the connectors' log has the code. `INTAKE_TURNED_OFF`: the endpoint or its partner was turned
+    off just after they came. The partner has its receipts: turn it on again until they are
+    recorded, or ask the partner.
+- **Resolved when**: the folders are empty again.
 
 ## Messages
 
@@ -592,6 +639,46 @@ names the endpoint and its environment, as `connectors.json` does.
   ([verify](backup.md#verify)).
 - **Resolved when**: a check succeeds with `--metrics`.
 
+## The archive
+
+Told by `scripts/check-archive.sh --metrics`, when it runs from cron
+([the check of the archive](operations.md#the-check-of-the-archive)).
+
+### LibrediArchiveNotSound
+
+- **Means**: files that the database refers to are missing from the archive, damaged, or cannot be
+  read. Their messages cannot be downloaded, replayed or delivered again. New messages are not
+  concerned.
+- **Confirm**: the output of the check, which cron mails or logs: one line for each file, with the
+  messages that need it. Later, run the check of the part that the alert names again
+  (`--read --part 3/30`).
+- **Do**: [bring the files back from a backup](operations.md#the-check-of-the-archive). Damaged or
+  unreadable: look at the disk before anything else.
+- **Resolved when**: the same check, with the same `--part`, `--read` and `--metrics`, finds them in
+  place: run it by hand rather than wait for its night. A whole `--read` with `--metrics` stands for
+  every other.
+
+### LibrediArchiveCheckStopped
+
+- **Means**: the last check of that part stopped before its end: what is in the rest of it is not
+  known. What it had found is told by the alert above.
+- **Confirm**: its output says what stopped it: the database, the disk of the archive, or a time
+  limit.
+- **Do**: run it again with the same options. A check that does not fit in its night wants more parts.
+- **Resolved when**: a check of that part goes to its end with `--metrics`.
+
+### LibrediArchiveNotChecked
+
+- **Means**: a part of the archive was not checked for a week more than it takes to come back to it,
+  one part a night, or no check ever left its result. A file damaged there is not known.
+- **Confirm**: the dates of the files `libredi_archive_check*.prom` in the folder of node_exporter.
+- **Do**: put the [cron line](operations.md#the-check-of-the-archive) in place, or run the
+  check of that part by hand. After a change in the number of parts, or from parts to the whole,
+  remove the `.prom` files of the old ones: nothing writes them any more.
+- **Resolved when**: every part that has a file there was checked within that time.
+- **Not told**: a part that never left a result, such as the one of a night on which the machine is
+  always off. Count the files once the cron line has run for a month: one for each part.
+
 ## PostgreSQL
 
 The section [PostgreSQL](operations.md#postgresql) of operations has the queries.
@@ -623,13 +710,13 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 ### LibrediPostgresConnectionsNearLimit
 
 - **Means**: more than 95 % of the connections are used: PostgreSQL refuses the next sessions
-  (`53300`). A worker replica that starts restarts in a loop, the api's pool cannot grow (500s at
-  intake), a connector cannot poll.
+  (`53300`). A worker replica that starts stops, and starts again until there is room; the api's
+  pool cannot grow (500s at intake), a connector cannot poll.
 - **Confirm**: as for `LibrediPostgresConnectionsHigh`; the worker's start-up line
-  `PostgreSQL has fewer connections free than this replica takes`.
+  `PostgreSQL has no room for this replica`: it then stops, and starts again, without taking any.
 - **Do**: at once, scale a service down (`docker compose up -d --scale worker=<n>`), or end
   connections that are not given back (`pg_terminate_backend`). Then size the budget
-  ([connections](operations.md#connections)).
+  ([the connections of PostgreSQL](scaling.md#the-connections-of-postgresql)).
 - **Resolved when**: under 95 %; `LibrediPostgresConnectionsHigh` may still fire.
 
 ### LibrediPostgresLongTransaction

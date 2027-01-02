@@ -94,7 +94,9 @@ describe("libredi test", () => {
       '  documentNumber: not expected, got "1" (line 9)',
     ]);
     // Neither expected side is a whole canonical order: said after what the run gave.
-    expect(lines[4]).toMatch(/^ {2}FIXTURE_INVALID: expected\S* must have required property /);
+    expect(lines[4]).toMatch(
+      /^ {2}FIXTURE_INVALID: expected\.\S+: it is missing, and a canonical order needs it /,
+    );
     expect(lines[5]).toBe("FAIL a bad number");
     // What was read, what it gave, in which item; then the expression, its line and the place.
     expect(lines.slice(6, 9)).toEqual([
@@ -102,7 +104,9 @@ describe("libredi test", () => {
       "    line 13: $number(n)",
       "                    ^",
     ]);
-    expect(lines[9]).toMatch(/^ {2}FIXTURE_INVALID: expected\S* must have required property /);
+    expect(lines[9]).toMatch(
+      /^ {2}FIXTURE_INVALID: expected\.\S+: it is missing, and a canonical order needs it /,
+    );
     expect(lines.slice(10)).toEqual(["Result: 2 of 2 fixtures fail.", ""]);
   });
 
@@ -156,7 +160,7 @@ fixtures:
     const { status, out } = await cli(["test", path]);
     expect(status).toBe(1);
     expect(out).toMatch(
-      /\nFAIL a part of an order\n {2}FIXTURE_INVALID: expected must have required property '[a-zA-Z]+': the expected of the fixture is not a valid canonical order \(contracts\/canonical\/v1\)\.\n/,
+      /\nFAIL a part of an order\n {2}FIXTURE_INVALID: expected\.[a-zA-Z]+: it is missing, and a canonical order needs it \(contracts\/canonical\/v1\/order\.schema\.json, rule required\)\. The expected of the fixture is not a valid canonical order\.\n/,
     );
     expect(out).toContain("Result: 1 of 1 fixture fails.\n");
   });

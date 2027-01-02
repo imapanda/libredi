@@ -202,6 +202,9 @@ database, read-only):
   connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks
   at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`: an active user
   of the gateway that is in none of them is a problem too.
+- **The web admin** of SFTPGo is off: on, it is a problem, since a gateway without an administrator
+  gives the account to whoever asks first. The names of the administrators are a box to tick: one
+  that is not yours has the gateway ([the administrator](sftp-gateway.md#the-administrator)).
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
   PostgreSQL does not answer. Close it when you are done, as the install guide says:
   `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.

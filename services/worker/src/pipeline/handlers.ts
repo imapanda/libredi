@@ -27,12 +27,12 @@ import {
 import { describeProblems, EInvoiceError, writeEInvoices } from "@libredi/einvoice";
 import {
   FormatError,
-  readCsv,
-  readFixedWidth,
+  readFiles,
   renderCsv,
   renderFixedWidth,
   renderJson,
   renderXml,
+  TooLargeError,
 } from "@libredi/erp-formats";
 import { type ErrorIssue, move, type State } from "@libredi/lifecycle";
 import { MAPPING_ENGINE } from "@libredi/mapping";
@@ -47,6 +47,7 @@ import {
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
+import { documentsOfErpFile, whichDocument } from "./canonical.ts";
 import { advance, inParallel, places, withinTime } from "./in-parallel.ts";
 import { afterTries, jobArchive } from "./job-archive.ts";
 import {
@@ -65,6 +66,7 @@ import {
   type AcknowledgementSent,
   type Archive,
   ArchiveNotShared,
+  type DeliveryReceipt,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
@@ -234,14 +236,16 @@ const AFTER_FAILURE_SECONDS = 5;
 /** Seconds before a job that found no room for its file comes back. */
 const WITHOUT_ROOM_SECONDS = 10;
 
-/** A mapping that fails on a document, with its name. */
+/** A mapping that fails on a document: its name, and the hash of the document. */
 class DocumentNotMapped extends Error {
   readonly mapping: string;
+  readonly document: string;
   readonly reason: MappingFailed;
 
-  constructor(mapping: string, reason: MappingFailed) {
+  constructor(mapping: string, document: string, reason: MappingFailed) {
     super(reason.message);
     this.mapping = mapping;
+    this.document = document;
     this.reason = reason;
   }
 }
@@ -748,18 +752,30 @@ export function createPipeline(dependencies: PipelineDependencies) {
   ): Promise<void> {
     const bytes = await archive.get(message.fileSha256);
     // A format of one file reads it whatever the name it was received under (a connector names
-    // files as the remote side does); a format of several tells them apart by name.
+    // files as the remote side does); a format of several tells them apart by name. XML and JSON
+    // formats name no file: the name received is the one an error gives.
+    const { format } = flow;
+    const files = "files" in format ? format.files : [];
     const name =
-      flow.format.files.length === 1
-        ? (flow.format.files[0]?.name as string)
-        : (message.fileName ?? flow.format.files[0]?.name ?? "file");
-    let documents: unknown[];
+      files.length === 1
+        ? (files[0]?.name as string)
+        : (message.fileName ?? files[0]?.name ?? "file");
+    let read: unknown[];
     try {
-      documents =
-        flow.format.format === "csv"
-          ? readCsv(flow.format, { [name]: bytes })
-          : readFixedWidth(flow.format, { [name]: bytes });
+      read = readFiles(format, { [name]: bytes }, { maxDocuments: mostMessages });
     } catch (error) {
+      // Read no further than the first document too many: an object of each is what takes memory.
+      if (error instanceof TooLargeError && error.limit === "maxDocuments") {
+        await moved(client, message.id, "received", "parsed", { component });
+        await moved(client, message.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "TOO_MANY_DOCUMENTS",
+            message: `The ERP file holds more than ${mostMessages} documents, the most the worker processes in one file: it is not processed. Write them in several files.`,
+          },
+        });
+        return;
+      }
       if (!(error instanceof FormatError)) throw error;
       await moved(client, message.id, "received", "failed", {
         component,
@@ -771,28 +787,24 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, message.id, "received", "parsed", { component });
-    if (documents.length === 0) {
+    if (read.length === 0) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
       });
       return;
     }
-    if (documents.length > mostMessages) {
-      await moved(client, message.id, "parsed", "failed", {
-        component,
-        error: {
-          code: "TOO_MANY_DOCUMENTS",
-          message: `The ERP file holds ${documents.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
-        },
-      });
-      return;
-    }
+    const { documents, error } = documentsOfErpFile(flow, read);
     const records = await inParallel(documents, WRITES_AT_ONCE, async (document) => {
       const canonical = json(document);
       return { sha256: await archive.put(canonical), size: canonical.length };
     });
+    // Recorded whatever the check says: the console shows the document at fault.
     await store.setDocuments(client, message.id, "canonical", records);
+    if (error !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error });
+      return;
+    }
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
     await next(client, job, message, "message.map", { documents: archived }, archived.length);
@@ -1311,7 +1323,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           );
         }
         if (!(error instanceof MappingFailed)) throw error;
-        throw new DocumentNotMapped(mapping.name, error);
+        throw new DocumentNotMapped(mapping.name, document, error);
       }
     }
     return current;
@@ -1360,13 +1372,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return mapDocument(flow, document, signal);
       }
     };
-    const notMapped = async ({ mapping, reason }: DocumentNotMapped): Promise<void> => {
+    const notMapped = async (failed: DocumentNotMapped): Promise<void> => {
+      const { mapping, document, reason } = failed;
       const field = reason.field === null ? "" : ` in ${reason.field}`;
+      // Its place among those of the whole file, whichever job of the message maps it.
+      const which = whichDocument(documents.indexOf(document), documents.length);
       await moved(client, message.id, "validated", "failed", {
         component,
         error: {
           code: reason.code,
-          message: `The mapping "${mapping}" failed${field}: ${reason.message}`.slice(0, 2000),
+          message: `The mapping "${mapping}" failed${which}${field}: ${reason.message}`.slice(
+            0,
+            2000,
+          ),
         },
       });
     };
@@ -1986,6 +2004,7 @@ export function createEventHandler(
       outcome: "delivered" | "failed";
       at: string;
       error?: { code: string; message: string };
+      receipt?: DeliveryReceipt;
     };
     const at = new Date(result.at);
     const error = result.error ?? {
@@ -2007,6 +2026,10 @@ export function createEventHandler(
       return;
     }
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
+    // In the transaction of the mark: a message never says delivered without the proof it has.
+    if (result.receipt !== undefined && marked !== "unknown") {
+      await store.recordReceipt(client, message.id, result.archiveSha256, result.receipt);
+    }
     if (marked === "all" && message.state === "mapped") {
       await store.record(client, message.id, move("mapped", "delivered", { component, at }));
     } else if (marked === "all" && message.state === "failed") {

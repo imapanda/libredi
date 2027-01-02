@@ -23,6 +23,8 @@ export type MappingErrorCode =
   | "INVALID_MAPPING"
   /** The input is not JSON data: a function, a Map, a Date, a cycle, a number JSON cannot hold. */
   | "INVALID_INPUT"
+  /** The output is not a valid canonical document, of the type the `flow` of the mapping names. */
+  | "CANONICAL_INVALID"
   /** The pool has as many documents waiting as `maxQueue` allows. */
   | "BUSY";
 

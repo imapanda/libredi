@@ -38,12 +38,15 @@ case "$*" in
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
+  "compose exec -T sftp-gateway sh -c "*" sh SFTPGO_HTTPD__BINDINGS__0__ENABLE_WEB_ADMIN false")
+    [ -z "\${STUB_WEB_ADMIN:-}" ] ;;
   *"--dbname=sftpgo"*)
     query=$(cat)
     [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
     case "$query" in
       *libredi-clean-processed*) rows "\${STUB_SFTP_CLEANING:-1}" ;;
       *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
+      *"FROM admins"*) rows "\${STUB_SFTP_ADMINS-admin\n}" ;;
       *) rows "\${STUB_SFTP_USERS:-}" ;;
     esac ;;
   *"exec -T api node"*) [ -z "\${STUB_UNSWEPT:-}" ] || echo "$STUB_UNSWEPT" ;;
@@ -495,6 +498,23 @@ describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
     expect(problems(run.out)).toEqual([problem]);
     const file = "ok       the alerts of production go to 1 channels (./config/alerts/alerts.json)";
     expect(run.out.includes(file)).toBe("STUB_SAVED_FAILS" in env);
+  });
+
+  it("asks for a gateway whose web admin is off, and lists its administrators to confirm", () => {
+    const ready = check();
+    expect(ready.out).toContain("ok       the gateway's web admin is off");
+    expect(ready.out).toContain("[ ] the gateway's administrators are yours, every one: admin (");
+    const on = check({ STUB_WEB_ADMIN: "1", STUB_SFTP_ADMINS: "admin, someone\n" });
+    expect(problems(on.out)).toEqual([
+      expect.stringMatching(/^the gateway's web admin is not off .*whoever reaches it first/),
+    ]);
+    expect(on.status).toBe(1);
+    expect(on.out).toContain("are yours, every one: admin, someone (");
+    const none = check({ STUB_SFTP_ADMINS: "\n" });
+    expect(lines(none.out, "note")).toContainEqual(
+      expect.stringContaining("the gateway has no administrator yet"),
+    );
+    expect(none.out).not.toContain("administrators are yours");
   });
 
   it("names the gateway's users that log in with a password or have no session limit", () => {
