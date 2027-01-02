@@ -62,7 +62,8 @@ function gln(n) {
 }
 
 // The messages a partner exchanges, by version: a flow is one message of a partner, so the flows
-// of one partner differ by their version.
+// of one partner differ by their version. One of them sends the ERP's files: an endpoint of the ERP
+// is the source of one outbound flow only (409 SOURCE_TAKEN); the others receive.
 const versions = ["D.96A", "D.97A", "D.01B", "D.10A", "D.13A", "D.16A", "D.18A", "D.20A"];
 
 async function make() {
@@ -98,13 +99,14 @@ async function make() {
       const theirs = await endpoint("sftp-remote", "partner", partner.id);
       const ours = await endpoint("local-folder", "erp");
       for (let f = 0; f < flows; f++) {
-        const from = f % 2 === 0 ? inbound : outbound;
+        const from = f === 1 ? outbound : inbound;
+        const version = versions[f < 2 ? 0 : f - 1];
         await timed("POST", "environments/test/flows", {
           partnerId: partner.id,
-          name: `${name}, ${from.messageType} ${versions[f >> 1]}`,
+          name: `${name}, ${from.messageType} ${version}`,
           direction: from.direction,
           messageType: from.messageType,
-          messageVersion: versions[f >> 1],
+          messageVersion: version,
           associationCode: from.associationCode,
           sourceEndpointId: from.direction === "inbound" ? theirs.id : ours.id,
           destinationEndpointId: from.direction === "inbound" ? ours.id : theirs.id,
