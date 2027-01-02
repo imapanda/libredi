@@ -282,6 +282,11 @@ describe("an error of a mapping says what was read, what it gave and what to cha
       ["$uppercase(QTY.e1.c2)", "QTY.e1.c2.$uppercase($)", ["12,50", "7"]],
       ["$substring(QTY.e1.c2, 0, 1)", "QTY.e1.c2.$substring($, 0, 1)", ["1", "7"]],
       ["$round(LIN.e2, 1)", "$number(LIN.e2)", 7],
+      ['$formatNumber(amounts.plain, "0.00")', "$number(amounts.plain)", 12.5],
+      ['$formatInteger(LIN.e2, "000")', "$number(LIN.e2)", 7],
+      ["$pad($count(QTY), 5)", "$string($count(QTY))", "2"],
+      ["$substring($count(QTY), 0, 2)", "$string($count(QTY))", "2"],
+      ['$count(QTY) ~> $pad(-5, "0")', "$string($count(QTY))", "2"],
     ] as const) {
       expect((await failure(expression)).message, expression).toContain(advice);
       const output = await compileMapping({ fields: { f: { expression: advice } } }).run(INPUT);
@@ -293,6 +298,31 @@ describe("an error of a mapping says what was read, what it gave and what to cha
     );
     const fixed = { f: { expression: 'amounts.empty != "" ? $number(amounts.empty)' } };
     expect(await compileMapping({ fields: fixed }).run(INPUT)).toEqual({});
+  });
+
+  it("blames the first argument, and not a right one after it, for every function", async () => {
+    const wrong: [call: string, kind: string][] = [
+      ['$formatNumber(LIN.e2, "0.00")', "a number"],
+      ['$formatInteger(LIN.e2, "0")', "a number"],
+      ['$fromMillis(LIN.e2, "[Y0001]")', "a number"],
+      ["$formatBase(LIN.e2, 2)", "a number"],
+      ["$round(LIN.e2, 1)", "a number"],
+      ["$power(LIN.e2, 1)", "a number"],
+      ["$pad(5, 5)", "a text"],
+      ["$substring(5, 1, 1)", "a text"],
+      ['$substringBefore(5, "a")', "a text"],
+      ['$substringAfter(5, "a")', "a text"],
+      ['$contains(5, "a")', "a text"],
+      ['$split(5, "a")', "a text"],
+      ['$replace(5, "a", "b")', "a text"],
+      ['$toMillis(5, "[Y0001]")', "a text"],
+      ['$parseInteger(5, "0")', "a text"],
+    ];
+    for (const [call, kind] of wrong) {
+      const { message, reads } = await failure(call);
+      expect(message, call).toMatch(new RegExp(`needs ${kind} as its argument 1\\b`));
+      expect(reads, call).toBe(call.includes("LIN") ? "LIN.e2" : "5");
+    }
   });
 
   it("says which item it was in, through every forEach", async () => {
@@ -367,13 +397,17 @@ describe("an error quotes little of a partner's document (ADR 14)", () => {
     "$replace(v, /./, function($m){ 1 })",
   ];
 
-  it.each(WAYS)("%s", async (expression) => {
-    const secret = "Zx%9".repeat(50);
+  // With spaces, line ends and quotes too, which a message may write in another way.
+  const SECRETS = ["Zx%9".repeat(50), "Zx  %9".repeat(40), 'Z"x\n\n%9 \\'.repeat(30)];
+  const bare = (text: string) => text.replace(/\\n|[\s"\\?]/g, "");
+  const each = WAYS.flatMap((way) => SECRETS.map((secret) => [way, secret] as const));
+
+  it.each(each)("%s on %j", async (expression, secret) => {
     const input = { v: secret, w: { name: secret, list: [secret] } };
     for (const variant of [input, { v: { name: secret }, w: [secret, secret] }]) {
       const error = await failure(expression, variant).catch(() => undefined);
       const text = JSON.stringify(error ?? "");
-      expect(text, text.slice(0, 400)).not.toContain(secret.slice(0, 33));
+      expect(bare(text), text.slice(0, 400)).not.toContain(bare(secret).slice(0, 33));
       expect((error?.message ?? "").length).toBeLessThan(700);
     }
   });
