@@ -507,6 +507,7 @@ export const en = {
   "audit.action.alert-settings.test": "Test alert sent",
   "audit.action.mcp.call": "Call through the MCP server",
   "audit.action.message.replay": "Message replayed",
+  "audit.action.message.resend-acknowledgement": "Acknowledgement sent again",
   "audit.action.message.refused": "File refused: partner limit",
   "audit.action.message.receive": "File received",
   "audit.action.message.bulk-replay": "Messages replayed together",
@@ -572,6 +573,10 @@ export const en = {
   "tokens.create.environments": "Environments",
   "tokens.create.environmentsHint":
     "What the token may act on. Test only is the safe choice; production is needed to promote a flow. You can only give environments your own token has.",
+  "tokens.assistant": "assistant",
+  "tokens.create.assistant": "For an AI assistant",
+  "tokens.create.assistantHint":
+    "Whatever its role, it changes nothing in production, promotes nothing, and manages no token and no secret. This cannot be changed afterwards.",
   "tokens.create.noEnvironment": "Choose at least one environment.",
   "nav.samples": "Validate a sample",
   "samples.title": "Validate a sample",

@@ -178,6 +178,31 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("names whose job each one is: the partner's in its own queue, the endpoint's in the connectors' (#811)", async () => {
+    await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const groupsOf = async (queue: string) =>
+      (
+        await db.query<{ name: string }>(
+          `SELECT headers->>'x-pgmq-group' AS name FROM pgmq.q_${queue}`,
+        )
+      ).rows.map((row) => row.name);
+    const handler = createPipeline({
+      store,
+      archive,
+      translator: new LocalTranslator(archive),
+      flows: new MemoryFlows([flow]),
+      chainSteps: false,
+    });
+    const groups: string[][] = [];
+    for (let step = 0; step < 3; step++) {
+      await processJobs(db, pipelineJobs, MESSAGES_QUEUE, handler);
+      groups.push(await groupsOf(MESSAGES_QUEUE));
+    }
+    // message.map, then message.render, then nothing: the delivery is in the other queue.
+    expect(groups).toEqual([[`test/${DISTRIBUTOR}`], [`test/${DISTRIBUTOR}`], []]);
+    expect(await groupsOf(DELIVER_QUEUE)).toEqual([`test/${flow.endpoint}`]);
+  });
+
   it("delivers an interchange followed by padding up to the end of the file (#544)", async () => {
     const file = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     // Spaces, NUL bytes and the end of file of DOS tools, as a mainframe or a VAN may add.
@@ -308,7 +333,7 @@ describe("the pipeline of the worker", () => {
     expect(store.transitions.get(id)).toHaveLength(3);
   });
 
-  it("quotes what it does not expect of a file in a few characters, and records no reference the database refuses", async () => {
+  it("quotes what it does not expect of a file in a few characters, and refuses a reference the database has no place for", async () => {
     const PO = "examples/flows/orders-to-csv/fixtures/po-0100.edi";
     const text = (await read(PO)).toString("latin1");
     const reference = "1".repeat(15);
@@ -316,21 +341,22 @@ describe("the pipeline of the worker", () => {
       .replace("UNH+1+", `UNH+${reference}+`)
       .replace(/(UNT\+\d+\+)1'/, `$1${reference}'`);
     expect(renamed.split(reference)).toHaveLength(3);
-    const long = await receiveBytes(new TextEncoder().encode(renamed));
-    const typed = await receiveBytes(
-      new TextEncoder().encode(
-        text
-          .replace("ORDERS:D:96A:UN", `${"X".repeat(20_000)}:D:96A:UN`)
-          .replaceAll("IC000101", "IC000102"),
-      ),
-    );
+    const receiveText = (file: string) => receiveBytes(new TextEncoder().encode(file));
+    const long = await receiveText(renamed);
+    const ofType = (type: string, unb: string) =>
+      receiveText(text.replace("ORDERS:D:96A:UN", `${type}:D:96A:UN`).replaceAll("IC000101", unb));
+    const typed = await ofType("XXXXXX", "IC000102");
+    const typedLong = await ofType("X".repeat(20_000), "IC000103");
     await work();
-    // Longer than an..14: its document is recorded, without it.
-    const [document, ...more] = store.documents.get(long) ?? [];
-    expect(more).toEqual([]);
-    expect(document).toMatchObject({ messageType: "ORDERS", edifact: expect.any(String) });
-    expect(document?.reference).toBeUndefined();
-    expect(store.messages.get(long)?.state).toBe("mapped");
+    // Longer than an..14, or than the six letters of a type: an error of the envelope.
+    for (const id of [long, typedLong]) {
+      const [only, ...more] = store.transitions.get(id) ?? [];
+      expect(more).toEqual([]);
+      expect(only).toMatchObject({ from: "received", to: "failed" });
+      expect(only?.error?.code).toBe("VALUE_TOO_LONG");
+      expect(only?.error?.message.length).toBeLessThan(200);
+      expect(store.documents.get(id)).toBeUndefined();
+    }
     const error = store.transitions.get(typed)?.at(-1)?.error;
     expect(error?.code).toBe("UNEXPECTED_MESSAGE");
     expect(error?.message).toMatch(/; the flow reads ORDERS D\.96A \(UN\)\.$/);
@@ -743,6 +769,69 @@ describe("the pipeline of the worker", () => {
       expect(await deliveries()).toHaveLength(1);
     });
 
+    it("undoes a step whose next one fails, then cannot be sent: no message is left without a job", async () => {
+      // The moves as the database keeps them: undone with the savepoint of their step.
+      await db.query("CREATE TABLE moves (id serial, message text, state text)");
+      const record = store.record.bind(store);
+      store.record = async (client, id, transition) => {
+        const sql = client as SqlClient;
+        const { rows } = await sql.query<{ state: string }>(
+          "SELECT state FROM moves WHERE message = $1 ORDER BY id DESC LIMIT 1",
+          [id],
+        );
+        // What the memory store holds is not undone: put back to what the database says.
+        const message = store.messages.get(id);
+        const state = (rows[0]?.state ?? "received") as "received";
+        if (message !== undefined) store.messages.set(id, { ...message, state });
+        if (!(await record(client, id, transition))) return false;
+        await sql.query("INSERT INTO moves (message, state) VALUES ($1, $2)", [id, transition.to]);
+        return true;
+      };
+      const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+
+      // The render step fails when it reads its flow, then PostgreSQL refuses its job, once each.
+      let reads = 0;
+      const flows: Flows = {
+        get: async () => {
+          if (++reads === 3) throw new Error("the flow cannot be read");
+          return flow;
+        },
+      };
+      let refused = false;
+      const client: SqlClient = {
+        query: (text, values) => {
+          if (!refused && text.includes("pgmq.send") && String(values?.[1]).includes("render")) {
+            refused = true;
+            return db.query("SELECT 1/0") as never;
+          }
+          return db.query(text, values) as never;
+        },
+      };
+      const handler = createPipeline({
+        store,
+        archive,
+        translator: new LocalTranslator(archive),
+        flows,
+      });
+      await processJobs(client, pipelineJobs, MESSAGES_QUEUE, handler);
+      expect(refused).toBe(true);
+
+      // The map step is undone with the step it led to, and its job is the one that is sent.
+      const moves = await db.query<{ state: string }>("SELECT state FROM moves ORDER BY id");
+      expect(moves.rows.map((row) => row.state)).toEqual(["parsed", "validated"]);
+      const jobs = await db.query<{ type: string }>(
+        `SELECT message->>'type' AS type FROM pgmq.q_${MESSAGES_QUEUE}`,
+      );
+      expect(jobs.rows).toEqual([{ type: "message.map" }]);
+
+      // And it goes on from there, to one delivery.
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, state: "validated" });
+      await work(undefined, undefined, true);
+      expect(store.messages.get(id)?.state).toBe("mapped");
+      expect(await deliveries()).toHaveLength(1);
+    });
+
     it("still fails a message the mapping cannot map at validated, with its error", async () => {
       flow = await ordersFlow([
         {
@@ -965,26 +1054,20 @@ describe("an interchange received again (#556)", () => {
     expect((await toErp()).map((job) => job.messageId)).toEqual([first]);
   });
 
-  it("is a duplicate whatever the length of its reference, which is claimed by its hash (#847)", async () => {
+  it("is refused, and claimed by nothing, when its reference is longer than the syntax allows (#693)", async () => {
     const original = await text();
-    const numbered = (reference: string, time = "0830") =>
-      bytes(original.replaceAll("IC000101", reference).replace("301015:0830", `301015:${time}`));
     const long = "IC0001010000001";
-    const first = await receiveBytes(numbered(long));
-    const again = await receiveBytes(numbered(long, "0835"));
-    // Another one that begins the same is another interchange.
-    const other = await receiveBytes(numbered(`${long}2`));
+    const numbered = (time: string) =>
+      bytes(original.replaceAll("IC000101", long).replace("301015:0830", `301015:${time}`));
+    const ids = [await receiveBytes(numbered("0830")), await receiveBytes(numbered("0835"))];
     await work(undefined, undefined, true);
-    expect([states(first)?.at(-1), states(again), states(other)?.at(-1)]).toEqual([
-      "mapped",
-      ["duplicate"],
-      "mapped",
-    ]);
-    // Within what the database takes of a reference, and never one an interchange may have.
-    for (const key of store.interchanges.keys()) {
-      const reference = (JSON.parse(key) as string[]).at(-1) as string;
-      expect(reference).toMatch(/^#[0-9A-Z]{13}$/);
+    for (const id of ids) {
+      expect(store.transitions.get(id)?.map((t) => [t.to, t.error?.code])).toEqual([
+        ["failed", "VALUE_TOO_LONG"],
+      ]);
     }
+    expect([...store.interchanges.keys()]).toEqual([]);
+    expect(await toErp()).toEqual([]);
   });
 
   it("fails a file that holds the same interchange twice, and claims neither", async () => {
