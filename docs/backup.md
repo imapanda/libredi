@@ -134,6 +134,20 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
 
+### At volume
+
+The database of 332,000 messages, 1.7 GB with its indexes, measured with the limits of
+`compose.yaml` ([how](performance.md#the-database-at-a-year-of-production-2027-01-01)): the dump
+is 274 MB and takes 26 seconds; its restore takes 183 seconds, and 77 (one run each) when
+PostgreSQL has 256 MB instead of 64 to build indexes (`maintenance_work_mem`). A year of 2.2
+million messages is 9 GB, and nothing there was measured: count on times at least in proportion.
+
+- **The dump reads the tables whole, in one transaction.** The services go on meanwhile, but
+  PostgreSQL cannot forget the jobs done since it began, and each worker that takes a job reads past
+  them: back up at a quiet hour.
+- **The restore is one transaction too**, and more than half of it builds the indexes and checks the
+  foreign keys.
+
 ## Verify
 
 ```bash
