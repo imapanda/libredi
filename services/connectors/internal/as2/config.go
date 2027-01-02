@@ -52,9 +52,9 @@ const (
 )
 
 var (
-	// An identifier goes into HTTP headers and XML: printable ASCII without the characters RFC 4130
-	// makes special.
-	identifier  = regexp.MustCompile(`^[!#-\[\]-~]([ !#-\[\]-~]{0,126}[!#-\[\]-~])?$`)
+	// An identifier goes into HTTP headers and into the gateway's XML: printable ASCII without the
+	// characters RFC 4130 makes special, nor $ and %, which the gateway's format gives a meaning.
+	identifier  = regexp.MustCompile(`^[!#&-\[\]-~]([ !#&-\[\]-~]{0,126}[!#&-\[\]-~])?$`)
 	contentType = regexp.MustCompile(`^[A-Za-z0-9!#&^_.+-]+/[A-Za-z0-9!#&^_.+-]+$`)
 	// jobName is the name a transport.deliver job can give (contracts/jobs).
 	jobName    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
@@ -71,7 +71,7 @@ func (s Settings) Validate() error {
 		errs = append(errs, checkURL("receiptUrl", s.ReceiptURL, s.AllowHTTP))
 	}
 	if !identifier.MatchString(s.AS2From) || !identifier.MatchString(s.AS2To) {
-		errs = append(errs, errors.New("as2From and as2To must be 1 to 128 printable characters, without quotes, backslashes or a space at either end"))
+		errs = append(errs, errors.New("as2From and as2To must be 1 to 128 printable characters, without quotes, backslashes, $, % or a space at either end"))
 	} else if s.AS2From == s.AS2To {
 		errs = append(errs, errors.New("as2From and as2To must differ"))
 	}

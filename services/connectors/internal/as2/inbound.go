@@ -58,8 +58,21 @@ type Inbox struct {
 	Now      func() time.Time
 
 	mu    sync.Mutex
-	until map[string]time.Time // endpoint id -> not before
+	until map[string]time.Time // endpoint id -> not before; everyone: what is behind the inbox failed
+	fails int                  // how many times in a row it did
 }
+
+// everyone is the place in until of a pause of the whole inbox.
+const everyone = ""
+
+// The pause after the api, the database or the archive failed, doubled each time. Each file tried is read
+// and archived first, and there may be hundreds of endpoints with some.
+const (
+	pauseFirst = 15 * time.Second
+	pauseMost  = 5 * time.Minute
+	// saidEvery is how often the files of an endpoint the api does not have are spoken of.
+	saidEvery = time.Hour
+)
 
 // Codes of a file set aside.
 const (
@@ -81,6 +94,9 @@ func (i *Inbox) now() time.Time {
 // intake knows it by the Message-ID and the content. endpoint finds an endpoint by its id, disabled ones
 // included: their files were acknowledged before.
 func (i *Inbox) Scan(ctx context.Context, endpoint func(id string) (Endpoint, bool)) (taken int, err error) {
+	if i.now().Before(i.notBefore(everyone)) {
+		return 0, nil
+	}
 	folders, err := os.ReadDir(i.Folders.inbox())
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
@@ -97,15 +113,16 @@ func (i *Inbox) Scan(ctx context.Context, endpoint func(id string) (Endpoint, bo
 		if !f.IsDir() || !endpointFolder.MatchString(f.Name()) || ctx.Err() != nil {
 			continue
 		}
+		if i.now().Before(i.notBefore(f.Name())) || i.now().Before(i.notBefore(everyone)) {
+			continue
+		}
 		e, known := endpoint(f.Name())
 		if !known {
 			e = Endpoint{ID: f.Name(), Name: "endpoint " + f.Name()}
 			if names, err := descriptions(filepath.Join(i.Folders.inbox(), f.Name()), 1); err == nil && len(names) > 0 {
 				i.failed(e, errors.New("as2: files received for an endpoint the api does not have: they stay where they are"))
+				i.stopUntil(e.ID, i.now().Add(saidEvery))
 			}
-			continue
-		}
-		if i.now().Before(i.notBefore(e.ID)) {
 			continue
 		}
 		slots <- struct{}{}
@@ -113,10 +130,17 @@ func (i *Inbox) Scan(ctx context.Context, endpoint func(id string) (Endpoint, bo
 			defer func() { <-slots }()
 			n, err := i.endpoint(ctx, e)
 			if err != nil && ctx.Err() == nil {
-				if wait, ok := retry.AfterOf(err); ok && wait > 0 {
+				switch wait, later := retry.AfterOf(err); {
+				case wait > 0: // a partner's quota, or the api says when
 					i.stopUntil(e.ID, i.now().Add(wait))
+				case later: // the next endpoint would get the same
+					i.pause()
+				default: // the disk, the archive
+					i.stopUntil(e.ID, i.now().Add(pauseFirst))
 				}
 				i.failed(e, err)
+			} else if n > 0 {
+				i.resume()
 			}
 			mu.Lock()
 			taken += n
@@ -127,10 +151,55 @@ func (i *Inbox) Scan(ctx context.Context, endpoint func(id string) (Endpoint, bo
 	return taken, ctx.Err()
 }
 
+// Any reports whether something may be taken: an idle gateway costs the database nothing. It reads names
+// only, as it is asked every few seconds.
+func (i *Inbox) Any() bool {
+	if i.now().Before(i.notBefore(everyone)) {
+		return false
+	}
+	folders, err := os.ReadDir(i.Folders.inbox())
+	if err != nil {
+		return false
+	}
+	for _, f := range folders {
+		if !f.IsDir() || !endpointFolder.MatchString(f.Name()) || i.now().Before(i.notBefore(f.Name())) {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(i.Folders.inbox(), f.Name()))
+		if err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+			return strings.HasSuffix(e.Name(), ".json") && !strings.HasPrefix(e.Name(), ".")
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 func (i *Inbox) failed(e Endpoint, err error) {
 	if i.Failed != nil {
 		i.Failed(e, err)
 	}
+}
+
+// pause stops the whole inbox, for longer each time in a row. Of the endpoints tried together, one counts.
+func (i *Inbox) pause() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	now := i.now()
+	if now.Before(i.until[everyone]) {
+		return
+	}
+	if i.until == nil {
+		i.until = map[string]time.Time{}
+	}
+	i.until[everyone] = now.Add(min(pauseFirst<<min(i.fails, 10), pauseMost))
+	i.fails++
+}
+
+func (i *Inbox) resume() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.fails = 0
 }
 
 func (i *Inbox) notBefore(id string) time.Time {
@@ -207,19 +276,33 @@ func (i *Inbox) take(ctx context.Context, e Endpoint, folder, name string) error
 	data := strings.TrimSuffix(description, ".json") + ".data"
 	var m Message
 	text, err := readSmall(description)
-	if err == nil {
-		err = json.Unmarshal(text, &m)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // another replica, which had the lease before, was not done with it
+	}
+	if err == nil && json.Unmarshal(text, &m) != nil {
+		err = errDamaged
+	}
+	if errors.Is(err, errDamaged) {
+		return i.aside(e, m, description, data, CodeDamaged)
 	}
 	if err != nil {
-		if _, statErr := os.Stat(description); statErr != nil {
-			return statErr // the folder cannot be read: nothing is wrong with the file
+		return err // the disk, or too many files open: nothing is wrong with the file
+	}
+	// A file, and not the name of another one: the gateway writes none.
+	info, err := os.Lstat(data)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(description); errors.Is(err, fs.ErrNotExist) {
+			return nil // taken meanwhile
 		}
 		return i.aside(e, m, description, data, CodeDamaged)
 	}
-	f, err := os.Open(data)
-	if errors.Is(err, fs.ErrNotExist) {
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
 		return i.aside(e, m, description, data, CodeDamaged)
 	}
+	f, err := os.Open(data)
 	if err != nil {
 		return err
 	}
@@ -240,8 +323,12 @@ func (i *Inbox) take(ctx context.Context, e Endpoint, folder, name string) error
 		}
 		return err
 	}
-	// The description goes first: without it, the content is only something for the janitor.
-	return errors.Join(remove(description), remove(data))
+	// The description goes first: without it, the content is only something for the janitor. The other
+	// way round, a file that is recorded would be taken for a damaged one.
+	if err := remove(description); err != nil {
+		return err
+	}
+	return remove(data)
 }
 
 // aside keeps a file that will not be recorded, for a person: the partner was told that we have it.

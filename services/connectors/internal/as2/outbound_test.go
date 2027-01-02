@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -252,5 +254,44 @@ func TestAFailureBeforeTheFirstStepIsTheConfigurations(t *testing.T) {
 	_, err := x.deliver()
 	if !errors.Is(err, ErrNotReady) || !strings.Contains(err.Error(), "no partner of the configuration") {
 		t.Errorf("got %v, want ErrNotReady with the gateway's words", err)
+	}
+}
+
+// A queue gives a job again when the first replica takes too long: one of them hands the file over.
+func TestReplicasHandAFileOverOnce(t *testing.T) {
+	for round := range 20 {
+		f := folders(t)
+		now := time.Now()
+		if round%2 == 1 { // a mark left by a replica that stopped
+			writeFile(t, filepath.Join(f.outcomes(), testKey[:32]+".handed"), nil)
+			now = now.Add(takenFor + time.Minute)
+		}
+		var opened atomic.Int32
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 8 {
+			o := &Outbox{Folders: f, Now: func() time.Time { return now }}
+			wg.Go(func() {
+				<-start
+				_, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "a.edi",
+					Open: func(context.Context) (io.ReadCloser, error) {
+						opened.Add(1)
+						time.Sleep(time.Millisecond)
+						return io.NopCloser(strings.NewReader("UNA")), nil
+					}})
+				if !errors.Is(err, jobs.ErrBusy) {
+					t.Errorf("%v, want the delivery to wait", err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		// With the old mark, the clock makes a new one look old too: the file itself is there by then.
+		if round%2 == 0 && opened.Load() != 1 {
+			t.Errorf("handed over %d times", opened.Load())
+		}
+		if left := listed(t, f.outbox("12")); len(left) != 1 {
+			t.Errorf("in the outbox: %v", left)
+		}
 	}
 }

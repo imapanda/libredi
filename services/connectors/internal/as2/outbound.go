@@ -1,7 +1,6 @@
 package as2
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -152,52 +151,106 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	if marked, err := o.taken(id); err != nil {
+	// Before anything else, and for one replica only: a queue gives a job again when the first replica
+	// takes too long, to open the file from the archive for instance.
+	if claimed, err := o.claim(id); err != nil {
 		return nil, err
-	} else if marked {
-		return nil, busy(0) // between the outbox and its first word
+	} else if !claimed {
+		return nil, busy(0) // between the outbox and the gateway's first word, or another replica's
 	}
-
-	body, err := d.Open(ctx)
-	if err != nil {
-		return nil, err
+	err = o.handOver(ctx, e, id, d)
+	if errors.Is(err, errUnsynced) || errors.Is(err, fs.ErrExist) {
+		return nil, busy(0) // the gateway sees it: it is handed over
 	}
-	defer func() { _ = body.Close() }()
-	if err := remove(filepath.Join(o.Folders.relayed(), id)); err != nil {
-		return nil, err
-	}
-	// The mark first: a replica that stops after it hands the file over again once the mark is old.
-	if err := publish(o.Folders.outcomes(), id+".handed", bytes.NewReader(nil)); err != nil {
-		return nil, err
-	}
-	if err := publish(o.Folders.outbox(e.ID), id+"|"+d.FileName, contextReader{ctx, body}); err != nil {
-		return nil, errors.Join(err, remove(filepath.Join(o.Folders.outcomes(), id+".handed")))
+	if err != nil { // nothing was handed over: the next attempt starts from the beginning
+		return nil, errors.Join(err, remove(o.mark(id)))
 	}
 	return nil, busy(0)
 }
 
-// takenFor is how long the gateway may have a file without having said anything of it: it writes its
-// first word before it connects.
-const takenFor = 2 * time.Minute
-
-// taken reports whether the delivery was handed over a moment ago.
-func (o *Outbox) taken(id string) (bool, error) {
-	mark := filepath.Join(o.Folders.outcomes(), id+".handed")
-	info, err := os.Stat(mark)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
+func (o *Outbox) handOver(ctx context.Context, e Endpoint, id string, d Delivery) error {
+	body, err := d.Open(ctx)
 	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	if err := remove(filepath.Join(o.Folders.relayed(), id)); err != nil {
+		return err
+	}
+	return publishNew(o.Folders.outbox(e.ID), id+"|"+d.FileName, contextReader{ctx, body})
+}
+
+// Knows reports whether a delivery is under way, or over and not read yet: it then goes on to its end,
+// also when its endpoint was switched off or lost its certificate meanwhile.
+func (o *Outbox) Knows(key string) bool {
+	if !deliveryKey.MatchString(key) {
+		return false
+	}
+	for _, name := range []string{o.Folders.outcome(key[:32]), o.mark(key[:32])} {
+		if _, err := os.Stat(name); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// takenFor is how long a delivery may have been handed over without a word of the gateway: it writes its
+// first one before it moves the file, so this is for a replica that stopped between its mark and the file.
+const takenFor = 10 * time.Minute
+
+func (o *Outbox) mark(id string) string { return filepath.Join(o.Folders.outcomes(), id+".handed") }
+
+// claim marks a delivery as handed over. False when it is already, by this replica a moment ago or by
+// another one: of those that try at once, one gets it.
+func (o *Outbox) claim(id string) (bool, error) {
+	if err := os.MkdirAll(o.Folders.outcomes(), 0o700); err != nil {
 		return false, err
 	}
-	return o.now().Sub(info.ModTime()) < takenFor, nil
+	create := func() (bool, error) {
+		f, err := os.OpenFile(o.mark(id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, f.Close()
+	}
+	if claimed, err := create(); claimed || err != nil {
+		return claimed, err
+	}
+	fresh := func(name string) (bool, error) {
+		info, err := os.Stat(name)
+		if err != nil {
+			return false, err
+		}
+		return o.now().Sub(info.ModTime()) < takenFor, nil
+	}
+	if young, err := fresh(o.mark(id)); errors.Is(err, fs.ErrNotExist) {
+		return false, nil // the other one is done with it, or gave up: at the next look
+	} else if err != nil || young {
+		return false, err
+	}
+	// An old one: whoever renames it has it, and looks again, as it may have been replaced meanwhile.
+	old := filepath.Join(o.Folders.outcomes(), "."+randomName())
+	if err := os.Rename(o.mark(id), old); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.Remove(old) }()
+	if young, err := fresh(old); err != nil || young {
+		_ = os.Link(old, o.mark(id)) // not ours to take
+		return false, err
+	}
+	return create()
 }
 
 // settle reads an outcome.
 func (o *Outbox) settle(id, file string, got outcome) (*Receipt, error) {
 	switch got.Outcome {
 	case "delivered":
-		_ = remove(filepath.Join(o.Folders.outcomes(), id+".handed"))
+		_ = remove(o.mark(id))
 		return &Receipt{MessageID: got.MessageID, Disposition: got.Disposition, MIC: got.MIC, At: got.At}, nil
 	case "":
 		waited := o.now().Sub(got.At)
@@ -208,7 +261,7 @@ func (o *Outbox) settle(id, file string, got outcome) (*Receipt, error) {
 	}
 	reason := o.reason(id, got)
 	// The attempt is over: nothing of it stays, and the next one starts from the archive.
-	for _, name := range []string{file, filepath.Join(o.Folders.outcomes(), id+".handed"), filepath.Join(o.Folders.relayed(), id)} {
+	for _, name := range []string{file, o.mark(id), filepath.Join(o.Folders.relayed(), id)} {
 		if err := remove(name); err != nil {
 			return nil, err
 		}
@@ -261,6 +314,8 @@ func (o *Outbox) reason(id string, got outcome) error {
 		switch word := strings.TrimSpace(string(text)); {
 		case word == relayForbidden:
 			return retry.Permanent(egress.ErrForbidden)
+		case word == relayUnknown:
+			return fmt.Errorf("%w: it was switched off while the message was on its way", ErrNotReady)
 		case strings.HasPrefix(word, relayAnswered):
 			return fmt.Errorf("%w (%s)", ErrAnswer, word)
 		case word == relayUntrusted:

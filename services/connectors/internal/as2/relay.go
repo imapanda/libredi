@@ -3,6 +3,7 @@ package as2
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -25,6 +26,7 @@ const (
 	relayForbidden   = "forbidden destination"
 	relayUntrusted   = "certificate not trusted"
 	relayUnreachable = "not reachable"
+	relayUnknown     = "no such endpoint"
 	relayAnswered    = "HTTP "
 )
 
@@ -35,12 +37,15 @@ const maxAnswer = 1 << 20
 // network: it signs and encrypts, and this service connects, through the destination guard and with
 // the TLS checks of every other endpoint. It goes where the endpoint says, never where a message says:
 //
-//	POST /send/<endpoint id>             to the url of the endpoint
-//	POST /receipt/<endpoint id>?to=URL   to URL, when its host is the one of the endpoint's url or
-//	                                     receiptUrl
+//	POST /<token>/send/<endpoint id>             to the url of the endpoint
+//	POST /<token>/receipt/<endpoint id>?to=URL   to URL, when its host is the one of the endpoint's url
+//	                                             or receiptUrl
 //
-// The gateway is the only one that reaches it, on a network without anything else.
+// The token is in the configuration of the gateway, which nobody else reads: other containers reach the
+// port too.
 type Relay struct {
+	// Token is what the first part of a path must be; nothing is carried while it is empty.
+	Token    func() string
 	Endpoint func(id string) (Endpoint, bool)
 	Folders  Folders
 	Log      *slog.Logger
@@ -86,13 +91,18 @@ var ownMessageID = regexp.MustCompile(`^<?([0-9a-f]{32})@`)
 
 // ServeHTTP implements http.Handler.
 func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
-	kind, id, _ := strings.Cut(strings.TrimPrefix(q.URL.Path, "/"), "/")
-	if q.Method != http.MethodPost || (kind != "send" && kind != "receipt") {
+	token, path, _ := strings.Cut(strings.TrimPrefix(q.URL.Path, "/"), "/")
+	kind, id, _ := strings.Cut(path, "/")
+	if want := r.Token(); want == "" || subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 ||
+		q.Method != http.MethodPost || (kind != "send" && kind != "receipt") {
 		http.NotFound(w, q)
 		return
 	}
 	e, known := r.Endpoint(id)
-	if !known || !e.Active || e.settingsErr != nil {
+	if !known || !e.Active || e.settingsErr != nil || e.Settings.Validate() != nil {
+		if m := ownMessageID.FindStringSubmatch(q.Header.Get("Message-Id")); m != nil && kind == "send" {
+			r.say(m[1], relayUnknown) // nothing was sent: not for the partner to be asked about
+		}
 		http.Error(w, "no such endpoint", http.StatusNotFound)
 		return
 	}
@@ -123,12 +133,17 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		r.Log.Warn("a partner's AS2 server answered with an error", "endpoint", e.Name, "environment", e.Environment, "status", status)
 	}
 	if delivery != "" {
-		if err := publish(r.Folders.relayed(), delivery, bytes.NewReader([]byte(word))); err != nil {
-			r.Log.Warn("could not note what became of a request", "error", err.Error())
-		}
+		r.say(delivery, word)
 	}
 	if err != nil {
 		http.Error(w, word, http.StatusBadGateway)
+	}
+}
+
+// say leaves the last word on the connection of a delivery.
+func (r *Relay) say(delivery, word string) {
+	if err := publish(r.Folders.relayed(), delivery, bytes.NewReader([]byte(word))); err != nil {
+		r.Log.Warn("could not note what became of a request", "error", err.Error())
 	}
 }
 
@@ -164,6 +179,7 @@ func (r *Relay) forward(w http.ResponseWriter, q *http.Request, target string) (
 	for _, name := range hopHeaders {
 		w.Header().Del(name)
 	}
+	w.Header().Del("Location") // the gateway goes nowhere a partner says
 	w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 	w.WriteHeader(answer.StatusCode)
 	_, _ = w.Write(body)
@@ -189,7 +205,7 @@ func relayWord(err error) string {
 func (r *Relay) Serve(ctx context.Context, listener net.Listener, grace time.Duration) error {
 	srv := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 1 << 16,
 		// The gateway sends a message whole, then waits as long as the partner.
-		ReadTimeout: answerTimeout, WriteTimeout: 2 * answerTimeout}
+		ReadTimeout: exchangeTimeout, WriteTimeout: exchangeTimeout + time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(listener) }()
 	select {

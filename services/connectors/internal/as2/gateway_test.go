@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 )
@@ -74,8 +76,10 @@ func TestTheGatewayFollowsTheDatabase(t *testing.T) {
 	}
 	source.err = nil
 	g.Folders.Config = filepath.Join(t.TempDir(), "after-a-restart")
-	if err := g.Refresh(t.Context()); err != nil || current() != first || source.loads != 1 {
-		t.Errorf("after a restart: %v, current %q, %d loads", err, current(), source.loads)
+	// With another token for the relay: the one before is gone with the folder.
+	token := g.Token()
+	if err := g.Refresh(t.Context()); err != nil || current() == "" || current() == first || g.Token() == token || len(token) != 32 {
+		t.Errorf("after a restart: %v, current %q, token %q", err, current(), g.Token())
 	}
 
 	// The partner's certificate goes: the endpoint cannot send, and says why, once.
@@ -190,5 +194,45 @@ func TestTheDaysLeftOfTheCertificatesInUse(t *testing.T) {
 	g.measure()
 	if got := days(); len(got) != 0 {
 		t.Errorf("without an endpoint: %v", got)
+	}
+}
+
+// The gateway has the message, and the partner perhaps: the delivery goes on to its end.
+func TestADeliveryOutlivesItsEndpoint(t *testing.T) {
+	g, source, _, _ := newGateway(t)
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := g.Find("test", "acme-as2")
+	d := Delivery{Key: testKey, FileName: "a.edi", Open: func(context.Context) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("UNA")), nil
+	}}
+	if _, ok := g.UnderWay("test", "acme-as2", testKey); ok {
+		t.Error("under way before it was handed over")
+	}
+	if _, err := g.Deliver(t.Context(), e, d); !errors.Is(err, jobs.ErrBusy) {
+		t.Fatal(err)
+	}
+	// Switched off, and without the partner's certificate.
+	source.c.Revision, source.c.Endpoints[0].Active, source.c.Certificates = "2", false, source.c.Certificates[:1]
+	if err := g.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(g.Folders.outbox("12"), testKey[:32]+"|a.edi")); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, g.Folders.outcome(testKey[:32]), map[string]any{"outcome": "delivered", "step": "msg_sent_mdn_received_ok",
+		"at": time.Now(), "messageId": "<1@libredi>", "disposition": "processed", "mic": "x, sha-256"})
+	e, ok := g.UnderWay("test", "acme-as2", testKey)
+	if !ok || !g.Known("test", "acme-as2") || g.Known("production", "acme-as2") {
+		t.Fatal("the delivery is forgotten with its endpoint")
+	}
+	if receipt, err := g.Deliver(t.Context(), e, d); err != nil || receipt == nil {
+		t.Errorf("%+v, %v; want the partner's receipt", receipt, err)
+	}
+	other := d
+	other.Key = strings.Repeat("ab", 32)
+	if _, err := g.Deliver(t.Context(), e, other); !errors.Is(err, ErrNotReady) {
+		t.Errorf("a new delivery of an endpoint without a certificate: %v", err)
 	}
 }

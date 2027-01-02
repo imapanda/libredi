@@ -48,6 +48,9 @@ func (f Folders) outcome(delivery string) string {
 // maxDescription bounds the small JSON files of the gateway: an outcome, a received message.
 const maxDescription = 64 << 10
 
+// errDamaged: what a file holds is wrong, rather than the disk that holds it.
+var errDamaged = errors.New("as2: a file that is not one of the gateway's")
+
 // readSmall reads a small file, and refuses one that is not.
 func readSmall(name string) ([]byte, error) {
 	f, err := os.Open(name)
@@ -57,14 +60,30 @@ func readSmall(name string) ([]byte, error) {
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, maxDescription+1))
 	if err == nil && len(b) > maxDescription {
-		err = fmt.Errorf("%s is over %d bytes", filepath.Base(name), maxDescription)
+		err = fmt.Errorf("%w: %s is over %d bytes", errDamaged, filepath.Base(name), maxDescription)
 	}
 	return b, err
 }
 
 // publish writes what r gives under a hidden name of the folder, syncs it, then renames it: the
 // gateway sees a whole file or none, also after a crash.
-func publish(folder, name string, r io.Reader) (err error) {
+func publish(folder, name string, r io.Reader) error { return put(folder, name, r, os.Rename) }
+
+// errUnsynced: the file has its name, and the disk did not say that it will keep it. Others see it: what
+// was to happen with it happens.
+var errUnsynced = errors.New("as2: a file is there, and may not survive a crash")
+
+// publishNew is publish for a name that is not there: it replaces nothing (fs.ErrExist).
+func publishNew(folder, name string, r io.Reader) error {
+	return put(folder, name, r, func(hidden, name string) error {
+		if err := os.Link(hidden, name); err != nil {
+			return err
+		}
+		return os.Remove(hidden)
+	})
+}
+
+func put(folder, name string, r io.Reader, give func(hidden, name string) error) (err error) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return err
 	}
@@ -74,7 +93,7 @@ func publish(folder, name string, r io.Reader) (err error) {
 		return err
 	}
 	defer func() {
-		if err != nil {
+		if err != nil && !errors.Is(err, errUnsynced) {
 			_ = os.Remove(hidden)
 		}
 	}()
@@ -89,10 +108,13 @@ func publish(folder, name string, r io.Reader) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(hidden, filepath.Join(folder, name)); err != nil {
+	if err = give(hidden, filepath.Join(folder, name)); err != nil {
 		return err
 	}
-	return syncFolder(folder)
+	if synced := syncFolder(folder); synced != nil {
+		return errors.Join(errUnsynced, synced)
+	}
+	return nil
 }
 
 // syncFolder puts the names of a folder on the disk.

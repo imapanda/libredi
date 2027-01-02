@@ -25,7 +25,7 @@ func relayTest(t *testing.T, partner http.HandlerFunc, change func(*Endpoint)) (
 	if change != nil {
 		change(&e)
 	}
-	return &Relay{Folders: folders(t), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Client: NewClient(),
+	return &Relay{Token: func() string { return testToken }, Folders: folders(t), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Client: NewClient(),
 		Endpoint: func(id string) (Endpoint, bool) { return e, id == e.ID }}, server
 }
 
@@ -39,8 +39,10 @@ func allowLoopback(t *testing.T) {
 	t.Cleanup(egress.Reset)
 }
 
+const testToken = "00112233445566778899aabbccddeeff"
+
 func post(r *Relay, target, body string, headers map[string]string) *httptest.ResponseRecorder {
-	q := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	q := httptest.NewRequest(http.MethodPost, "/"+testToken+target, strings.NewReader(body))
 	for k, v := range headers {
 		q.Header.Set(k, v)
 	}
@@ -173,9 +175,54 @@ func TestAReceiptGoesToThePartnerOnly(t *testing.T) {
 		}
 	}
 	if w := httptest.NewRecorder(); true {
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/send/12", nil))
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/"+testToken+"/send/12", nil))
 		if w.Code != 404 {
 			t.Errorf("GET: %d", w.Code)
 		}
+	}
+}
+
+// The port is on networks other containers are on too.
+func TestTheRelayCarriesNothingForWhoDoesNotHaveItsToken(t *testing.T) {
+	allowLoopback(t)
+	r, _ := relayTest(t, func(http.ResponseWriter, *http.Request) { t.Error("the partner was reached") }, nil)
+	for _, target := range []string{"/send/12", "//send/12", "/00112233445566778899aabbccddeefe/send/12", "/" + testToken + "0/send/12"} {
+		w := httptest.NewRecorder()
+		q := httptest.NewRequest(http.MethodPost, "http://relay"+target, strings.NewReader("x"))
+		q.Header.Set("Message-ID", testKey[:32]+"@libredi")
+		r.ServeHTTP(w, q)
+		if w.Code != 404 {
+			t.Errorf("%s: %d", target, w.Code)
+		}
+	}
+	r.Token = func() string { return "" } // before the configuration is loaded
+	q := httptest.NewRequest(http.MethodPost, "http://relay//send/12", strings.NewReader("x"))
+	if w := httptest.NewRecorder(); true {
+		r.ServeHTTP(w, q)
+		if w.Code != 404 {
+			t.Errorf("without a token: %d", w.Code)
+		}
+	}
+	if got := relayed(t, r); got != "" {
+		t.Errorf("a word on a delivery by whoever asks: %q", got)
+	}
+}
+
+// Nothing was sent: the partner is not to be asked whether it has the message.
+func TestTheRelaySaysThatAnEndpointIsGone(t *testing.T) {
+	r, _ := relayTest(t, func(http.ResponseWriter, *http.Request) { t.Error("the partner was reached") }, func(e *Endpoint) { e.Active = false })
+	if w := post(r, "/send/12", "x", map[string]string{"Message-ID": testKey[:32] + "@libredi"}); w.Code != 404 || relayed(t, r) != relayUnknown {
+		t.Errorf("%d, %q", w.Code, relayed(t, r))
+	}
+}
+
+func TestTheGatewayIsNotSentElsewhereByAPartner(t *testing.T) {
+	allowLoopback(t)
+	r, _ := relayTest(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://postgres:5432/")
+		w.WriteHeader(http.StatusSeeOther)
+	}, nil)
+	if w := post(r, "/send/12", "x", nil); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "" {
+		t.Errorf("%d, Location %q", w.Code, w.Header().Get("Location"))
 	}
 }

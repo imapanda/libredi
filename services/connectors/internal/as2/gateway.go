@@ -1,12 +1,16 @@
 package as2
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math"
 	"net"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +48,7 @@ type Gateway struct {
 	measured map[holder]bool
 	revision string
 	loaded   time.Time
+	token    string
 }
 
 // Metrics are the figures of the gateway; nil counts nothing.
@@ -101,6 +106,34 @@ func (g *Gateway) Find(environment, name string) (Endpoint, bool) {
 	return e, ok
 }
 
+// Known reports whether the environment has an endpoint with this name, active or not.
+func (g *Gateway) Known(environment, name string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, e := range g.byID {
+		if e.Environment == environment && e.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// UnderWay finds the endpoint a delivery was handed over for, also when it was switched off since: the
+// gateway has the message, and the partner perhaps.
+func (g *Gateway) UnderWay(environment, name, key string) (Endpoint, bool) {
+	if !g.Outbox.Knows(key) {
+		return Endpoint{}, false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, e := range g.byID {
+		if e.Environment == environment && e.Name == name {
+			return e, true
+		}
+	}
+	return Endpoint{}, false
+}
+
 // Serves reports whether an active endpoint serves the environment.
 func (g *Gateway) Serves(environment string) bool {
 	g.mu.RLock()
@@ -118,8 +151,9 @@ func (g *Gateway) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt
 	g.mu.RLock()
 	problem, bad := g.problems[e.ID]
 	g.mu.RUnlock()
-	if bad {
-		return nil, fmt.Errorf("%w (%s)", ErrNotReady, problem.Code)
+	// What the gateway has goes on to its end; nothing new goes out.
+	if (bad || !e.Active) && !g.Outbox.Knows(d.Key) {
+		return nil, fmt.Errorf("%w (%s)", ErrNotReady, cmp.Or(problem.Code, "DISABLED"))
 	}
 	return g.Outbox.Deliver(ctx, e, d)
 }
@@ -127,15 +161,21 @@ func (g *Gateway) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt
 // Refresh loads the configuration if it changed, and gives it to the gateway. What was loaded before
 // stays in use when the database does not answer.
 func (g *Gateway) Refresh(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute) // a connection that hangs must not end the loop
+	defer cancel()
+	token, err := relayToken(g.Folders.Config)
+	if err != nil {
+		return fmt.Errorf("as2: the folder of the gateway's configuration cannot be used: %w", err)
+	}
 	revision, err := g.Source.Revision(ctx)
 	if err != nil {
 		return fmt.Errorf("as2: the configuration could not be read: %w", err)
 	}
 	g.mu.RLock()
-	stale := g.rendered == nil || revision != g.revision || g.now().Sub(g.loaded) > reloadEvery
+	stale := g.rendered == nil || revision != g.revision || g.now().Sub(g.loaded) > reloadEvery || token != g.token
 	g.mu.RUnlock()
 	if stale {
-		if err := g.load(ctx); err != nil {
+		if err := g.load(ctx, token); err != nil {
 			return err
 		}
 	}
@@ -152,15 +192,45 @@ func (g *Gateway) Refresh(ctx context.Context) error {
 	if err != nil && !errors.Is(err, lease.ErrHeld) {
 		return fmt.Errorf("as2: the configuration could not be written for the gateway: %w", err)
 	}
-	return nil
+	return prune(g.Folders.Config, g.now())
 }
 
-func (g *Gateway) load(ctx context.Context) error {
+// relayToken is what the gateway says to the relay, made by the first replica that needs it and kept with
+// the configuration, in memory: every replica of the connectors reads it there.
+func relayToken(config string) (string, error) {
+	name := filepath.Join(config, tokenFile)
+	for range 2 {
+		text, err := readSmall(name)
+		if err == nil && len(text) == 32 {
+			return string(text), nil
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if err := publishNew(config, tokenFile, strings.NewReader(randomName())); err != nil && !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("as2: the token of the relay cannot be read")
+}
+
+const tokenFile = "relay-token"
+
+// Token is the one the gateway was given last.
+func (g *Gateway) Token() string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.token
+}
+
+func (g *Gateway) load(ctx context.Context, token string) error {
 	c, err := g.Source.Load(ctx)
 	if err != nil {
 		return fmt.Errorf("as2: the configuration could not be read: %w", err)
 	}
-	rendered, err := Render(c, g.Addresses, g.now())
+	addresses := g.Addresses
+	addresses.Relay = strings.TrimSuffix(addresses.Relay, "/") + "/" + token
+	rendered, err := Render(c, addresses, g.now())
 	if err != nil {
 		return err
 	}
@@ -177,7 +247,7 @@ func (g *Gateway) load(ctx context.Context) error {
 	g.mu.Lock()
 	before, known := g.byID, g.problems
 	g.byID, g.byName, g.problems, g.rendered, g.certs = byID, byName, problems, &rendered, c.Certificates
-	g.revision, g.loaded = c.Revision, g.now()
+	g.revision, g.loaded, g.token = c.Revision, g.now(), token
 	g.mu.Unlock()
 	for id, p := range problems {
 		if was, said := known[id]; !said || was.Code != p.Code || was.Text != p.Text { // once, not at every load
@@ -187,7 +257,7 @@ func (g *Gateway) load(ctx context.Context) error {
 	}
 	if g.Metrics != nil {
 		for id, e := range before {
-			if now, still := byID[id]; !still || now.Name != e.Name || !now.Active {
+			if now, still := byID[id]; !still || now.Name != e.Name || now.Environment != e.Environment || !now.Active {
 				g.Metrics.Ready.Delete(e.Name, e.Environment) // gone or off: nobody expects it to work
 			}
 		}
@@ -292,7 +362,7 @@ func (g *Gateway) takeReceived(ctx context.Context) {
 	g.mu.RLock()
 	loaded := g.rendered != nil
 	g.mu.RUnlock()
-	if _, received := Backlog(g.Folders, g.now()); received == 0 || !loaded {
+	if !loaded || !g.Inbox.Any() {
 		return
 	}
 	err := lease.Hold(ctx, g.Leases, inboxLease, g.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {

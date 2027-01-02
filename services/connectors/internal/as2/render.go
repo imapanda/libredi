@@ -276,9 +276,6 @@ func (r *Rendered) add(k *Certificate) error {
 	return nil
 }
 
-// keptVersions is how many versions stay after a change: the gateway may be reading the one before.
-const keptVersions = 3
-
 // Write puts a version in the folder of the configuration and makes it the current one; nothing
 // when it is already. Files of a version never change, so a replica that stops in the middle leaves
 // nothing wrong: the next one writes the rest.
@@ -303,29 +300,38 @@ func (r Rendered) Write(ctx context.Context, folders Folders) (changed bool, err
 	if err := publish(folders.Config, "current", strings.NewReader(r.Version+"\n")); err != nil {
 		return false, err
 	}
-	return true, prune(folders.Config, r.Version)
+	return true, nil
 }
 
-// prune removes the versions before the last ones.
-func prune(config, current string) error {
+// versionKept is how long a version stays after another one took its place: the gateway copies what it
+// needs of one within half a minute. Not longer, as it holds private keys, one removed since perhaps.
+const versionKept = 5 * time.Minute
+
+// prune removes the versions that are not the current one any more. What a replica is writing is younger.
+func prune(config string, now time.Time) error {
+	current, err := readSmall(filepath.Join(config, "current"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	entries, err := os.ReadDir(config)
 	if err != nil {
 		return err
 	}
-	type version struct {
-		name string
-		at   time.Time
+	since, err := os.Stat(filepath.Join(config, "current")) // when the one before stopped being it
+	if err != nil {
+		return err
 	}
-	var versions []version
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && e.IsDir() && e.Name() != current {
-			versions = append(versions, version{e.Name(), info.ModTime()})
-		}
-	}
-	slices.SortFunc(versions, func(a, b version) int { return b.at.Compare(a.at) })
 	var errs []error
-	for _, v := range versions[min(keptVersions-1, len(versions)):] {
-		errs = append(errs, os.RemoveAll(filepath.Join(config, v.name)))
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == strings.TrimSpace(string(current)) || now.Sub(since.ModTime()) < versionKept {
+			continue
+		}
+		if folder := filepath.Join(config, e.Name()); older(folder, now.Add(-versionKept)) {
+			errs = append(errs, os.RemoveAll(folder))
+		}
 	}
 	return errors.Join(errs...)
 }

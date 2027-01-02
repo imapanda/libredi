@@ -19,6 +19,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/intake"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -115,11 +116,15 @@ func (a *as2Endpoints) mayAppear(enqueued time.Time) bool {
 // sender is what delivers through an AS2 endpoint. It never waits for the partner: the job is given
 // back while the gateway has the message, and looked at again (as2.Outbox.Deliver).
 func (a *as2Endpoints) sender(environment, name, jobID string) (sender, bool) {
-	e, ok := a.gateway.Find(environment, name)
-	if !ok {
-		return nil, false
-	}
+	e, active := a.gateway.Find(environment, name)
 	return func(ctx context.Context, d Delivery) error {
+		if !active {
+			// Switched off since: what the gateway has goes on to its end, and nothing else goes out.
+			var underWay bool
+			if e, underWay = a.gateway.UnderWay(environment, name, deliveryKey(d)); !underWay {
+				return retry.Permanent(fmt.Errorf("%w: %q", errUnknownEndpoint, name))
+			}
+		}
 		receipt, err := a.gateway.Deliver(ctx, e, as2.Delivery{Key: deliveryKey(d), FileName: d.FileName,
 			Open: func(ctx context.Context) (io.ReadCloser, error) { return a.open(ctx, d.Ref) }})
 		if err != nil {
@@ -134,7 +139,7 @@ func (a *as2Endpoints) sender(environment, name, jobID string) (sender, bool) {
 			a.keep(jobID, r)
 		}
 		return nil
-	}, true
+	}, active || a.gateway.Known(environment, name)
 }
 
 func (a *as2Endpoints) keep(jobID string, r *resultReceipt) {
@@ -232,7 +237,7 @@ func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, i
 			obs.LogError(context.Background(), log, "the files received over AS2 wait", err, "endpoint", e.Name, "environment", e.Environment)
 		},
 	}
-	g.Relay = &as2.Relay{Endpoint: g.Endpoint, Folders: opt.AS2.Folders, Log: log, Client: as2.NewClient()}
+	g.Relay = &as2.Relay{Token: g.Token, Endpoint: g.Endpoint, Folders: opt.AS2.Folders, Log: log, Client: as2.NewClient()}
 	s.as2 = &as2Endpoints{gateway: g, open: s.open, now: s.clock}
 	// The port is taken now: a second service on it stops the start-up rather than every delivery.
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", opt.AS2.RelayPort))

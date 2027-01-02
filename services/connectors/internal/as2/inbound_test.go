@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -105,7 +106,7 @@ func TestAFileIsNeverLostNorRecordedAlone(t *testing.T) {
 	down := errors.New("the api does not answer")
 	x.answer = func(e Endpoint, _ Message) error {
 		if e.ID == "12" {
-			return retry.Later(down)
+			return down
 		}
 		return nil
 	}
@@ -113,6 +114,7 @@ func TestAFileIsNeverLostNorRecordedAlone(t *testing.T) {
 	if !exists(file) || exists(other) || !slices.Equal(x.recorded, []string{"13/b.edi"}) || len(x.failures) != 1 {
 		t.Fatalf("recorded %v, failures %v: an endpoint that fails must keep its file and not stop the others", x.recorded, x.failures)
 	}
+	x.now = x.now.Add(pauseFirst + time.Second)
 	// A quota: nothing is tried before the time the api gave.
 	tries := 0
 	x.answer = func(Endpoint, Message) error { tries++; return retry.After(down, time.Minute) }
@@ -232,5 +234,79 @@ func TestCleanRemovesOnlyWhatIsLeftBehind(t *testing.T) {
 	}
 	if toSend, received := Backlog(folders(t), now); toSend != 0 || received != 0 {
 		t.Errorf("empty folders: %v, %v", toSend, received)
+	}
+}
+
+// Each try reads and archives a file first: with the api down, hundreds of endpoints would do it every
+// few seconds, for hours.
+func TestAnAPIThatIsDownIsAskedLessAndLessOften(t *testing.T) {
+	x := newInbox(t)
+	for n := range 20 {
+		x.receives(strconv.Itoa(100+n), "a.edi", x.now)
+	}
+	tries := 0
+	x.answer = func(Endpoint, Message) error { tries++; return retry.Later(errors.New("connection refused")) }
+	began := x.now
+	for x.now.Before(began.Add(time.Hour)) { // as the gateway's loop does
+		if x.i.Any() {
+			x.scan()
+		}
+		x.now = x.now.Add(3 * time.Second)
+	}
+	if tries == 0 || tries > 20*4 {
+		t.Errorf("%d tries in an hour", tries)
+	}
+	// Up again: within five minutes everything is taken, and the next failure starts from the beginning.
+	x.answer = nil
+	for range 110 {
+		x.scan()
+		x.now = x.now.Add(3 * time.Second)
+	}
+	if len(x.recorded) != 20 || x.i.fails != 0 {
+		t.Errorf("%d recorded, %d fails", len(x.recorded), x.i.fails)
+	}
+}
+
+func TestWhatAnotherReplicaTookIsNotADamagedFile(t *testing.T) {
+	x := newInbox(t)
+	folder := filepath.Join(x.i.Folders.inbox(), "12")
+	e := Endpoint{ID: "12", Name: "e12"}
+	// The description is listed, then gone.
+	if err := x.i.take(t.Context(), e, folder, "gone.json"); err != nil {
+		t.Errorf("gone meanwhile: %v", err)
+	}
+	// The content is gone and its description stays: damaged, and a person is told.
+	description := x.receives("12", "a.edi", x.now)
+	if err := os.Remove(strings.TrimSuffix(description, ".json") + ".data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.i.take(t.Context(), e, folder, filepath.Base(description)); err != nil || !slices.Equal(x.aside, []string{"12/" + CodeDamaged}) {
+		t.Errorf("%v, aside %v", err, x.aside)
+	}
+	// The name of another file, which the gateway never writes: not read.
+	description = x.receives("12", "b.edi", x.now)
+	data := strings.TrimSuffix(description, ".json") + ".data"
+	secret := filepath.Join(t.TempDir(), "secret")
+	writeFile(t, secret, []byte("UNB+b.edi"))
+	if err := errors.Join(os.Remove(data), os.Symlink(secret, data)); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.i.take(t.Context(), e, folder, filepath.Base(description)); err != nil || len(x.aside) != 2 || len(x.recorded) != 0 {
+		t.Errorf("%v, aside %v, recorded %v", err, x.aside, x.recorded)
+	}
+}
+
+func TestADiskThatDoesNotAnswerDamagesNoFile(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	x := newInbox(t)
+	description := x.receives("12", "a.edi", x.now)
+	if err := os.Chmod(description, 0); err != nil {
+		t.Fatal(err)
+	}
+	x.scan()
+	if len(x.aside) != 0 || len(x.failures) != 1 || !exists(description) {
+		t.Errorf("aside %v, failures %v", x.aside, x.failures)
 	}
 }

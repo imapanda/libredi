@@ -90,7 +90,7 @@ func TestRenderFollowsTheSettings(t *testing.T) {
 	e.Settings.Receipt, e.Settings.Compress, e.Settings.Encryption, e.Settings.Signature = ReceiptAsync, true, "aes128", "sha512"
 	e.Settings.AcceptUnencrypted, e.Settings.ContentType = true, "application/xml"
 	// Characters that mean something in XML, in OpenAS2's own formats, or nothing at all.
-	e.Settings.AS2From, e.Settings.AS2To = `OURS & <co>, a=b $msg$`, "ACME'S STATION"
+	e.Settings.AS2From, e.Settings.AS2To = `OURS & <co>, a=b;c`, "ACME'S STATION"
 	got := partnerships(t, render(t, Configuration{Endpoints: []Endpoint{e}, Certificates: []Certificate{
 		held(t, 0, "test", e.Settings.AS2From, StateCurrent, true), held(t, 1, "test", e.Settings.AS2To, StateCurrent, false)}}))
 	out := got["12-out"]
@@ -213,18 +213,23 @@ func TestVersionsAreTheSameOnEveryReplicaAndNeverChange(t *testing.T) {
 			t.Fatal(err)
 		}
 		versions = append(versions, r.Version)
-		age(t, filepath.Join(f.Config, r.Version), time.Now().Add(time.Duration(i-10)*time.Minute))
 		current, err := readSmall(filepath.Join(f.Config, "current"))
 		if err != nil || strings.TrimSpace(string(current)) != r.Version {
 			t.Fatalf("current is %q, %v", current, err)
 		}
 	}
-	for _, name := range versions[len(versions)-2:] { // the gateway may be reading the one before
-		if !exists(filepath.Join(f.Config, name, "partnerships.xml")) {
-			t.Errorf("version %s is gone", name)
-		}
+	// The gateway may still be reading the one before: all stay for a while, then the current one only, as
+	// each holds private keys, one of a certificate removed since perhaps.
+	if err := prune(f.Config, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if left := listed(t, f.Config); len(left) != keptVersions+1 {
-		t.Errorf("%d entries, want the last %d versions and current: %v", len(left), keptVersions, left)
+	if left := listed(t, f.Config); len(left) != 6+1 {
+		t.Errorf("at once: %v", left)
+	}
+	if err := prune(f.Config, time.Now().Add(versionKept+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if left := listed(t, f.Config); !slices.Equal(left, []string{"current", versions[4]}) && !slices.Equal(left, []string{versions[4], "current"}) {
+		t.Errorf("later: %v, want %s and current", left, versions[4])
 	}
 }
