@@ -151,8 +151,10 @@ BEGIN
   INSERT INTO api.audit_log (environment_id, actor_kind, actor, action, entity_type, entity_id, details)
   VALUES (message.environment_id, p_actor_kind, p_actor, 'message.replay', 'message', p_message_id::text,
     jsonb_build_object('replayId', replay_id, 'mappingVersionIds', to_jsonb(p_mapping_version_ids),
-      'reason', p_reason) || CASE WHEN message.flow_id IS NULL AND flow.id IS NOT NULL
-        THEN jsonb_build_object('flowId', flow.id) ELSE '{}' END);
+      'reason', p_reason)
+      || CASE WHEN message.flow_id IS NULL AND flow.id IS NOT NULL
+        THEN jsonb_build_object('flowId', flow.id) ELSE '{}' END
+      || CASE WHEN message.state = 'duplicate' THEN '{"newOrders": true}'::jsonb ELSE '{}' END);
   RETURN replay_id;
 END
 $$;

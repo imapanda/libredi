@@ -682,12 +682,13 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
 
 - **A partner that sent a file again** (a retry of its own, a second route): nothing to do, the
   first was processed.
-- **A partner whose control references start again** (a new system, a counter reset): its new
-  orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
-  compare each with its original; replay those that are new, one by one, from the page of each (the
-  api asks to confirm, and refuses one whose bytes are those of its original), and ask the partner to
-  number its interchanges on from where it was. A replay claims nothing: replay each such message
-  once.
+- **A partner whose control references start again** (a new system, a counter reset): its new orders
+  are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`), compare each
+  with its original; replay those that are new, one by one, from the page of each: it asks you to say
+  that you looked at its orders (`newOrders` in the api, which refuses one whose bytes are those of
+  its original). Tell the partner that they are processed, since its CONTRL said duplicate (26) and a
+  replay does not answer again, and ask it to number its interchanges on from where it was. A replay
+  claims nothing: replay each such message once.
 - **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
   has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
   later message of the partner with the same interchange. A replay of a duplicate claims nothing

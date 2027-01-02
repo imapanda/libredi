@@ -137,19 +137,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("a replay, on PostgreSQL", () => {
       [reused, original],
     );
     expect((await row(copy)).state).toBe("duplicate");
-    expect(await replay(copy, { deliverAgain: true })).toMatchObject({
+    expect(await replay(copy, { newOrders: true })).toMatchObject({
       status: 409,
       body: { detail: expect.stringContaining(`copy of message ${original}`) },
     });
     expect(await replay(reused)).toMatchObject({
       status: 409,
-      body: { code: "WOULD_DELIVER_AGAIN", detail: expect.stringContaining(original) },
+      body: { code: "DUPLICATE_TO_CONFIRM", detail: expect.stringContaining(original) },
     });
-    const made = await replay(reused, { deliverAgain: true });
+    const made = await replay(reused, { newOrders: true });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     expect(made.body).toMatchObject({ state: "received", duplicateOf: null, replayOf: reused });
     expect((await row(made.body.id)).flow).toBe(shopFlow);
     // On its way: it is not sent beside its replay without a word either.
-    expect((await replay(reused)).body.code).toBe("WOULD_DELIVER_AGAIN");
+    expect((await replay(reused, { newOrders: true })).body.code).toBe("WOULD_DELIVER_AGAIN");
   });
 });

@@ -120,6 +120,8 @@ export const MessageReplay = z.strictObject({
   reason: z.string().max(500).optional(),
   /** Deliver the file again, when it was delivered already or is on its way (#665, #686). */
   deliverAgain: z.boolean().optional(),
+  /** The orders of a duplicate are new: somebody looked at them (#680). */
+  newOrders: z.boolean().optional(),
   /** The flow that handles a message that had none, when several could (#680). */
   flowId: z.string().optional(),
 });

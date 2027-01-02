@@ -716,6 +716,7 @@ export function registerMessageRoutes(
             versions: order.mappings?.map((m) => `${m.mappingId}@${m.version}`) ?? "flow",
             reason: order.reason ?? null,
             ...(order.deliverAgain === true ? { deliverAgain: true } : {}),
+            ...(order.newOrders === true ? { newOrders: true } : {}),
             ...(order.flowId === undefined ? {} : { flowId: order.flowId }),
             ...details,
           },
@@ -767,6 +768,7 @@ export function registerMessageRoutes(
           mappings: order.mappings ?? [],
           reason: order.reason,
           deliverAgain: order.deliverAgain,
+          newOrders: order.newOrders,
           flowId,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
@@ -811,6 +813,7 @@ export function registerMessageRoutes(
         mappings: request.body.mappings,
         reason: request.body.reason,
         deliverAgain: request.body.deliverAgain,
+        newOrders: request.body.newOrders,
         flowId: request.body.flowId,
         idempotencyKey: request.headers["idempotency-key"],
       };
@@ -970,6 +973,8 @@ interface ReplayOrder {
   readonly reason: string | undefined;
   /** Whether the file may be delivered again, when it was already. */
   readonly deliverAgain: boolean | undefined;
+  /** Whether the orders of a duplicate are new. */
+  readonly newOrders?: boolean | undefined;
   /** The flow that handles it, for a message that had none. */
   readonly flowId?: string | undefined;
   /** One of the messages of a bulk replay. */

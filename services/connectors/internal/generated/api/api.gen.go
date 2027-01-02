@@ -1756,6 +1756,10 @@ type MessageReplay struct {
 	// stopped (#439).
 	Mappings *[]FlowMapping `json:"mappings,omitempty"`
 
+	// NewOrders Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+	// refused (409, `DUPLICATE_TO_CONFIRM`).
+	NewOrders *bool `json:"newOrders,omitempty"`
+
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
 }
@@ -1927,8 +1931,8 @@ type Problem struct {
 	// (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
 	// `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
 	// `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-	// twice has `WOULD_DELIVER_AGAIN` (409). A replay that several flows could run has
-	// `FLOW_AMBIGUOUS` (422).
+	// twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+	// replay that several flows could run has `FLOW_AMBIGUOUS` (422).
 	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 

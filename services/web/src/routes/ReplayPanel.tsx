@@ -52,7 +52,7 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [refused, setRefused] = useState(false);
   const redelivers =
     refused ||
-    message.state !== "failed" ||
+    (message.state !== "failed" && !duplicate) ||
     (message.replay != null && message.replay.state !== "failed");
   const [mode, setMode] = useState<VersionMode>("flow");
   const mappings = useQuery({
@@ -64,6 +64,8 @@ export function ReplayPanel({ message }: { message: Message }) {
   const [version, setVersion] = useState("");
   const [reason, setReason] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  // Somebody looked at the orders of a duplicate: they are new (#680).
+  const [newOrders, setNewOrders] = useState(false);
   // The message had no flow, and several could handle it: the api asks which one.
   const [ambiguous, setAmbiguous] = useState(false);
   const [flowId, setFlowId] = useState("");
@@ -90,6 +92,7 @@ export function ReplayPanel({ message }: { message: Message }) {
           ...(mode === "flow" ? {} : { mappings: [{ mappingId, version: Number(version) }] }),
           ...(reason.trim() === "" ? {} : { reason: reason.trim() }),
           ...(redelivers && confirmed ? { deliverAgain: true } : {}),
+          ...(duplicate && newOrders ? { newOrders } : {}),
           ...(flowId === "" ? {} : { flowId }),
         },
       }),
@@ -165,6 +168,18 @@ export function ReplayPanel({ message }: { message: Message }) {
               </select>
             </p>
           )}
+          {duplicate && (
+            <p>
+              <input
+                id={`${id}-new-orders`}
+                type="checkbox"
+                required
+                checked={newOrders}
+                onChange={(event) => setNewOrders(event.target.checked)}
+              />{" "}
+              <label htmlFor={`${id}-new-orders`}>{t("replay.newOrders")}</label>
+            </p>
+          )}
           {redelivers && (
             <p>
               <input
@@ -176,11 +191,9 @@ export function ReplayPanel({ message }: { message: Message }) {
               />{" "}
               <label htmlFor={`${id}-redeliver`}>
                 {t(
-                  duplicate
-                    ? "replay.redeliverDuplicate"
-                    : message.state === "failed"
-                      ? "replay.redeliverFile"
-                      : "replay.redeliver",
+                  message.state === "failed" || duplicate
+                    ? "replay.redeliverFile"
+                    : "replay.redeliver",
                 )}
               </label>
             </p>
@@ -191,6 +204,7 @@ export function ReplayPanel({ message }: { message: Message }) {
               replay.isPending ||
               (mode === "chosen" && (mappingId === "" || version === "")) ||
               (redelivers && !confirmed) ||
+              (duplicate && !newOrders) ||
               (ambiguous && flowId === "")
             }
           >

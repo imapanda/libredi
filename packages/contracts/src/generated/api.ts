@@ -1168,6 +1168,12 @@ export interface MessageReplay {
    */
   flowId?: string;
   /**
+   * Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+   * refused (409, `DUPLICATE_TO_CONFIRM`).
+   *
+   */
+  newOrders?: boolean;
+  /**
    * Deliver the file again, when it was delivered already or is on its way: without it, such
    * a replay is refused (409, `WOULD_DELIVER_AGAIN`).
    *
@@ -1837,8 +1843,8 @@ export interface Problem {
    * (422), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
    * `PARTNER_DAILY_BYTES_REACHED` (429). A change of what is no longer what the caller read has
    * `CHANGED_SINCE_READ` or `PROMOTION_CHANGED` (409), and a replay that would deliver a file
-   * twice has `WOULD_DELIVER_AGAIN` (409). A replay that several flows could run has
-   * `FLOW_AMBIGUOUS` (422).
+   * twice has `WOULD_DELIVER_AGAIN` (409), and one of a duplicate `DUPLICATE_TO_CONFIRM` (409). A
+   * replay that several flows could run has `FLOW_AMBIGUOUS` (422).
    *
    */
   code?: string;
