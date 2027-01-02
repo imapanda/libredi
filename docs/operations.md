@@ -968,7 +968,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

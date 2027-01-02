@@ -205,7 +205,7 @@ Otherwise the delivery is tried again, like any other, then fails with one of th
 | Code | Means | Do |
 | --- | --- | --- |
 | `AS2_NOT_READY` | The gateway was not given the endpoint | The connectors' log says why: a certificate, the settings ([runbook](runbook.md#libredias2endpointnotready)) |
-| `AS2_REFUSED` | The partner answered that it did not take the message; its reason follows | `decryption-failed`, `authentication-failed`, `integrity-check-failed`: one of the two sides has the wrong certificate |
+| `AS2_REFUSED` | The partner answered that it did not take the message; its reason follows | `decryption-failed`, `authentication-failed`, `integrity-check-failed`: one of the two sides has the wrong certificate. `duplicate-document`: it has the message from a try before, whose receipt was lost. Ask it, and do not replay: a replay is a new message, which it would take twice |
 | `AS2_RECEIPT_INVALID` | The receipt proves nothing: not signed by the partner, or another digest | Ask the partner for its certificate, and whether it changes the files it receives |
 | `AS2_NO_RECEIPT` | No receipt came | The partner may have the message: ask before you send it again |
 | `AS2_HTTP_ERROR` | The partner's server answered with an error | The partner's side |
@@ -213,19 +213,36 @@ Otherwise the delivery is tried again, like any other, then fails with one of th
 
 A replay sends a new message, with another Message-ID.
 
+### A file set aside
+
+The partner has its receipt, and Libredi could not make a message of the file: its content is not
+the one that was described, or the api refuses it for good. The connectors log it, the alert
+[`LibrediFilesSetAside`](runbook.md#libredifilessetaside) says so, and both halves of it stay in
+`data/as2/set-aside/<id of the endpoint>/`: `<name>.data`, the file, and `<name>.json`, what the
+message said of it. Once the cause is fixed, move both back to `data/as2/inbox/<id of the
+endpoint>/`, the `.data` first: the connectors take them within seconds.
+
 ## Limits
 
+- **50 MiB** for a file, like every transport (`LIBREDI_PARTNER_MAX_FILE_BYTES`). A larger one, or
+  an empty one, gets a negative receipt: the partner never holds the proof of a file we do not
+  have.
 - **70 MiB** for a message, which is a file of 50 MiB in base64. To raise it:
   `LIBREDI_AS2_MAX_BYTES` and `LIBREDI_AS2_HEAP` (ten times as much, and 64 MiB), the gateway's
   `mem_limit` in a `compose.override.yaml` (768 MiB more than the heap), `LIBREDI_AS2_MAX_BODY` for
   the proxy, and `LIBREDI_PARTNER_MAX_FILE_BYTES`.
 - **Large files go one at a time** in each direction, and wait on the disk until then.
+- **Two messages at once to one partner.** With thousands for one that is slow to answer, at most
+  500 files are on the disk and the others stay in the queue. None fails for having waited its
+  turn.
 - **One gateway sends.** `LIBREDI_AS2_RECEIVERS=2` adds two that only receive, so that partners are
   answered while the first one starts again.
 - **Files wait** when the gateway, the api or PostgreSQL is down, and are taken afterwards; an alert
   says so after a quarter of an hour.
-- The folder `./data/as2` holds what is on its way. It needs no backup: what was received is in the
-  archive once it is recorded, and what was not sent is sent again from there.
+- **The folder `./data/as2` holds what is on its way.** What was not sent is sent again from the
+  archive. What was received is there alone until it is recorded: seconds, or hours while the api is
+  down or a partner is at its quota, and the partner has its receipt. So it stays when you restore a
+  database or move the installation: stop the proxy, wait until `inbox/` is empty, then the rest.
 
 ## Switching it off
 

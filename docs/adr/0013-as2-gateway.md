@@ -212,7 +212,9 @@ its place, and the matrix would judge it the same way. The choice remains the fo
 
 ### The project
 
-- Licence: **GPL-3.0**. Libredi is AGPL-3.0; OpenAS2 runs as its own container, without linking,
+- Licence: **GPL-3.0**, the one of its `LICENSE.txt` at the commit we build. Its `pom.xml` names the
+  BSD-2-Clause instead, which a tool that reads the poms will report; we keep to the stricter of the
+  two. Libredi is AGPL-3.0; OpenAS2 runs as its own container, without linking,
   as SFTPGo does (ADR 3): compatible.
 - Activity: 11 releases in 2026 (4.8.1 in March to 4.15.0 on 2026-11-05), 132 merged pull requests
   and 15 issues opened, 17 closed, in the last twelve months; last commit 2026-12-03.

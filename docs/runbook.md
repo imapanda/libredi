@@ -187,7 +187,8 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Do**: fix the cause (the limit of the endpoint or of the partner, the flow that is missing), then
   give the file back: [files that keep failing](connectors.md#files-that-keep-failing) says where
   each kind of endpoint puts it; `in/.rejected/` of the user for the SFTP gateway; the error mailbox
-  for a mail. Or ask the partner for another file.
+  for a mail; `set-aside/` for [AS2](as2-gateway.md#a-file-set-aside). Or ask the partner for another
+  file.
 - **Resolved when**: no file was set aside for a day. It does not know whether they were handled.
 
 ### LibrediMailsRefused
@@ -312,7 +313,8 @@ names the endpoint and its environment, as `connectors.json` does.
 - **Confirm**: `docker compose ps as2-gateway`, then its log and the connectors'.
 - **Do**:
   - `to_send`: the gateway is down or not healthy; its health check says why (a disk nearly full,
-    outcomes it cannot write). It starts again by itself after a crash.
+    outcomes it cannot write). It starts again by itself after a crash. A partner that is slow to
+    answer does not set this alert off: its files wait their turn.
   - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota):
     the connectors' log has the code.
 - **Resolved when**: the folders are empty again.
