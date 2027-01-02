@@ -29,13 +29,15 @@ type Key struct {
 
 // Store keeps the failures and the quarantine of the files of the source endpoints.
 type Store interface {
-	// Quarantined reports whether this version of the file is set aside and not released.
+	// Quarantined reports whether this version of the file is set aside, left in place and not
+	// released. One that was moved aside is not: back at its source, it was put there to be tried again.
 	Quarantined(ctx context.Context, k Key) (bool, error)
-	// QuarantinedOf returns, in one read, whether each version of a file of the endpoint is set
-	// aside and not released: a poll asks once, however many files it lists.
+	// QuarantinedOf returns, in one read, what Quarantined says of each version of a file of the
+	// endpoint: a poll asks once, however many files it lists.
 	QuarantinedOf(ctx context.Context, endpoint string) (func(Key) bool, error)
 	// Failed records one more failure in a row of the file, with the code of its cause, and
-	// returns how many in a row it has now. A file a person released starts again from one.
+	// returns how many in a row it has now. A file a person released, or put back where it was moved
+	// from, starts again from one.
 	Failed(ctx context.Context, k Key, code string) (int, error)
 	// Quarantine records the file as set aside, with the code of its last failure and where it
 	// went (empty: left in place).
@@ -59,6 +61,9 @@ type entry struct {
 	last        time.Time // of the last failure
 }
 
+// skipped says that the file is at its source and not to be offered.
+func (e *entry) skipped() bool { return e.quarantined && !e.released && e.where == "" }
+
 func (m *Memory) get(k Key) *entry {
 	k.ModTime = k.ModTime.UTC().Round(0)
 	if m.files == nil {
@@ -78,7 +83,7 @@ func (m *Memory) Quarantined(_ context.Context, k Key) (bool, error) {
 	defer m.mu.Unlock()
 	k.ModTime = k.ModTime.UTC().Round(0)
 	e := m.files[k]
-	return e != nil && e.quarantined && !e.released, nil
+	return e != nil && e.skipped(), nil
 }
 
 // QuarantinedOf implements Store.
@@ -87,7 +92,7 @@ func (m *Memory) QuarantinedOf(_ context.Context, endpoint string) (func(Key) bo
 	defer m.mu.Unlock()
 	set := map[Key]bool{}
 	for k, e := range m.files {
-		if k.Endpoint == endpoint && e.quarantined && !e.released {
+		if k.Endpoint == endpoint && e.skipped() {
 			set[k] = true
 		}
 	}
@@ -102,7 +107,7 @@ func (m *Memory) Failed(_ context.Context, k Key, code string) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.get(k)
-	if e.released { // released, then failing again: counted from scratch
+	if e.quarantined && !e.skipped() { // released or put back, then failing again: counted from scratch
 		e.failures, e.quarantined, e.released, e.where = 0, false, false, ""
 	}
 	e.failures++

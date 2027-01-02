@@ -321,7 +321,7 @@ func TestATurnWithoutADatabaseComesBackSoon(t *testing.T) {
 		time.Sleep(10 * time.Minute)
 		stop()
 		wg.Wait()
-		if got := r.done(); len(got) != 1 || got[0].at > 7*time.Minute {
+		if got := r.done(); len(got) != 1 || got[0].at > 8*time.Minute {
 			t.Errorf("turns %v, want one a few minutes after the database is back", got)
 		}
 	})

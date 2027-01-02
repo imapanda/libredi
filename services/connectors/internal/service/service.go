@@ -523,7 +523,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}

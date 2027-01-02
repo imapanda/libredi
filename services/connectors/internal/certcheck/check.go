@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -182,10 +183,22 @@ func (c *Checker) untrusted(t Target, refused bool) {
 	c.Untrusted.Set(v, t.Endpoint, c.env(t))
 }
 
-// CheckOnce probes every target under the lease "certcheck", so one replica checks at a
-// time. A target that cannot be reached is logged, not alerted: its polls already fail.
+// leaseKey names the lease of the check of every target. Two deployments that share a database, one per
+// environment, check each its own endpoints: with one lease, the second to start could find it taken at
+// every interval (#910).
+func (c *Checker) leaseKey() string {
+	var environments []string
+	for _, t := range c.Targets {
+		environments = append(environments, c.env(t))
+	}
+	slices.Sort(environments)
+	return "certcheck:" + strings.Join(slices.Compact(environments), "+")
+}
+
+// CheckOnce probes every target under a lease, so one replica checks at a time. A target that cannot
+// be reached is logged, not alerted: its polls already fail.
 func (c *Checker) CheckOnce(ctx context.Context) error {
-	return lease.Hold(ctx, c.Leases, "certcheck", c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+	return lease.Hold(ctx, c.Leases, c.leaseKey(), c.Owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
 		var errs []error
 		for _, t := range c.Targets {
 			if err := c.check(ctx, t); err != nil {

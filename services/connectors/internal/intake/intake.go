@@ -198,7 +198,10 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	file := api.ArchivedFile{
 		Environment: f.Environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
-		EndpointId: &f.EndpointID, RemoteName: &f.RemoteName,
+		EndpointId: &f.EndpointID,
+	}
+	if f.RemoteName != "" { // a part of a mail may have none, and the api refuses an empty one
+		file.RemoteName = &f.RemoteName
 	}
 	if f.PartnerID != "" {
 		file.PartnerId = &f.PartnerID

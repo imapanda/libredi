@@ -273,11 +273,11 @@ endpoint.
   WHERE endpoint = '<endpoint>' AND name = '<file name>' AND quarantined_at IS NOT NULL;
   ```
 
-  `endpoint` is the environment and the name of an SFTP, FTP or IMAP endpoint
-  (`production/acme-sftp`), the name of a drop folder's endpoint, or the folder of a drop folder
-  without a name. A file moved aside is released by moving it back. A name PostgreSQL cannot hold
-  (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the name: no file name holds a
-  `/`.
+  `endpoint` is the environment and the name of the endpoint (`production/acme-sftp`). A name
+  PostgreSQL cannot hold (not UTF-8, or over 1,024 characters) is kept as `/sha256:<hex>` of the
+  name: no file name holds a `/`.
+- **Releasing a file moved aside:** move it back to where it was, under the name it had. It is taken
+  at the next polls, and counted from scratch too.
 - **Retention:** the failures of a file not set aside go after 30 days without a new one, and a
   file set aside is forgotten after 90 days: still at its source then, it is tried again. An
   endpoint keeps 10,000 rows at most, the oldest go first. A poll reads the files set aside
