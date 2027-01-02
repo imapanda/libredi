@@ -31,7 +31,12 @@ import {
 } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
-import { type ConfigurationService, PromotionRefused, secretsOfTheConnectors } from "./service.ts";
+import {
+  ConfigurationError,
+  type ConfigurationService,
+  PromotionRefused,
+  secretsOfTheConnectors,
+} from "./service.ts";
 
 const iso = (date: Date) => date.toISOString();
 const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) => ({

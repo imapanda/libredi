@@ -47,7 +47,8 @@ function eachText(
   change: (text: string, there: string | undefined) => string,
   depth = 0,
 ): unknown {
-  if (typeof value === "string") return change(value, typeof other === "string" ? other : undefined);
+  if (typeof value === "string")
+    return change(value, typeof other === "string" ? other : undefined);
   if (value === null || typeof value !== "object" || depth > 32) return value;
   const at = (name: string | number): unknown =>
     other !== null && typeof other === "object" && Object.hasOwn(other, name)

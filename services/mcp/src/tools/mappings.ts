@@ -22,9 +22,9 @@ import {
   say,
   searched,
   startInput,
-  testEnvironment,
   TEXT_PART,
   type Toolbox,
+  testEnvironment,
 } from "../tool.ts";
 import { draftProblems, fieldsOf, tableChanges } from "./review.ts";
 

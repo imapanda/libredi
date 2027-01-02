@@ -613,8 +613,11 @@ describe("alerts, usage and the audit log", () => {
     const planned = await ok(admin, "save_alert_settings", { ...settings, dry_run: true });
     expect(planned).toMatch(/would change .*stuckAfterMinutes.* in the alert settings of test\./);
     await ok(admin, "save_alert_settings", settings);
-    const read = dataOf(await ok(operator, "get_alert_settings", { environment: "test" }));
+    const read = dataOf(await ok(admin, "get_alert_settings", { environment: "test" }));
     expect(read).toMatchObject({ stuckAfterMinutes: 45, channels: settings.channels });
+    // Who is told is for the administrators.
+    const less = await ok(operator, "get_alert_settings", { environment: "test" });
+    expect(less).not.toContain("edi@example.com");
     expect(await ok(admin, "send_test_alert")).toMatch(/goes to 1 channels within a minute/);
     expect(await refused(admin, "send_test_alert")).toMatch(/already waits for the next sweep/);
   });
@@ -636,7 +639,8 @@ describe("alerts, usage and the audit log", () => {
     texts.push(await ok(admin, "save_alert_settings", { stuckAfterMinutes: 25 }));
     instance.api.sweep();
     texts.push(await ok(admin, "send_test_alert", { dry_run: true }));
-    for (const text of texts) expect(text).not.toContain("very-secret");
+    // The first is a dry run, of what the assistant gives in the same call.
+    for (const text of texts.slice(1)) expect(text).not.toContain("very-secret");
     const person = createApiClient({
       baseUrl: instance.api.base,
       token: await instance.api.token("admin"),

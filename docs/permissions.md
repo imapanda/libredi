@@ -135,6 +135,9 @@ calls, and the api records each call in its audit log under that token.
   connectors; to save the first alert settings, or the address of the console they link to. An
   operation that changes something is open to an assistant only when the contract says so
   (`x-libredi-assistant`, the last column of the table above); a new one is closed until it does.
+- **Addresses are masked for an assistant's token too**: of the addresses in the settings of an
+  endpoint and of the webhook of an alert, it reads where they go, whatever its role. Given back as it
+  was read, and where it was read, an address is kept; anywhere else it is refused.
 - **A tool calls the operations it declares**: it gets an API client that has the operations of
   `services/mcp/src/permissions.ts` and nothing else, however its code reaches them.
   `services/mcp/src/access.test.ts` calls every tool against the api with every role and set of

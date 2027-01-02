@@ -95,7 +95,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `test_endpoint` | Test the connection to an endpoint, in test | **`id`**, `environment`, `write`, `dry_run` |
 | `read_reference` | Read how a mapping is written | `topic` |
 | `list_mappings` | List mappings | `text`, `start`, `limit` |
-| `list_mapping_versions` | List the versions of a mapping | **`mappingId`**, `start`, `limit` |
+| `list_mapping_versions` | List the versions of a mapping | **`mappingId`**, `limit`, `cursor` |
 | `get_mapping_version` | Read a version of a mapping | **`mappingId`**, **`version`**, `start` |
 | `create_mapping` | Create a mapping | **`name`**, `dry_run` |
 | `create_mapping_version` | Draft a new version of a mapping | **`mappingId`**, **`document`**, `dry_run` |

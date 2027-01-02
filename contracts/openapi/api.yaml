@@ -363,7 +363,8 @@ paths:
       description: |
         The settings of an endpoint hold no secret: they name them by reference. An address in
         them (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an
-        admin only; the other roles read where it goes (`https://host/…`).
+        admin only; the other roles, and an assistant whatever its role, read where it goes
+        (`https://host/…`). An assistant gives it back so, where it read it, to keep it.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -1714,7 +1715,9 @@ paths:
         returned: each channel names the endpoint of the connectors that holds it. The whole
         address of a webhook, whose path is often its credential, and those of the people an email
         goes to are returned to an admin only; the other roles read where it goes
-        (`https://host/…`, `…@domain`). Before anything is saved, the
+        (`https://host/…`, `…@domain`). An assistant that is an admin reads the emails, and of a
+        webhook where it goes with a digest (`https://host/…#0123456789ab`), which keeps the address
+        when it is given back. Before anything is saved, the
         defaults are returned (alerts on failed messages, no channel) with `savedAt` null: the
         worker then alerts from its file, `alerts/alerts.json` of the configuration folder
         (docs/operations.md, Alerts). The list of incidents uses these thresholds.

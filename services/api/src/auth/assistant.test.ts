@@ -297,7 +297,8 @@ describe("the addresses a token made for an assistant reads (#149)", () => {
       expect((await call(person, "PUT", at, settings)).json().channels).toEqual(hooks);
       const read = (await call(assistant, "GET", at)).json();
       const urls = read.channels.map((channel: { url: string }) => channel.url);
-      for (const url of urls) expect(url).toMatch(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/);
+      for (const url of urls)
+        expect(url).toMatch(/^https:\/\/hooks\.example\.com\/…#[0-9a-f]{12}$/);
       expect(new Set(urls).size).toBe(2);
       if (environment === "production") continue;
       const { environment: _, savedAt: __, ...given } = read;
