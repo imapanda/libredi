@@ -15,6 +15,46 @@ import {
  * role of a service (SET ROLE), as a login role of that service would.
  */
 
+/** What the api's role may write in the schemas of the services, and the code that does. */
+const API_WRITES = [
+  // services/api/src/storage/alerts.ts
+  "alert_acknowledgements INSERT all",
+  "alert_settings INSERT all",
+  "alert_settings UPDATE all",
+  "alert_tests INSERT all",
+  "alert_tests UPDATE all",
+  // postgres.ts, the intake
+  "archive_objects INSERT sha256 size",
+  // audit.ts: neither the id nor the time, which are the database's
+  "audit_log INSERT action actor actor_kind details entity_id entity_type environment_id",
+  // endpoint-secrets.ts: a value is written through api.put_endpoint_secret
+  "endpoint_secrets DELETE all",
+  // configuration.ts
+  "endpoints INSERT all",
+  "endpoints UPDATE enabled kind name partner_id settings updated_at",
+  "flow_mappings DELETE all",
+  "flow_mappings INSERT all",
+  "flows INSERT all",
+  "flows UPDATE all",
+  "mapping_versions INSERT all",
+  "mapping_versions UPDATE all",
+  "mappings INSERT all",
+  "mappings UPDATE name",
+  // postgres.ts, the intake: a message is recorded once, its state is the worker's
+  "messages INSERT direction duplicate_of endpoint_id environment_id file_name file_sha256 flow_id id idempotency_key partner_id received_at state",
+  // configuration.ts
+  "partner_identifiers DELETE all",
+  "partner_identifiers INSERT all",
+  "partners INSERT all",
+  "partners UPDATE active name updated_at",
+  // specifications.ts
+  "specifications DELETE all",
+  "specifications INSERT all",
+  // packages/db/src/stores/tokens.ts
+  "tokens INSERT all",
+  "tokens UPDATE revoked_at",
+];
+
 const sha = (text: string): Buffer => createHash("sha256").update(text).digest();
 
 describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
@@ -263,13 +303,70 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         ["received", "parsed"],
         ["parsed", "validated"],
         ["validated", "mapped"],
+        ["mapped", "delivered"],
       ]) {
         await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [id, from, to]);
       }
       const after = await counts();
       await client.query("ROLLBACK");
-      expect(Number(after?.updated) - Number(before?.updated)).toBe(3);
-      expect(Number(after?.hot) - Number(before?.hot)).toBe(3);
+      expect(Number(after?.updated) - Number(before?.updated)).toBe(4);
+      expect(Number(after?.hot) - Number(before?.hot)).toBe(4);
+    });
+
+    it("keeps the messages in progress apart, from their reception to their last step", async () => {
+      const inProgress = async (id: string) =>
+        (await client.query("SELECT FROM api.messages_in_progress WHERE message_id = $1", [id]))
+          .rowCount === 1;
+      const delivered = await message("progress, delivered");
+      expect(await inProgress(delivered)).toBe(true);
+      for (const [from, to, still] of [
+        ["received", "parsed", true],
+        ["parsed", "validated", true],
+        ["validated", "mapped", true],
+        ["mapped", "delivered", false],
+        ["delivered", "acknowledged", false],
+      ] as const) {
+        await client.query("SELECT api.record_transition($1, $2, $3, 'worker')", [
+          delivered,
+          from,
+          to,
+        ]);
+        expect(await inProgress(delivered), to).toBe(still);
+      }
+      const failed = await message("progress, failed");
+      await client.query(
+        "SELECT api.record_transition($1, 'received', 'failed', 'worker', NULL, NULL, NULL, $2)",
+        [failed, { code: "X" }],
+      );
+      expect(await inProgress(failed)).toBe(false);
+      // A copy is never in progress, and a message that retention removes leaves nothing.
+      const removed = await message("progress, removed");
+      const { rows } = await client.query<{ id: string }>(
+        `INSERT INTO api.messages (environment_id, direction, state, duplicate_of)
+          VALUES ($1, 'inbound', 'duplicate', $2) RETURNING id`,
+        [environment, delivered],
+      );
+      expect(await inProgress(rows[0]?.id as string)).toBe(false);
+      await client.query("DELETE FROM api.messages WHERE id = $1", [removed]);
+      expect(await inProgress(removed)).toBe(false);
+      // The api reads the list, and only the triggers write it.
+      expect(await as("libredi_api", "SELECT * FROM api.messages_in_progress")).toBeNull();
+      expect(await as("libredi_api", "DELETE FROM api.messages_in_progress")).toBe("42501");
+      expect(await as("libredi_worker", "SELECT * FROM api.messages_in_progress")).toBe("42501");
+    });
+
+    it("gives an error to a failure recorded without one, and to nothing else", async () => {
+      const id = await message("failing without a word");
+      await client.query("SELECT api.record_transition($1, 'received', 'failed', 'worker')", [id]);
+      const { rows } = await client.query("SELECT error FROM api.messages WHERE id = $1", [id]);
+      expect(rows[0]?.error).toMatchObject({ code: "UNKNOWN" });
+      // The index of the failed messages relies on it.
+      for (const sql of [
+        "UPDATE api.messages SET error = NULL WHERE id = $1",
+        "UPDATE api.messages SET state = 'delivered' WHERE id = $1",
+      ]) {
+        expect(await as("libredi_owner", sql, [id])).toBe("23514");
+      }
     });
 
     it("refuses a move the lifecycle does not have, and a message no longer in the state given", async () => {
@@ -354,7 +451,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
 
     it("lets the api change a state only through the function, and never the audit log", async () => {
       expect(await as("libredi_api", "UPDATE api.messages SET state = 'failed'")).toBe("42501");
-      expect(await as("libredi_api", "UPDATE api.messages SET flow_id = NULL")).toBeNull();
+      expect(await as("libredi_api", "UPDATE api.messages SET flow_id = NULL")).toBe("42501");
       expect(
         await as(
           "libredi_api",
@@ -379,7 +476,59 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_api", "UPDATE api.reference_counters SET next_value = 1")).toBe(
         "42501",
       );
-      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBeNull();
+      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBe("42501");
+    });
+
+    it("lets the api add to the audit log in the name of a token, never of a service nor at a time of its choice", async () => {
+      const add = (columns: string, values: string) =>
+        as(
+          "libredi_api",
+          `INSERT INTO api.audit_log (${columns}, actor, action, entity_type, entity_id)
+            VALUES (${values}, 'x', 'flow.update', 'flow', '1') RETURNING id`,
+        );
+      expect(await add("actor_kind", "'token'")).toBeNull();
+      // What the triggers and the functions of the schema record, as its owner.
+      expect(await add("actor_kind", "'service'")).toBe("42501");
+      expect(await add("actor_kind, at", "'token', '2020-01-01'")).toBe("42501");
+      expect(
+        await as(
+          "libredi_api",
+          `INSERT INTO api.audit_log (id, actor_kind, actor, action, entity_type, entity_id)
+            OVERRIDING SYSTEM VALUE VALUES (1, 'token', 'x', 'flow.update', 'flow', '1')`,
+        ),
+      ).toBe("42501");
+    });
+
+    it("gives the api the rights its code uses, and no other", async () => {
+      // A right added here names the code that needs it; one that no code uses fails the test.
+      const { rows } = await client.query<{ name: string; right: string; columns: string }>(
+        `SELECT c.relname AS name, r.priv AS right,
+            CASE WHEN has_table_privilege('libredi_api', c.oid, r.priv) THEN 'all' ELSE (
+              SELECT string_agg(a.attname, ' ' ORDER BY a.attname COLLATE "C") FROM pg_attribute a
+              WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                AND r.priv IN ('INSERT', 'UPDATE')
+                AND has_column_privilege('libredi_api', c.oid, a.attnum, r.priv)) END AS columns
+          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('TRIGGER')) r (priv)
+          WHERE n.nspname IN ('api', 'worker', 'connectors') AND c.relkind IN ('r', 'p', 'v')
+          ORDER BY c.relname COLLATE "C", r.priv COLLATE "C"`,
+      );
+      const writes = rows
+        .filter((row) => row.columns !== null)
+        .map((row) => `${row.name} ${row.right} ${row.columns}`);
+      expect(writes).toEqual(API_WRITES);
+      // What it may also do through functions that run as their owner.
+      const functions = await client.query<{ name: string }>(
+        `SELECT p.proname AS name FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname IN ('api', 'worker', 'connectors') AND p.prosecdef
+            AND has_function_privilege('libredi_api', p.oid, 'EXECUTE')
+          ORDER BY p.proname COLLATE "C"`,
+      );
+      expect(functions.rows.map((row) => row.name)).toEqual([
+        "put_endpoint_secret",
+        "replay_message",
+        "set_legal_hold",
+      ]);
     });
 
     it("keeps every service out of the schemas of the others, and of public", async () => {
