@@ -382,22 +382,34 @@ func (w patientWriter) Close() error {
 
 func (s *sftpSession) List(dir string) ([]Entry, error) {
 	defer s.within(transferLimit)()
-	// ReadDir holds every entry the server sends.
-	s.conn.Allow(replies.Listing)
-	infos, err := s.c.ReadDir(dir)
+	// ReadDir holds every entry the server sends. Once there are enough, it asks for no more, and
+	// gives those it has.
+	enough, cut := context.WithCancel(context.Background())
+	defer cut()
+	s.conn.AllowUntil(replies.Listing, replies.ListingHard, cut)
+	infos, err := s.c.ReadDirContext(enough, dir)
 	s.conn.Allow(replies.Unlimited)
-	if s.conn.Exceeded() || len(infos) > replies.Entries {
-		return nil, fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
+	if s.conn.Exceeded() {
+		return nil, errListing
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		return nil, err
+	}
+	if len(infos) > replies.Entries {
+		infos, err = infos[:replies.Entries], context.Canceled
 	}
 	entries := make([]Entry, 0, len(infos))
 	for _, fi := range infos {
 		entries = append(entries, entryOf(fi))
 	}
+	if err != nil {
+		return entries, errListing
+	}
 	return entries, nil
 }
+
+// errListing is the error of a listing that was cut (Session.List).
+var errListing = fmt.Errorf("listing: %w (%d MiB or %d entries)", replies.ErrTooLong, replies.Listing>>20, replies.Entries)
 
 func entryOf(fi os.FileInfo) Entry {
 	return Entry{Name: fi.Name(), Size: fi.Size(), ModTime: fi.ModTime(), Dir: !fi.Mode().IsRegular()}

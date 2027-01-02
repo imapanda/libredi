@@ -19,6 +19,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -99,6 +100,59 @@ func TestABacklogIsNotListedForEveryPoll(t *testing.T) {
 			t.Errorf("once the folder is empty: the next poll comes after %v", wait)
 		}
 	}
+}
+
+// #793: a folder with more files than a listing may hold is taken all the same, its first files first.
+func TestAFolderOverTheLimitOfAListingGoesDown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string]string{"/out/00-sub.txt": "not a file to take"}
+		for i := range 100 {
+			files[fmt.Sprintf("/out/po-%03d.edi", i)] = "UNB+UNOA:3+1'"
+		}
+		c := &cutLists{fake: newFake(files), most: 30}
+		var delivered []Received
+		p := fakePoller(c.fake, &delivered)
+		p.Dial = func(context.Context) (Session, error) { return c, nil }
+		p.TakeUnstable, p.Pattern, p.MaxFiles = false, "*.edi", 10
+		var told []int
+		p.Cut = func(entries int) { told = append(told, entries) }
+		polls := 0
+		for ; len(delivered) < 100 && polls < 50; polls++ {
+			if _, err := p.PollOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Second)
+		}
+		if len(delivered) != 100 {
+			t.Fatalf("%d files of 100 taken in %d polls", len(delivered), polls)
+		}
+		if !slices.Equal(told, []int{30}) {
+			t.Errorf("told of %v, want the 30 entries once", told)
+		}
+		// Too many that are not files to take: the folder would never go down by itself.
+		for i := range 40 {
+			c.files[fmt.Sprintf("/out/log-%d.txt", i)] = "x"
+		}
+		time.Sleep(time.Hour)
+		if _, err := p.PollOnce(t.Context()); !errors.Is(err, replies.ErrTooLong) {
+			t.Errorf("a folder whose first entries are not to take: %v, want %v", err, replies.ErrTooLong)
+		}
+	})
+}
+
+// cutLists gives the first entries of a folder, in the order of their names.
+type cutLists struct {
+	*fake
+	most int
+}
+
+func (c *cutLists) List(dir string) ([]Entry, error) {
+	entries, err := c.fake.List(dir)
+	slices.SortFunc(entries, func(a, b Entry) int { return strings.Compare(a.Name, b.Name) })
+	if len(entries) > c.most {
+		return entries[:c.most], errListing
+	}
+	return entries, err
 }
 
 // The files a poll did not get to are listed again after a minute; and one that changed or went since

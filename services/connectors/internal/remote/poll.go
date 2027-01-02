@@ -16,6 +16,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/quarantine"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/steady"
 )
@@ -83,6 +84,10 @@ type Poller struct {
 	// it is never taken: once for each, with its name, and how many there are at each listing.
 	Changing func(name string, files int)
 
+	// Cut, when set, is told of a folder whose listing is longer than the connectors read, once until it
+	// is whole again, with how many entries were read: the files after them come as those are taken.
+	Cut func(entries int)
+
 	// RefusedPause, when set, is how long every replica leaves the endpoint alone once it refused the login, or
 	// this poller for another reason that trying again could make worse: Run goes on after it, where it
 	// ends without.
@@ -100,6 +105,7 @@ type Poller struct {
 	stopped  map[string]bool  // the files earlier polls stopped at: they go last
 	changing steady.Files     // the files that differ from one listing to the next
 	next     string           // the poll that took MaxFiles files stopped after this name
+	cut      bool             // the last listing was
 	rest     []Entry          // the files it left, as it listed them at listed
 	listed   time.Time
 }
@@ -290,7 +296,9 @@ func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []er
 		return rest, nil, nil
 	}
 	entries, err := s.List(p.Dir)
-	if err != nil {
+	// The first files of a folder with too many are taken: it goes down, and the others come (#793).
+	cut := errors.Is(err, replies.ErrTooLong) && len(entries) > 0
+	if err != nil && !cut {
 		return nil, nil, fmt.Errorf("list %s: %w", p.Dir, err)
 	}
 	p.listed = time.Now()
@@ -325,6 +333,7 @@ func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []er
 	p.tooLarge = make(map[string]Entry)
 	p.longer = make(map[string]Entry)
 	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per listing
+	writing := 0
 	for _, e := range entries {
 		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
 			continue // directories, odd names and hidden or in-progress uploads
@@ -337,6 +346,7 @@ func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []er
 			if ok && p.changing.Changed(e.Name, p.listed) && p.Changing != nil {
 				p.Changing(e.Name, p.changing.Told())
 			}
+			writing++
 			continue // new or still changing: look again next poll
 		}
 		if p.MaxSize > 0 && e.Size > p.MaxSize {
@@ -362,6 +372,14 @@ func (p *Poller) files(ctx context.Context, s Session) (files []Entry, errs []er
 	if p.Changing != nil {
 		p.Changing("", p.changing.Told())
 	}
+	if cut && len(files)+writing == 0 { // and it would never go down
+		p.cut = false
+		return nil, nil, errors.Join(append(errs, fmt.Errorf("list %s: %w, and none of the first %d is a file to take", p.Dir, err, len(entries)))...)
+	}
+	if cut && !p.cut && p.Cut != nil {
+		p.Cut(len(entries))
+	}
+	p.cut = cut
 	return files, errs, nil
 }
 

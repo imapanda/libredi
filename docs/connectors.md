@@ -105,11 +105,13 @@ What a server answers is limited too, apart from the content of files, because i
 memory:
 
 - 1 MiB for the reply to a command or a greeting;
-- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
-  longer one fails the poll, or the connection test, and the folder needs sorting out at its
-  source: move the files already processed elsewhere (`poll.moveTo`).
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. Of a
+  longer one, the first files are taken, and the others as the folder goes down, a minute later for
+  each listing; the log says so once. When none of its first files is one to take, because they have
+  other names than the `pattern` or were set aside, the poll fails, and the folder needs sorting out
+  at its source.
 
-The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
+The logs, and the connection test for any folder over the limit, say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
 deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
@@ -643,8 +645,8 @@ service restarted; this check then reads the key the server presents and alerts 
   again. No goroutine stays stuck on the dead connection.
 - **A poll is bounded three times:**
   - by `PollTimeout` (10 minutes);
-  - by what a server may answer: 4 MiB and 50,000 entries for the listing of the folder
-    (`ANSWER_TOO_LONG`, [above](#in-compose));
+  - by what is read of the listing of the folder: 4 MiB and 50,000 entries
+    ([above](#in-compose));
   - by 500 files at most (`remote.DefaultMaxFiles`). A folder of 10,000 files is taken over 20
     polls, each short, a second apart rather than an interval. Each poll starts after the last
     file the one before took, so names that sort first do not keep the others waiting. The

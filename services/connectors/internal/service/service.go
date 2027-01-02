@@ -452,6 +452,10 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			s.log.Debug("a file changes at every poll of its endpoint", "endpoint", e.Name, "environment", env, "remoteName", name)
 		}
 	}
+	cut := func(entries int) {
+		s.log.Warn("the folder of an endpoint holds more than one listing may: its first files are taken, then the others",
+			"endpoint", e.Name, "environment", env, "listed", entries)
+	}
 	onError := func(err error) {
 		counted.failed()
 		if retry.IsPermanent(err) {
@@ -480,7 +484,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			poller := &remote.Poller{Endpoint: senderKey(env, e.Name), Dial: dial, Dir: p.Dir, Pattern: p.Pattern, MoveTo: p.MoveTo,
 				Archive: archive.Limit(s.archive, e.MaxFile()), MaxSize: e.MaxFile(), TooLarge: tooLarge,
 				Quarantine: setAside, QuarantineDir: p.QuarantineDir,
-				Leases: leaser, Owner: owner, Polled: counted.polled, Changing: changing, RefusedPause: refusedPause,
+				Leases: leaser, Owner: owner, Polled: counted.polled, Changing: changing, Cut: cut, RefusedPause: refusedPause,
 				Deliver: func(ctx context.Context, r remote.Received) error {
 					return received(ctx, receivedFile{r.RemotePath, writtenAt(r.ModTime), r.Ref, r.Size})
 				}}

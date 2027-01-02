@@ -44,6 +44,8 @@ type Entry struct {
 // The Close of a reader returned by Open reports whether the transfer was complete: a
 // reader may end with io.EOF on a cut connection, and only Close tells (FTP 226 or 426).
 type Session interface {
+	// List gives the entries of a folder. With replies.ErrTooLong, it gives the first ones of a listing
+	// longer than the connectors read, unless there are none, and the session goes on.
 	List(dir string) ([]Entry, error)
 	Stat(p string) (Entry, error)
 	Open(p string) (io.ReadCloser, error)
