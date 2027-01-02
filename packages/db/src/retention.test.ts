@@ -74,6 +74,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a retention sweep", () => {
     // The worker knows them for replays still, which answer the partner nothing.
     const read = await pool.query("SELECT replay_of FROM api.worker_message($1)", [replays[0]]);
     expect(read.rows[0]?.replay_of).toBe(replays[0]);
+    // Nothing is left that tells how the original was read: the worker takes it as answered (#606).
+    const earlier = await pool.query("SELECT * FROM api.worker_earlier_readings($1)", [replays[0]]);
+    expect(earlier.rows).toEqual([]);
     // Their interchanges stay those of a replay when they change.
     const after = await pool.query(
       "UPDATE api.interchanges SET position = 8 WHERE id = $1 RETURNING replay",
