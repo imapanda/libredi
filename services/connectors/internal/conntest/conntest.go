@@ -77,6 +77,7 @@ var messages = map[string]string{
 	replies.Code:            "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
 	"WRITE_FAILED":          "A test file could not be written and removed.",
 	"SESSION_REFUSED":       "The server answers, and refuses the session.",
+	"SHADOW_MODE":           "This installation is in shadow mode: it reaches no endpoint, and writes to none.",
 }
 
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
@@ -110,6 +111,9 @@ type Tester struct {
 	// (CheckConfigured, which alone sets it): the files and variables they name are read as the
 	// transfers read them.
 	trusted bool
+	// Shadow is the shadow mode of the service (docs/pilot.md): a test reaches no server, and writes
+	// no file into a folder.
+	Shadow bool
 }
 
 // run collects the steps of one test.
@@ -169,6 +173,11 @@ func (t *Tester) Run(ctx context.Context, req Request) (Result, error) {
 	defer cancel()
 	r := &run{ctx: ctx, start: time.Now()}
 	var err error
+	if t.Shadow && req.Kind != "local-folder" {
+		// Every kind but the one that reaches no server, before a name is resolved or a secret read.
+		r.step("dns", func(*Step) string { return "SHADOW_MODE" })
+		return r.result(), nil
+	}
 	switch req.Kind {
 	case "sftp-remote":
 		err = t.sftp(r, req)
@@ -335,6 +344,9 @@ func (t *Tester) folder(r *run, req Request) error {
 	}
 	if ok && req.Write {
 		r.step("write", func(*Step) string {
+			if t.Shadow {
+				return "SHADOW_MODE"
+			}
 			name := testName()
 			f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 			if err != nil {
