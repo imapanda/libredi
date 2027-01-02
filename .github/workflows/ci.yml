@@ -237,6 +237,12 @@ jobs:
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
+              # Its tests drive the real api, with the contracts of a mapping and a flow.
+              - 'contracts/erp-formats/**'
+              - 'contracts/flow/**'
+              - 'contracts/mapping/**'
+              - 'examples/onboarding/**'
+              - 'services/api/**'
               - 'services/mcp/**'
             web:
               - *ts-shared
@@ -246,6 +252,7 @@ jobs:
               - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
+              - 'contracts/archive/**'
               - 'contracts/jobs/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
@@ -255,6 +262,11 @@ jobs:
               - 'services/connectors/**'
               - 'infra/postgres/**'
               - 'tools/codegen/**'
+              # The gateway of scripts/test-sftp-intake.sh: its settings, its rules and what sets it up.
+              - 'compose.yaml'
+              - 'infra/sftpgo/**'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/test-sftp-intake.sh'
             as2-partner:
               - '.github/workflows/ci.yml'
               - 'tools/as2-partner/**'
@@ -303,6 +315,8 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
@@ -311,13 +325,15 @@ jobs:
               # The tests of the worker and the api on PostgreSQL run there too.
               - 'services/worker/**'
               - 'services/api/**'
-            # What the engine's fuzzing reads or runs on: the engine, its samples and registries.
+            # What the fuzzing of the engines reads or runs on: the engines, their samples and registries.
             fuzz:
               - '.github/workflows/ci.yml'
               - '.nvmrc'
               - 'pnpm-lock.yaml'
               - 'packages/edifact/**'
               - 'samples/edifact/**'
+              - 'packages/x12/**'
+              - 'samples/x12/**'
               - 'contracts/registry/**'
               - 'contracts/overrides/**'
             # The invoices of packages/einvoice against the official EN 16931 rules.
@@ -401,7 +417,7 @@ jobs:
       - name: The pages of docs/ that tests of the services keep
         run: |
           pnpm --filter @libredi/api exec vitest run src/limits-doc.test.ts src/permissions.test.ts
-          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts
+          pnpm --filter @libredi/mcp exec vitest run src/permissions.test.ts src/docs.test.ts
           pnpm --filter @libredi/web exec vitest run src/features/errors/catalogue.test.ts
       - name: The API types and client regenerate to what is committed
         run: |
@@ -420,7 +436,7 @@ jobs:
   # can be repeated with the seed in the log; the number of runs is fixed, so the time is bounded.
   # See docs/performance.md.
   fuzz:
-    name: Fuzzing (EDIFACT engine)
+    name: Fuzzing (EDIFACT and X12 engines)
     needs: changes
     if: needs.changes.outputs.fuzz == 'true'
     runs-on: ubuntu-latest
@@ -439,9 +455,12 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..."
-      - name: Fuzz the engine (the seed and the runs are in the report of a failure)
+      - run: pnpm install --frozen-lockfile --filter "@libredi/edifact..." --filter "@libredi/x12..."
+      # The seed and the runs are in the report of a failure.
+      - name: Fuzz the EDIFACT engine
         run: pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
+      - name: Fuzz the X12 engine
+        run: pnpm --filter @libredi/x12 exec vitest run src/fuzz.test.ts
 
   # The UBL and CII invoices of packages/einvoice, checked against the Schematron of the official
   # EN 16931 validation artefacts (#171). The table goes to the summary of the run.
@@ -641,6 +660,10 @@ jobs:
           LIBREDI_TEST_FTP_ADDR: 127.0.0.1:2121
           LIBREDI_TEST_SERVER_USER: ci-partner
           LIBREDI_TEST_SERVER_PASSWORD: not-a-real-password
+      # What an upload becomes on SFTPGo with its real rules, limits and accounts (#661, #660).
+      - name: The intake of the SFTP gateway, on SFTPGo
+        working-directory: .
+        run: scripts/test-sftp-intake.sh -race
       - name: The logs of the test servers, when a step failed
         if: failure()
         working-directory: .
@@ -785,7 +808,24 @@ jobs:
       # The reverse proxy, the container that faces the network: Caddy built from its sources.
       - name: Scan the reverse proxy image for known vulnerabilities
         run: scripts/scan-image.sh proxy
-      # Its limits (#396) on the same image: requests per address, bodies, slow clients, headers, HSTS.
+      # Our own module in it: the limit of connections (infra/caddy/connlimit).
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: infra/caddy/go.mod
+          cache: false
+      - name: Test the limit of connections of the reverse proxy
+        working-directory: infra/caddy
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Run gofmt on:"
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test -race -count=1 ./...
+      # Its limits (#396) on the same image: requests per address, connections, bodies, slow clients,
+      # headers, HSTS.
       - name: Check the limits of the reverse proxy
         run: scripts/check-proxy.sh
         env:

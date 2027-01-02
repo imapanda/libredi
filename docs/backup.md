@@ -27,9 +27,9 @@ clone of Libredi (no `.env` is needed: the image is built alone, not by Compose)
 ```bash
 docker build --quiet --tag libredi-postgres infra/postgres
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys" \
-  --entrypoint age-keygen "$image" -o /keys/libredi-backup.key
+  --entrypoint age-keygen libredi-postgres -o /keys/libredi-backup.key
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$PWD:/keys:ro" \
-  --entrypoint age-keygen "$image" -y /keys/libredi-backup.key >libredi-backup.pub
+  --entrypoint age-keygen libredi-postgres -y /keys/libredi-backup.key >libredi-backup.pub
 ```
 
 Without a clone, the published image of your release does the same: replace `libredi-postgres`
@@ -118,6 +118,20 @@ that `roles.sql` then holds the password verifiers of the login roles in the cle
 - **S3 archives** are not copied by the script: use the versioning or replication of the bucket.
 - **Off the machine.** Copy the folder to another machine or a bucket (it is encrypted, so any
   storage will do) and keep several generations, for example 7 daily and 4 weekly.
+
+### At volume
+
+The database of 332,000 messages, 1.7 GB with its indexes, measured with the limits of
+`compose.yaml` ([how](performance.md#the-database-at-a-year-of-production-2027-01-01)): the dump
+is 274 MB and takes 26 seconds; its restore takes 183 seconds, and 77 (one run each) when
+PostgreSQL has 256 MB instead of 64 to build indexes (`maintenance_work_mem`). A year of 2.2
+million messages is 9 GB, and nothing there was measured: count on times at least in proportion.
+
+- **The dump reads the tables whole, in one transaction.** The services go on meanwhile, but
+  PostgreSQL cannot forget the jobs done since it began, and each worker that takes a job reads past
+  them: back up at a quiet hour.
+- **The restore is one transaction too**, and more than half of it builds the indexes and checks the
+  foreign keys.
 
 ## Verify
 
@@ -237,9 +251,8 @@ Two ways, which work together:
   [node_exporter](https://github.com/prometheus/node_exporter)
   (`--collector.textfile.directory`), which the job `libredi-host` of
   [`prometheus.yml`](../infra/observability/prometheus/prometheus.yml) scrapes (its target is
-  `host.docker.internal:9100`: on Linux, give the Prometheus container
-  `extra_hosts: ["host.docker.internal:host-gateway"]`, or put the address of the machine). The
-  rules of
+  `node-exporter:9100`, that of [`compose.monitoring.yaml`](monitoring.md); put the address of your
+  own if you run one elsewhere). The rules of
   [`alerts.yml`](../infra/observability/prometheus/alerts.yml), tested by
   [`alerts.test.yml`](../infra/observability/prometheus/alerts.test.yml):
 
@@ -248,7 +261,7 @@ Two ways, which work together:
 | `LibrediStorageFilling` (warning) | A volume (`database`, `archive`, `backups`) is more than 80 % full for 15 minutes |
 | `LibrediStorageAlmostFull` (critical) | More than 90 % full for 5 minutes |
 | `LibrediStorageOutOfFiles` (warning) | More than 80 % of its files (inodes) used |
-| `LibrediStorageFillsWithinThreeDays` (warning) | Free space has fallen for six hours at a pace that fills it within three days (not for the backups, which fall every night) |
+| `LibrediStorageFillsWithinThreeDays` (warning) | A volume more than half full fills within three days at the pace of the last six hours and of the last day (not the backups, whose free space falls every night) |
 | `LibrediStorageNotChecked` (warning) | `check-storage.sh` has not measured every volume for 30 minutes, or never while node_exporter is scraped |
 | `LibrediBackupMissing` (critical) | No backup has succeeded for 26 hours, or none ever while node_exporter is scraped |
 | `LibrediBackupNotVerified` (warning) | No backup has been checked by `verify-backup.sh` for 8 days |

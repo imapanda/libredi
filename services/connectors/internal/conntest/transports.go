@@ -23,6 +23,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
 	"github.com/imapanda/libredi/services/connectors/internal/email"
 	"github.com/imapanda/libredi/services/connectors/internal/remote"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // tlsStep probes the certificate of target through a verified handshake.
@@ -30,6 +31,9 @@ func (r *run) tlsStep(target certcheck.Target, now time.Time) bool {
 	return r.step("tls", func(s *Step) string {
 		deadline, _ := r.ctx.Deadline()
 		f, err := certcheck.Probe(r.ctx, target, time.Until(deadline))
+		if errors.Is(err, replies.ErrTooLong) {
+			return replies.Code
+		}
 		if err != nil {
 			return timeoutOr(r.ctx, "TLS_FAILED")
 		}
@@ -359,6 +363,7 @@ func (t *Tester) mailbox(r *run, req Request) error {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
+		raw = r.limit(raw, replies.Reply)
 		if d, ok := r.ctx.Deadline(); ok {
 			_ = raw.SetDeadline(d)
 		}

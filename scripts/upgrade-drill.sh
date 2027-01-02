@@ -10,10 +10,10 @@
 # 1. The earlier version, in a worktree of its own, runs its own end-to-end test
 #    (scripts/e2e-compose.sh with E2E_KEEP): its stack stays up with the messages of #114 and #115.
 # 2. Its worker stops and the partner uploads one more order: its job waits in the queue.
-# 3. The upgrade: this checkout's images are built, the services that take files stop,
-#    scripts/backup.sh backs up (encrypted and signed, keys of this run), then
-#    `docker compose up` starts this version on the
-#    same volumes and archive; its migrate service applies the missing migrations.
+# 3. The upgrade: this checkout's images are built, its migrate service refuses to start while the old
+#    services run, the services that take files stop, scripts/backup.sh backs up (encrypted and
+#    signed, keys of this run), then `docker compose up` starts this version on the same volumes and
+#    archive; its migrate service applies the missing migrations.
 # 4. Checks: every migration of this checkout is applied; the messages, transitions, audit log,
 #    archive objects and numbering of before are unchanged row for row; every archive file of
 #    before is still there, byte for byte; the SFTP gateway kept its host keys; the order that
@@ -167,18 +167,6 @@ for name in POSTGRES_PASSWORD SFTPGO_DB_PASSWORD LIBREDI_ADMIN_TOKEN E2E_HOOK_PA
   LIBREDI_SFTP_PORT E2E_SFTPGO_API_PORT; do
   eval "[ -n \"\${$name}\" ]" || { echo "Cannot read $name from the stack of $from" >&2; exit 1; }
 done
-# The connectors of a version since #421 sweep the SFTP gateway's in folders with an API key of
-# SFTPGo, which an earlier version did not have: made now, as an operator would before upgrading,
-# on the gateway that keeps its database across the upgrade.
-sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
-sftpgo_token=$(curl --silent --show-error --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" |
-  node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
-export E2E_SFTPGO_API_KEY
-E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $sftpgo_token" \
-  --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
-  "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
-[ -n "$E2E_SFTPGO_API_KEY" ] || { echo "Cannot make an API key of the SFTP gateway of $from" >&2; exit 1; }
-
 # 2. A job waits in the queue across the upgrade: the worker stops, the partner uploads an order.
 docker stop "$(container worker)" >/dev/null
 sed -e 's/IC000101/IC000301/g' -e 's/PO-0100/PO-0301/' \
@@ -268,12 +256,46 @@ docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/k
 docker run --rm --network none --user "$(id -u):$(id -g)" --volume "$old/keys:/keys:ro" \
   --entrypoint age-keygen "$postgres_image" -y /keys/identity.txt >"$old/keys/recipients.txt"
 ssh-keygen -q -t ed25519 -N '' -C libredi-backup -f "$old/keys/sign"
+# The services of the old version still run: the new version must refuse to migrate under them, and
+# change nothing (docs/upgrades.md, "Why the services stop").
+count_applied="SELECT count(*) FROM libredi_migrations.applied"
+applied=$(query "$count_applied")
+if compose run --rm --no-deps migrate >"$old/early" 2>&1; then
+  cat "$old/early" >&2
+  echo "This version migrated the database while the services of $from were running" >&2
+  exit 1
+fi
+if ! grep -q "services of the version before are still connected" "$old/early" ||
+  [ "$(query "$count_applied")" != "$applied" ]; then
+  cat "$old/early" >&2
+  echo "This version did not refuse, as it should, to migrate under the services of $from" >&2
+  exit 1
+fi
+echo "Migrating while the services of $from run is refused, and changes nothing."
 # As the procedure does (docs/upgrades.md, "A git checkout", 4): the services that take files stop,
 # then the backup is the last state of the old version (its worker stopped already).
 compose stop api connectors sftp-gateway >/dev/null 2>&1 ||
   { echo "Cannot stop the services of $from that take files" >&2; exit 1; }
 COMPOSE_PROJECT_NAME="$project" scripts/backup.sh --recipients "$old/keys/recipients.txt" \
   --sign-key "$old/keys/sign" --out "$old/backup" --archive "$oldwork/archive"
+# The gateway first: its rules, its users and the sweeper's key are in its database, which the upgrade
+# keeps as the old version left them, so they are brought up to date as docs/upgrades.md says (#663).
+compose up --detach --wait sftp-gateway >"$old/up.log" 2>&1 || {
+  cat "$old/up.log" >&2
+  echo "The SFTP gateway of this version did not start on the data of $from" >&2
+  exit 1
+}
+mkdir -p "$old/gateway/secrets"
+printf '%s' "$E2E_HOOK_PASSWORD" >"$old/gateway/secrets/sftpgo-hook-password"
+for step in rules sweeper "user retail"; do
+  # shellcheck disable=SC2086 # a command and its argument
+  LIBREDI_CONFIG_PATH="$old/gateway" SFTPGO_API="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2" \
+    SFTPGO_ADMIN=e2e-admin SFTPGO_ADMIN_PASSWORD="$E2E_PASSWORD" \
+    SFTPGO_EXEC="docker compose -p $project -f compose.yaml -f e2e/compose.e2e.yaml --project-directory $repo exec -T sftp-gateway" \
+    scripts/sftp-gateway.sh $step
+done
+export E2E_SFTPGO_API_KEY
+E2E_SFTPGO_API_KEY=$(cat "$old/gateway/secrets/sftpgo-api-key")
 # Everything but the worker first, so that the data is compared before the order that waited
 # moves on; then the worker.
 compose up --detach --wait api translator connectors sftp-gateway >"$old/up.log" 2>&1 || {
@@ -346,4 +368,47 @@ dead_after=$(query "SELECT coalesce(sum(queue_length), 0) FROM pgmq.metrics_all(
   exit 1
 }
 echo "The order that waited in the queue is delivered by this version, and the queues are empty (dead letters of before: $dead_before, unchanged)."
+# The gateway of before with its new rules (#663): a client that renames its file, which the rules of
+# 1.0.0-rc.1 did not take under its real name, and a file whose hook call fails.
+sed -e 's/IC000101/IC000302/g' -e 's/PO-0100/PO-0302/' \
+  examples/flows/orders-to-csv/fixtures/po-0100.edi >"$old/po-0302.edi"
+sed -e 's/IC000101/IC000303/g' -e 's/PO-0100/PO-0303/' \
+  examples/flows/orders-to-csv/fixtures/po-0100.edi >"$old/po-0303.edi"
+partner() {
+  sftp -q -b - -i "$oldwork/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$old/known_hosts" -o LogLevel=ERROR retail@127.0.0.1
+}
+printf '%s\n' "put $old/po-0302.edi in/po-0302.edi.filepart" 'rename in/po-0302.edi.filepart in/po-0302.edi' | partner
+# Taken by the rule, not by the sweeper, which takes what stays in in/ for 10 seconds here.
+tries=0
+until printf '%s\n' 'ls -1 in/.processed' | partner | grep -q -- '-po-0302\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The renamed file was not taken" >&2; exit 1; }
+  sleep 1
+done
+if compose logs --no-color connectors | grep 'left in the in folder' | grep 'po-0302'; then
+  echo "The rules of the gateway did not take the renamed file: the sweeper did" >&2
+  exit 1
+fi
+compose stop connectors >/dev/null 2>&1
+printf '%s\n' "put $old/po-0303.edi in/po-0303.edi" | partner
+tries=0
+until printf '%s\n' 'ls -1 in/.waiting' | partner | grep -q -- '-po-0303\.edi$'; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || { echo "The file whose hook call failed does not wait in in/.waiting" >&2; exit 1; }
+  sleep 1
+done
+compose up --detach --wait connectors >"$old/up.log" 2>&1 || { cat "$old/up.log" >&2; exit 1; }
+tries=0
+until [ "$(query "SELECT count(*) FROM api.messages WHERE state = 'delivered' AND (file_name LIKE '%/in/po-0302.edi' OR file_name LIKE '%/in/po-0303.edi')")" = 2 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 90 ] || {
+    echo "The files of the gateway of before were not taken by its new rules and the sweeper" >&2
+    query "SELECT file_name, state FROM api.messages"
+    printf '%s\n' 'ls -la in' 'ls -la in/.waiting' | partner >&2 || true
+    exit 1
+  }
+  sleep 1
+done
+echo "The SFTP gateway of before, its rules and its user brought up to date, takes a renamed file, and one whose hook call failed."
 echo "OK: upgrade drill from $from to $(git rev-parse --short HEAD)."

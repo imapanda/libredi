@@ -50,7 +50,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     echo "--- logs (the run failed)" >&2
     # GreenMail logs its command line, the mail password of the run included: masked.
-    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink 2>&1 |
+    compose logs --no-color --tail 40 migrate api worker translator connectors sftp-gateway mail webhook-sink proxy partner-sftp partner-ftp 2>&1 |
       sed "s/${E2E_MAIL_PASSWORD:-no mail password yet}/[mail password]/g" >&2 || true
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
@@ -117,6 +117,9 @@ node --input-type=module -e "
 # Mail in, a webhook and mail out (e2e/mail.sh): its certificate, secrets and flow.
 . ./e2e/mail.sh
 mail_prepare
+# The first production setup, scenario by scenario (e2e/pilot.sh): the partners' own servers.
+. ./e2e/pilot.sh
+pilot_prepare
 chmod -R a+rwX "$work"
 
 # What a run killed before its cleanup left under this name (the compose file needs the variables
@@ -162,6 +165,7 @@ SELECT setval('api.configuration_ids', greatest(
   (SELECT max(id) FROM api.partners), (SELECT max(id) FROM api.endpoints), 1)) \gset
 SQL
 mail_database
+pilot_servers
 # The rows above have the ids of their identity columns; the api names the partners, endpoints,
 # mappings and flows it creates from api.configuration_ids (migration 0014), which must start past
 # them, as the migration makes it do for the rows that existed before it.
@@ -177,45 +181,24 @@ SQL
 
 compose up --detach --wait sftp-gateway
 
-# The partner's SFTPGo user, with a key of this run, and the upload rule that posts each file
-# uploaded under /in to the connectors' hook. The user lets an API key act as it: the connectors'
-# sweeper (#421) lists and moves its files with the key of this run, made before they start.
-sftpgo="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2"
+# The gateway as an installation sets it up (docs/install.md, steps 4 and 5), with a key of this run:
+# the sweeper's account (#421, #660) and its key, made before the connectors start; the rules that post
+# each file uploaded under in/ to their hook; and a user for the partner retail, the second partner,
+# the ERP (#546), and one that sftpGateway.endpoints does not name.
 ssh-keygen -q -t ed25519 -N '' -C e2e-partner -f "$work/partner.key"
-token=$(curl --silent --fail --user "e2e-admin:$E2E_PASSWORD" "$sftpgo/token" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).access_token))")
-sftpgo_post() {
-  curl --silent --show-error --fail --header "Authorization: Bearer $token" \
-    --header 'Content-Type: application/json' --data-binary @- "$sftpgo/$1" >/dev/null
+mkdir -p "$work/gateway/secrets"
+printf '%s' "$E2E_HOOK_PASSWORD" >"$work/gateway/secrets/sftpgo-hook-password"
+gateway() {
+  LIBREDI_CONFIG_PATH="$work/gateway" SFTPGO_API="http://127.0.0.1:$E2E_SFTPGO_API_PORT/api/v2" \
+    SFTPGO_ADMIN=e2e-admin SFTPGO_ADMIN_PASSWORD="$E2E_PASSWORD" \
+    SFTPGO_EXEC="docker compose -p $project -f compose.yaml -f e2e/compose.e2e.yaml --project-directory $repo exec -T sftp-gateway" \
+    scripts/sftp-gateway.sh "$@"
 }
-# The second partner's and the ERP's users (#546), with the same key of this run. The partner
-# retail has the permissions docs/install.md gives a partner, so that its steps below (a rename,
-# the sweeper of #421 reading and moving its file) prove they are enough; the others have all.
-for sftp_user in retail globex erp forgotten; do
-  SFTP_USER=$sftp_user PUBLIC_KEY=$(cat "$work/partner.key.pub") node -e "
-    const permissions = process.env.SFTP_USER === 'retail'
-      ? { '/': ['list', 'upload', 'create_dirs'],
-          '/in': ['list', 'upload', 'create_dirs', 'rename_files', 'download'] }
-      : { '/': ['*'] };
-    console.log(JSON.stringify({ username: process.env.SFTP_USER, status: 1,
-      home_dir: '/srv/sftpgo/' + process.env.SFTP_USER, public_keys: [process.env.PUBLIC_KEY],
-      permissions, filters: { allow_api_key_auth: true } }));
-  " | sftpgo_post users
-done
-HOOK_PASSWORD="$E2E_HOOK_PASSWORD" node -e "
-  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  for (const action of rule.event_actions) {
-    if (action.type === 1) action.options.http_config.password.payload = process.env.HOOK_PASSWORD;
-    console.log(JSON.stringify(action));
-  }
-" | while IFS= read -r action; do printf '%s' "$action" | sftpgo_post eventactions; done
-node -e "
-  const rule = JSON.parse(require('node:fs').readFileSync('infra/sftpgo/upload-rule.json', 'utf8'));
-  for (const r of rule.event_rules) console.log(JSON.stringify(r));
-" | while IFS= read -r r; do printf '%s' "$r" | sftpgo_post eventrules; done
+gateway sweeper
+gateway rules
+for sftp_user in retail globex erp forgotten; do gateway user "$sftp_user" --key "$work/partner.key.pub"; done
 export E2E_SFTPGO_API_KEY
-E2E_SFTPGO_API_KEY=$(curl --silent --show-error --fail --header "Authorization: Bearer $token" \
-  --header 'Content-Type: application/json' --data '{"name": "libredi-sweep", "scope": 2}' \
-  "$sftpgo/apikeys" | node -e "process.stdin.on('data', (d) => console.log(JSON.parse(d).key))")
+E2E_SFTPGO_API_KEY=$(cat "$work/gateway/secrets/sftpgo-api-key")
 
 compose up --detach --wait api worker translator connectors
 
@@ -276,18 +259,19 @@ echo
 echo "Dropping a fictitious despatch CSV in the ERP's folder..."
 cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch.csv"
 tries=0
-until [ -f "$work/partner/in/IC000901.edi" ]; do
+until [ -f "$work/partner/in/IC000901.test.edi" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 90 ] || { echo "No DESADV in the partner's folder after 90 s" >&2; ls -R "$work/partner" "$work/erp" >&2; query "SELECT direction, state, error FROM api.messages"; exit 1; }
   sleep 1
 done
-# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019).
-produced partner/in/IC000901.edi >"$work/desadv.edi"
+# The same interchange as the reference flow's, but for the time it was prepared (UNB 0017/0019),
+# and marked as a test, as all that leaves the test environment (UNB 0035, #604).
+produced partner/in/IC000901.test.edi >"$work/desadv.edi"
 undated() { sed -E 's/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/\1<prepared>/' "$1"; }
 undated "$work/desadv.edi" >"$work/desadv.got"
-undated examples/flows/csv-to-desadv/fixtures/des-0001.edi >"$work/desadv.expected"
+undated examples/flows/csv-to-desadv/fixtures/des-0001.edi | sed "/^UNB/s/'\$/++++++1'/" >"$work/desadv.expected"
 cmp "$work/desadv.got" "$work/desadv.expected"
-echo "The partner's folder has IC000901.edi, the reference flow's DESADV but for the time it was prepared."
+echo "The partner's folder has IC000901.test.edi, the reference flow's DESADV, marked as a test, but for the time it was prepared."
 tries=0
 until [ "$(query "SELECT state FROM api.messages WHERE direction = 'outbound'")" = "delivered" ]; do
   tries=$((tries + 1))
@@ -319,26 +303,26 @@ echo "OK: #115, a despatch CSV from the ERP is a DESADV in the partner's folder,
 . ./e2e/promotion.sh
 
 echo
-echo "#421: the partner uploads while the connectors are stopped, so SFTPGo's hook call fails..."
+echo "#421, #661: the partner uploads while the connectors are stopped, so SFTPGo's hook call fails..."
 compose stop connectors
 sed -e "s/IC000101/IC000421/g" -e "s/PO-0100/PO-0421/" examples/flows/orders-to-csv/fixtures/po-0100.edi \
   >"$work/po-0421.edi"
 printf '%s\n' "put $work/po-0421.edi in/po-0421.edi" | partner_sftp
 sleep 2
-printf '%s\n' 'ls in' | partner_sftp | grep -q 'po-0421.edi' ||
-  { echo "The upload did not stay in in/ when the hook failed" >&2; exit 1; }
-echo "It stays in in/. The connectors start again; their sweeper sends it again..."
+printf '%s\n' 'ls in/.waiting' | partner_sftp | grep -q 'po-0421.edi' ||
+  { echo "The upload does not wait in in/.waiting after the hook failed" >&2; exit 1; }
+echo "It waits in in/.waiting. The connectors start again; their sweeper sends it again..."
 compose up --detach --wait connectors
 tries=0
 until printf '%s\n' 'ls in/.processed' | partner_sftp | grep -q 'po-0421.edi'; do
   tries=$((tries + 1))
-  [ "$tries" -lt 90 ] || { echo "The sweeper did not record the upload left in in/" >&2; exit 1; }
+  [ "$tries" -lt 90 ] || { echo "The sweeper did not record the upload that waits" >&2; exit 1; }
   sleep 1
 done
 recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
 [ "$recorded" = 2 ] || { echo "Expected 2 messages through sftp-gateway, got $recorded" >&2; exit 1; }
 compose logs --no-color connectors | grep -q 'an upload was left in the in folder' ||
-  { echo "The connectors did not report the upload left in in/" >&2; exit 1; }
+  { echo "The connectors did not report the upload that waited" >&2; exit 1; }
 echo "OK: #421, an upload whose hook call failed is recorded by the sweeper, moved to in/.processed, and reported."
 
 echo
@@ -363,6 +347,34 @@ recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.
 echo "OK: a file uploaded under a temporary name is recorded once, under the name the client renames it to."
 
 echo
+echo "#579: the partner uploads the first order again, the same file under the same name..."
+printf '%s\n' 'put examples/flows/orders-to-csv/fixtures/po-0100.edi in/po-0100.edi' | partner_sftp
+again() {
+  query "SELECT count(*) FROM api.messages WHERE file_name = 'retail:/in/po-0100.edi' AND state = 'duplicate' AND duplicate_of = '$id'"
+}
+tries=0
+until [ "$(again)" = 1 ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 60 ] || { echo "The order uploaded again was not recorded as a duplicate" >&2; query "SELECT file_name, state FROM api.messages"; exit 1; }
+  sleep 1
+done
+recorded=$(query "SELECT count(*) FROM api.messages m JOIN api.endpoints e ON e.id = m.endpoint_id WHERE e.name = 'sftp-gateway'")
+[ "$recorded" = 4 ] || { echo "Expected 4 messages through sftp-gateway, got $recorded" >&2; exit 1; }
+echo "OK: #579, the same file uploaded again is recorded, as a duplicate of the first message."
+
+echo
+echo "#646: the connectors' configuration names a user the gateway does not have (zenith)..."
+# The sweeper runs every 10 seconds here, with an account of its own (#660): before, its second call as
+# that user banned the connectors. The line of the log shows that it did look for the user's folder.
+compose logs --no-color connectors | grep 'SFTPGO_NO_IN_FOLDER' | grep -q 'zenith' ||
+  { echo "The connectors do not say that the gateway has no folder of the user zenith" >&2; exit 1; }
+if compose logs --no-color sftp-gateway | grep 'defender' | grep '"event":"banned"'; then
+  echo "The gateway banned an address" >&2
+  exit 1
+fi
+echo "OK: #646, reported once, and the connectors are not banned."
+
+echo
 echo "#546: a second partner and the ERP upload over SFTP, each as its own user..."
 user_sftp() {
   sftp -q -b - -i "$work/partner.key" -P "$LIBREDI_SFTP_PORT" -o StrictHostKeyChecking=no \
@@ -385,12 +397,12 @@ done
 [ "$(recorded despatch-0546.csv)" = "erp-sftp - outbound" ] || { echo "the ERP's upload: $(recorded despatch-0546.csv)" >&2; exit 1; }
 [ "$(recorded po-0100.edi)" = "sftp-gateway 1 inbound" ] || { echo "retail's upload: $(recorded po-0100.edi)" >&2; exit 1; }
 echo "Recorded: retail's through sftp-gateway (partner 1), globex's through globex-sftp (partner 2), the ERP's through erp-sftp, outbound."
-# A user sftpGateway.endpoints does not name is refused: nothing recorded, its file left in in/.
+# A user sftpGateway.endpoints does not name is refused: nothing recorded, its file waits.
 printf '%s\n' '-mkdir in' "put $work/po-0546.edi in/forgotten-0546.edi" | user_sftp forgotten
 sleep 5
 [ -z "$(recorded forgotten-0546.edi)" ] || { echo "a user without an endpoint was recorded: $(recorded forgotten-0546.edi)" >&2; exit 1; }
-printf '%s\n' 'ls in' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file is not left in in/" >&2; exit 1; }
-echo "Refused: the upload of a user sftpGateway.endpoints does not name, left in its in/."
+printf '%s\n' 'ls in/.waiting' | user_sftp forgotten | grep -q 'forgotten-0546.edi' || { echo "the refused file does not wait in in/.waiting" >&2; exit 1; }
+echo "Refused: the upload of a user sftpGateway.endpoints does not name, which waits in its in/.waiting."
 echo "OK: #546, two partners and the ERP upload over SFTP, each through its own endpoint, with its own partner and direction."
 # The synthetic probe (#457), as cron runs it on an installation: an order of its own through the
 # intake of the api, the worker, the translator and the connectors, followed until it is
@@ -413,6 +425,10 @@ as_root sh -c 'grep -l "PRB-" /w/erp/in/*.csv | xargs -r rm -f'
 echo "OK: the synthetic probe was delivered, and its figures are written."
 
 mail_check
+
+# FTP and SFTP servers of the partners, CONTRL both ways, refusals, duplicates, limits, replay and
+# production (e2e/pilot.sh).
+pilot_check
 
 if [ "${E2E_MEASURE:-}" != "" ]; then
   echo

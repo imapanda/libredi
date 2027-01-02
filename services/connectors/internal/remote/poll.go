@@ -45,8 +45,8 @@ type Poller struct {
 	MoveTo  string
 	Archive archive.Archive
 	// Deliver hands a received file over, for example by enqueuing a job. It must be
-	// idempotent on Ref: a crash between Deliver and the removal of the remote file
-	// downloads that file again on the next poll.
+	// idempotent on RemotePath, ModTime and Ref: a crash between Deliver and the removal of the
+	// remote file downloads that file again on the next poll.
 	Deliver func(ctx context.Context, r Received) error
 
 	// TakeUnstable turns off the stability check. By default a file is taken only once
@@ -72,6 +72,10 @@ type Poller struct {
 	// is one, left in place otherwise, and never taken again until released or changed.
 	Quarantine    *quarantine.Policy
 	QuarantineDir string
+	// Polled, when set, is told of each poll that went through its whole listing, clean when every
+	// file of it was taken, or is to wait, without an error. Not of one that stopped on the way: the
+	// server, the intake or the archive no longer answered.
+	Polled func(clean bool)
 
 	Leases      lease.Leaser
 	Owner       string        // this replica's identity, for the lease
@@ -82,7 +86,7 @@ type Poller struct {
 	seen     map[string]Entry // previous listing, for the stability check
 	tooLarge map[string]Entry // files over MaxSize already reported
 	longer   map[string]Entry // files the server sent more of than it listed, already reported
-	broke    string           // the file the server stopped answering on, in the last poll
+	stopped  map[string]bool  // the files earlier polls stopped at: they go last
 	next     string           // the poll that took MaxFiles files stopped after this name
 }
 
@@ -101,12 +105,22 @@ func cmpBool(a, b bool) int {
 // every matching file. It returns lease.ErrHeld when another replica holds the lease.
 // A failing file does not stop the others; the errors come back joined.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
+	received, _, err := p.pollOnce(ctx, 0)
+	return received, err
+}
+
+func (p *Poller) leaseKey() string { return "remote:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the endpoint alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (received []Received, wait time.Duration, err error) {
+	wait = interval
 	if p.Dial == nil || p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("poller: Dial, Archive, Deliver, Leases and Owner are required")
 	}
 	if p.Pattern != "" {
 		if _, err := path.Match(p.Pattern, ""); err != nil {
-			return nil, fmt.Errorf("pattern %q: %w", p.Pattern, err)
+			return nil, wait, fmt.Errorf("pattern %q: %w", p.Pattern, err)
 		}
 	}
 	ttl := p.LeaseTTL
@@ -117,15 +131,30 @@ func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Minute
 	}
-	var received []Received
-	err := lease.Hold(ctx, p.Leases, "remote:"+p.Endpoint, p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, ttl, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		var err error
 		received, err = p.poll(ctx, h)
+		wait = p.waitAfter(err, interval)
+		h.Rest(wait)
 		return err
 	})
-	return received, err
+	return received, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; a second when the poll took MaxFiles files and others wait.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.next != "" && err == nil {
+		return min(interval, time.Second)
+	}
+	return retry.Wait(err, interval)
 }
 
 func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
@@ -149,13 +178,20 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 		entries = append(entries[i:len(entries):len(entries)], entries[:i]...)
 		p.next = ""
 	}
-	// A file the server stopped answering on, in the last poll, goes last: if it is what breaks
-	// the session, it no longer holds the others back.
-	if p.broke != "" {
+	// The files earlier polls stopped at (the server answered no more, or the intake did not take
+	// the file for a reason it says is not the file's) go last: if one of them is the cause after
+	// all, it no longer holds the others back.
+	stopped := p.stopped
+	p.stopped = map[string]bool{}
+	for _, e := range entries {
+		if stopped[e.Name] {
+			p.stopped[e.Name] = true
+		}
+	}
+	if len(p.stopped) > 0 {
 		slices.SortStableFunc(entries, func(a, b Entry) int {
-			return cmpBool(a.Name == p.broke, b.Name == p.broke)
+			return cmpBool(p.stopped[a.Name], p.stopped[b.Name])
 		})
-		p.broke = ""
 	}
 
 	previous, reported, longer := p.seen, p.tooLarge, p.longer
@@ -166,9 +202,11 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	var errs []error
 	setAside := p.Quarantine.Skipper(ctx, p.Endpoint) // one read of the store per poll
 	maxFiles, fetched := cmp.Or(p.MaxFiles, DefaultMaxFiles), 0
+	cutShort := false
 	for _, e := range entries {
 		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
+			cutShort = true
 			break
 		}
 		if e.Dir || checkName(e.Name) != nil || strings.HasPrefix(e.Name, ".") {
@@ -226,12 +264,15 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			// The intake asked to wait (a partner's quota), or it or the archive is unavailable:
 			// not the file's failure, and the next file would get the same. The poll stops here.
 			errs = append(errs, err)
+			cutShort = true
+			p.stopped[e.Name] = true
 			break
 		}
 		if r.Ref != "" || ctx.Err() != nil || errors.Is(err, lease.ErrLost) {
 			// Delivered, then not removed (the intake knows it: downloaded again, it gives the
 			// same message), or the poll's problem: not a failure of the file.
 			errs = append(errs, err)
+			cutShort = cutShort || ctx.Err() != nil || errors.Is(err, lease.ErrLost)
 			continue
 		}
 		// Whose failure? A file gone meanwhile failed nothing; a server that no longer answers
@@ -241,10 +282,14 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 			continue
 		} else if statErr != nil && !errors.Is(statErr, fs.ErrPermission) {
 			errs = append(errs, err, fmt.Errorf("the server no longer answers: %w", statErr))
-			p.broke = e.Name
+			p.stopped[e.Name] = true
+			cutShort = true
 			break
 		}
 		errs = append(errs, p.failed(ctx, s, key, e, err))
+	}
+	if p.Polled != nil && !cutShort {
+		p.Polled(len(errs) == 0)
 	}
 	return received, errors.Join(errs...)
 }
@@ -350,35 +395,17 @@ func checkUnchanged(s Session, remotePath string, listed Entry) error {
 	return nil
 }
 
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A permanent
-// connection failure (wrong password, host key mismatch, missing folder) stops Run after
-// reporting it: polling again with a wrong password could lock the partner's account.
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A permanent connection failure (wrong password,
+// host key mismatch, missing folder) stops Run after reporting it: polling again with a wrong
+// password could lock the partner's account. Each other replica then tries once.
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	for {
-		_, err := p.PollOnce(ctx)
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer; a
-		// second when the poll took MaxFiles files and others wait.
-		wait := retry.Wait(err, interval)
-		p.mu.Lock()
-		if p.next != "" && err == nil {
-			wait = min(wait, time.Second)
-		}
-		p.mu.Unlock()
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-	}
+		return wait, err
+	})
 }

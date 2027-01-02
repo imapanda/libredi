@@ -3,6 +3,10 @@
   "release-type": "simple",
   "include-component-in-tag": false,
   "bump-minor-pre-major": true,
+  "skip-github-release": true,
+  "versioning": "prerelease",
+  "prerelease-type": "rc",
+  "prerelease": true,
   "changelog-sections": [
     { "type": "feat", "section": "Features" },
     { "type": "fix", "section": "Bug Fixes" },
@@ -16,6 +20,8 @@
     { "type": "chore", "section": "Miscellaneous Chores", "hidden": true }
   ],
   "packages": {
-    ".": {}
+    ".": {
+      "extra-files": ["README.md", "docs/install.md", "docs/pilot.md"]
+    }
   }
 }

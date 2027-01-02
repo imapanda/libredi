@@ -11,7 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
@@ -185,16 +188,16 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 	defer srv.Close()
 	cfg := &Config{Intake: &IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
 		SFTPGateway: &SFTPGatewayConfig{Environments: map[string]string{"retail-prod": "production"}}}
-	in, err := newIntake(cfg.Intake, func(string) string { return "tok" })
+	in, err := newIntake(cfg.Intake, func(string) string { return "tok" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ref := archive.Ref(strings.Repeat("ab", 32))
 	prod := Endpoint{Name: "partner-sftp", Environment: "production"}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", "a.edi", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", receivedFile{"a.edi", "", ref, 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", "b.csv", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", receivedFile{"b.csv", "", ref, 1}); err != nil {
 		t.Fatal(err)
 	}
 	gateway := &sftpgateway.APIIntake{Client: in, Environment: cfg.GatewayEnvironment}
@@ -305,6 +308,117 @@ func TestAJobNoDeploymentTakesFailsInTheEnd(t *testing.T) {
 			t.Fatalf("%s: %v; want WRONG_ENVIRONMENT", name, err)
 		}
 	}
+}
+
+// #872: a backlog says nothing of the deployment that serves an environment. Its jobs are left to it
+// as long as it was there in the last foreignWait, however long ago they were sent.
+func TestABacklogIsLeftToTheDeploymentThatServesIt(t *testing.T) {
+	s := &Service{serves: map[string]bool{"test": true}, foreignWait: DefaultForeignWait, foreignDelay: time.Millisecond,
+		senders: map[string]sender{senderKey("test", "erp-orders"): func(context.Context, Delivery) error { return nil }}}
+	job := jobs.ClaimedJob{EnqueuedAt: time.Now().Add(-5 * time.Hour), Message: envelopeIn(t, "production", "44444444-4444-4444-8444-444444444444",
+		map[string]any{"endpoint": "erp-orders", "fileName": "orders.edi", "archiveSha256": strings.Repeat("a", 64)})}
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for _, c := range []struct {
+		name       string
+		from, seen time.Time
+		left       bool
+	}{
+		{"its deployment there a moment ago", ago(5 * time.Hour), ago(time.Minute), true},
+		{"its deployment gone for long", ago(5 * time.Hour), ago(DefaultForeignWait + time.Minute), false},
+		{"no deployment seen since this one started", ago(DefaultForeignWait + time.Minute), time.Time{}, false},
+		{"this one just started", ago(time.Minute), time.Time{}, true},
+	} {
+		s.elsewhere = elsewhere{from: c.from, last: map[string]time.Time{"production": c.seen}}
+		if err := s.handle(t.Context(), job, jobs.JobContext{}); errors.Is(err, jobs.ErrBusy) != c.left || retry.IsPermanent(err) == c.left {
+			t.Errorf("%s: %v, want the job left to it: %v", c.name, err, c.left)
+		}
+	}
+}
+
+// fakePresence is the presence of one deployment, in the database all share.
+type fakePresence struct {
+	db   *fakePresences
+	mine []string
+}
+
+type fakePresences struct {
+	mu    sync.Mutex
+	there map[string]int
+	err   error
+}
+
+func (f *fakePresence) Announce(_ context.Context, names ...string) error {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	if f.db.err != nil {
+		return f.db.err
+	}
+	for _, n := range f.mine {
+		f.db.there[n]--
+	}
+	for _, n := range names {
+		f.db.there[n]++
+	}
+	f.mine = names
+	return nil
+}
+
+func (f *fakePresence) Present(_ context.Context, name string) (bool, error) {
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	return f.db.there[name] > 0, f.db.err
+}
+
+// Each deployment says which environments it delivers for, and the others that share its queue leave
+// their jobs to it: as long as it takes jobs, and not when they are on another queue, nor for ever
+// while the database does not answer.
+func TestDeploymentsSeeEachOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &fakePresences{there: map[string]int{}}
+		ctx, stop := context.WithCancel(t.Context())
+		var wg sync.WaitGroup
+		var stuck atomic.Bool
+		deployment := func(queue, environment string) *Service {
+			s := &Service{log: slog.New(slog.DiscardHandler), queueNm: queue, serves: map[string]bool{environment: true}}
+			wg.Go(func() {
+				s.lookElsewhere(ctx, &fakePresence{db: db}, func() bool { return environment != "production" || !stuck.Load() })
+			})
+			return s
+		}
+		test, other := deployment(DefaultQueue, "test"), deployment("another_queue", "test")
+		production := deployment(DefaultQueue, "production")
+		long := time.Now().Add(-24 * time.Hour)
+		see := func(when string, s *Service, environment string, want bool) {
+			t.Helper()
+			synctest.Wait()
+			if got := s.elsewhere.mayCome(environment, long, DefaultForeignWait); got != want {
+				t.Errorf("%s: an old job of %s left to its deployment: %v, want %v", when, environment, got, want)
+			}
+		}
+		time.Sleep(time.Hour)
+		see("both there", test, "production", true)
+		see("both there", production, "test", true)
+		see("on another queue", other, "production", false)
+		if !test.elsewhere.mayCome("production", long, time.Second) {
+			t.Error("with a wait shorter than the time between two looks: production's job is not left to its deployment")
+		}
+		stuck.Store(true)
+		time.Sleep(20 * time.Minute)
+		see("production takes no jobs for a moment", test, "production", true)
+		time.Sleep(20 * time.Minute)
+		see("production takes no jobs any more", test, "production", false)
+		see("production takes no jobs any more", production, "test", true)
+		stuck.Store(false)
+		time.Sleep(time.Minute)
+		see("production takes jobs again", test, "production", true)
+		db.mu.Lock()
+		db.err = errors.New("no database")
+		db.mu.Unlock()
+		time.Sleep(time.Hour)
+		see("the database does not answer", test, "production", false)
+		stop()
+		wg.Wait()
+	})
 }
 
 // A job given back for another deployment waits longer the longer it has waited, a minute at

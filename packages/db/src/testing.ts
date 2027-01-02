@@ -58,6 +58,16 @@ export async function freshDatabase(): Promise<TestDatabase> {
       const dropper = new pg.Client(maintenanceUrl());
       await dropper.connect();
       try {
+        // A pool that has ended closes its sessions without waiting for PostgreSQL to see it: one
+        // that FORCE ends first fails the test run with an error no test awaits (57P01).
+        for (let i = 0; i < 40; i++) {
+          const { rowCount } = await dropper.query(
+            "SELECT FROM pg_stat_activity WHERE datname = $1 LIMIT 1",
+            [name],
+          );
+          if (rowCount === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
         await dropper.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
       } finally {
         await dropper.end();

@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -213,7 +214,7 @@ func TestIMAPPollKeepsAllowedAttachmentsOnce(t *testing.T) {
 	}
 	p.Archive, p.Leases, p.Owner = a, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, from, _ string) { rejected = append(rejected, reason+" "+from) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.From) }
 
 	// The third mail, from an allowed sender whatever the case, holds no file: an error, not a
 	// silent success.
@@ -351,6 +352,7 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		mime822("orders@partner.test", "2@partner.test", headers, body),
 		mime822("orders@partner.test", "3@partner.test", undecodable, undecodableBody),
 		mime822("orders@partner.test", "4@partner.test", tooMany, tooManyBody),
+		mime822("orders@partner.test", "5@partner.test", nestedHeader, nested(2000)),
 	)
 	if err := user.Create("Errors", nil); err != nil {
 		t.Fatal(err)
@@ -365,21 +367,62 @@ func TestIMAPPollSendsMailsItCannotTakeToTheErrorMailbox(t *testing.T) {
 		t.Error("nothing should be delivered")
 		return nil
 	}
+	setAside, polled := 0, []bool{}
+	p.SetAside = func() { setAside++ }
+	p.Polled = func(clean bool) { polled = append(polled, clean) }
 	got, err := p.PollOnce(t.Context())
 	if len(got) != 0 || err == nil {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	for _, want := range []string{"no file in the mail", `unknown transfer encoding "x-uuencode"`,
-		"101 files in the mail, over the limit of 100", "moved to Errors"} {
+		"101 files in the mail, over the limit of 100", "parts nested more than 20 deep", "moved to Errors"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error does not say %q: %v", want, err)
 		}
 	}
-	if n := mailboxCount(t, user, "Errors"); n != 4 {
-		t.Fatalf("%d messages in Errors, want 4", n)
+	if n := mailboxCount(t, user, "Errors"); n != 5 {
+		t.Fatalf("%d messages in Errors, want 5", n)
 	}
 	if n := mailboxCount(t, user, "INBOX"); n != 0 {
 		t.Fatalf("%d messages left in INBOX", n)
+	}
+	// Each is told of, for the alert on files set aside; the mailbox was read to its end, with errors,
+	// then without any.
+	if setAside != 5 || !slices.Equal(polled, []bool{false}) {
+		t.Fatalf("%d told of, polls %v; want 5, and one that is not clean", setAside, polled)
+	}
+	if _, err := p.PollOnce(t.Context()); err != nil || !slices.Equal(polled, []bool{false, true}) {
+		t.Fatalf("the next poll: %v, %v", polled, err)
+	}
+}
+
+const nestedHeader = "Content-Type: multipart/mixed; boundary=b1"
+
+// nested is the body of a mail of multiparts one inside the other, depth of them with the mail's
+// own (nestedHeader), the deepest holding one file.
+func nested(depth int) string {
+	var b strings.Builder
+	for i := 1; i < depth; i++ {
+		fmt.Fprintf(&b, "--b%d\nContent-Type: multipart/mixed; boundary=b%d\n\n", i, i+1)
+	}
+	fmt.Fprintf(&b, "--b%d\nContent-Type: application/edifact\n\nUNH+1+ORDERS'\n", depth)
+	for i := depth; i > 0; i-- {
+		fmt.Fprintf(&b, "--b%d--\n", i)
+	}
+	return b.String()
+}
+
+// A mail whose parts are nested up to maxNesting is read; one part deeper, it is refused before
+// its parts are read.
+func TestCountFilesBoundsTheNestingOfParts(t *testing.T) {
+	mail := func(depth int) []byte {
+		return []byte(strings.ReplaceAll("From: orders@partner.test\nMIME-Version: 1.0\n"+nestedHeader+"\n\n"+nested(depth), "\n", "\r\n"))
+	}
+	if n, err := countFiles(mail(maxNesting)); n != 1 || err != nil {
+		t.Fatalf("%d parts deep: %d files, %v; want its file", maxNesting, n, err)
+	}
+	if n, err := countFiles(mail(maxNesting + 1)); n != 0 || !errors.Is(err, errNesting) {
+		t.Fatalf("%d parts deep: %d files, %v; want %v", maxNesting+1, n, err, errNesting)
 	}
 }
 
@@ -607,14 +650,14 @@ func TestIMAPRequiresADMARCPassByDefault(t *testing.T) {
 	var rejected []string
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
 	p.Deliver = func(context.Context, Received) error { return nil }
-	p.Rejected = func(reason, _, id string) { rejected = append(rejected, reason+" "+id) }
+	p.Rejected = func(r Refusal) { rejected = append(rejected, r.Code+" "+r.Reason+" "+r.MessageID) }
 	got, err := p.PollOnce(t.Context())
 	if err != nil || len(got) != 1 || got[0].MessageID != "6@partner.test" {
 		t.Fatalf("got %+v, %v", got, err)
 	}
-	want := []string{RefusedAuthentication + " 1@partner.test", RefusedAuthentication + " 2@partner.test",
-		RefusedAuthentication + " 3@partner.test", RefusedAuthentication + " 4@partner.test",
-		RefusedAuthentication + " 5@other.test", RefusedAuthentication + " 8@partner.test"}
+	want := []string{RefusedAuthentication + " no_verdict 1@partner.test", RefusedAuthentication + " other_server 2@partner.test",
+		RefusedAuthentication + " result_fail 3@partner.test", RefusedAuthentication + " not_checked 4@partner.test",
+		RefusedAuthentication + " other_domain 5@other.test", RefusedAuthentication + " several_senders 8@partner.test"}
 	if strings.Join(rejected, ",") != strings.Join(want, ",") {
 		t.Fatalf("rejected %v, want %v", rejected, want)
 	}

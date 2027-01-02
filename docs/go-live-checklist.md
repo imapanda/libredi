@@ -27,9 +27,9 @@ go-live is written ([below](#the-record-of-the-go-live)).
 | 4 | [Backups](#4-backups) | A backup within 26 hours, scheduled; one restored as a check within 8 days, when its figure is on the machine | A restore checked where the private key is |
 | 5 | [Alerts](#5-alerts) | Channels for production, not the example's; alerts delivered; none that failed in 7 days | One alert received on each channel |
 | 6 | [Partners, flows and tokens](#6-partners-flows-and-tokens) | Every partner's identifiers (`SENDER_NOT_PARTNER`); flows enabled in production; no flow folders left in `.env`; the connectors' intake in production; tokens that expire within 30 days, long-lived admin tokens, the first admin token still active | |
-| 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit; the sweeper set, with its key, and each user it looks at allowing it; the admin API on the machine only, and closed | Host key fingerprints given |
+| 7 | [SFTP gateway](#7-sftp-gateway) | Each user: keys only, a session limit, no file of `in/` overwritten; the rules of this version; the sweeper set, with its key and its account, and what its last sweep met; the admin API on the machine only, and closed | Host key fingerprints given |
 | 8 | [Retention](#8-retention) | `LIBREDI_RETENTION_APPLY` of `.env`, when set | What is kept, and for how long, agreed |
-| 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, `.sftpgo-auth`) | An upgrade from the previous release tried on a copy |
+| 9 | [Upgrades and access](#9-upgrades-and-access) | Installed with `install.sh`; token files the install left (`first-admin-token`, `.auth`, and the `.sftpgo-auth` of earlier guides) | An upgrade from the previous release tried on a copy |
 
 ## 1. The stack
 
@@ -149,7 +149,8 @@ own.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
-  (the connectors' intake token stops the intake when it expires); so is an admin token that lasts
+  (when the connectors' intake token expires, the files wait at their source, and
+  `LibrediIntakeRefused` fires); so is an admin token that lasts
   more than 90 days, or never expires, since the console and the MCP server are reachable on the
   domain: admin tokens for people are better short; and so is the first admin token of
   `install.sh` while it is active.
@@ -171,14 +172,22 @@ database, read-only):
   gives them. A user allowed `*`, `delete`, `create_symlinks`, `chmod`, `chown` or `chtimes` is a
   note: no more than the partner needs
   ([partners kept apart](sftp-gateway.md#partners-kept-apart)).
-- **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file that a failed
-  call of the upload hook left in `in/`; without it, such a file stays there unseen, while the
-  partner believes it delivered. Missing is a problem, as are its API key missing from
-  `config/secrets/` and a user it looks at that does not let it in: without
-  `filters.allow_api_key_auth`, denying the login method `password` (which SFTPGo applies to API
-  keys too), or without `list`, `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`
-  ([files left in in](sftp-gateway.md#files-left-in-in)). It looks at the users of
-  `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
+- **No file replaced**: a user that may `overwrite` in `in/` is a problem: its next file of the same
+  name replaces one that nobody took yet, and that order is lost (#661). `scripts/sftp-gateway.sh
+  user <name>` gives the user its permissions again. A user that may make folders in `in/` is a note:
+  nothing looks for files there.
+- **The rules** of the gateway are in SFTPGo's database, which an upgrade does not change: when they
+  are not those of this version, it is a problem, and `scripts/sftp-gateway.sh rules` updates them.
+- **The sweeper** (`sftpGateway.sweep` of `connectors.json`) sends again a file whose call of the
+  upload hook failed; without it, such a file waits unseen, while the partner believes it delivered.
+  Missing is a problem, as are its API key missing from `config/secrets/`, its
+  [account](sftp-gateway.md#the-sweepers-account) missing from the gateway, and a user whose home
+  folder is not where the account looks. Without an account, which is a note, the sweeper acts as
+  each user, and a user that does not let it in is a problem: without `filters.allow_api_key_auth`,
+  denying the login method `password` (which SFTPGo applies to API keys too), or without `list`,
+  `download`, `rename_files` (or `rename`) and `create_dirs` on `/in`. The command also asks the
+  connectors how their last sweep went: a user it could not look at is a problem. The sweeper looks
+  at the users of `sftpGateway.partners`, `sftpGateway.endpoints` and `sweep.users`.
 - **The admin API** stays on `127.0.0.1`: published elsewhere, it is a problem, checked even when
   PostgreSQL does not answer. Close it when you are done, as the install guide says:
   `SFTPGO_ADMIN_PASSWORD` still in `.env` is a note.
@@ -204,12 +213,13 @@ a box to tick. The command shows `LIBREDI_RETENTION_APPLY` of
 - **The first admin token**, which `install.sh` wrote to `first-admin-token`: once an admin has a
   token of their own (console, *API tokens*), revoke it there and remove the file
   ([sign in](install.md#sign-in)). The command notes the file while it is there, and the token
-  while it is active; likewise `.auth` and `.sftpgo-auth`, which the install guide's commands
-  write. `LIBREDI_ADMIN_TOKEN`, the bootstrap token of `.env`, stops working once an admin token
-  exists: still set, it is a note, to empty
+  while it is active; likewise `.auth`, which the install guide's commands write, and
+  `.sftpgo-auth`, which those of earlier versions wrote. `LIBREDI_ADMIN_TOKEN`, the bootstrap token
+  of `.env`, stops working once an admin token exists: still set, it is a note, to empty
   ([key custody](security-operations.md#key-custody)).
-- **The images**: their signatures checked before the first start
-  ([verifying an image](ci-cd.md#verifying-an-image)), a box to tick.
+- **The images**: run by the digests whose signatures `install.sh` checked
+  ([signatures](install.md#signatures)). The command reads the digests in `.env`: an image without
+  one, after `--skip-signatures` or an install by an earlier `install.sh`, is a problem to fix.
 
 ## The record of the go-live
 

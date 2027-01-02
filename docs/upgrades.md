@@ -21,52 +21,129 @@ supported, how to run one, and the rules a change must follow to keep them safe.
 
 ## Supported upgrades
 
+**Stop the services, migrate, start**: this is the one way to upgrade, for every version that adds a
+migration. `install.sh --upgrade` and the steps below do it; the flows stop from the backup to the
+start. Rolling upgrades, one service at a time, are not supported for 1.0.
+
 | From | To | How |
 | --- | --- | --- |
-| Any patch of a minor version | Any later patch of it | Rolling: one service at a time, no downtime |
-| The last patch of a minor version | The next minor version | Rolling, if the release notes do not say otherwise |
-| An older minor version | A later one, skipping some | Stop the services, upgrade, start: the migrations of every skipped release run in order. No rolling upgrade across more than one minor version |
+| Any version since 1.0.0-rc.1 | Any later one | Stop, back up, migrate, start: the migrations of every release in between run in order, in one transaction |
 | A later version | An earlier one (rollback) | Not by running migrations backwards: restore the backup taken before the upgrade into a fresh database of the earlier version ([rolling back](#rolling-back)). A mapping that uses what the earlier version's engine lacks does not run there: since jsonata 2.3 (#409), template strings such as `«Order {BGM.e2}»` are an example |
+| An upgrade whose migrations failed | The version before | Start it again: its database has not changed ([what the start does](#what-the-start-does)) |
 
 A release can end a supported path only in a major version (or a minor one before 1.0), and its
 notes say which version to upgrade through first.
+
+### Why the services stop
+
+The code of a release is tested on its own schema only. On 2027-01-01, the suites of 1.0.0-rc.1
+that need PostgreSQL ran on the schema of `main` (migrations 0022 to 0034), to see what an old
+service does there:
+
+| Old service | On the new schema |
+| --- | --- |
+| api | An admin cannot set the secret of an endpoint: error 500 (0022 takes values of the new format only). The rest of its suites pass: intake, configuration, replay, audit log |
+| connectors | Every transfer through an endpoint whose secret is stored fails: since 0022, their query gets the sealed value and its environment as one text, which does not open (the query alone was run, not the service) |
+| worker | The retention sweep of production is refused, every hour, when its policy is under 6 years (0029). Nothing is removed meanwhile. The steps of a message, its outputs, numbers and schedules work |
+
+Deliveries that fail for the length of an upgrade are not worth the minutes it would save on one
+machine. So `migrate` guards the order: when migrations are missing, it refuses to start while the
+api, the worker or the connectors are connected to the database. An api with nothing to do holds no
+connection and is not seen, so stop all three yourself, as the steps below do. It also refuses a
+database that a newer release has migrated, so that an older version is not started on it by
+mistake (the `migrate` of 1.0.0-rc.1 only says so, and goes on).
 
 **Migration 0022** (the endpoints' secrets sealed to a public key) is not expand-then-contract:
 it recreates `connectors.endpoint_secret` with another shape and stores only values of the new
 format (`lsec2`). An api or connectors image from before it fails on stored secrets once it has
 run. So:
 
-- **Upgrading across it** is not rolling: stop the api and the connectors, run the upgrade, and
-  start both together with the new version.
+- **Upgrading across it** needs the api and the connectors stopped, as every upgrade, and both
+  started together with the new version.
 - **Going back** to a version before it restores the database from the backup taken before the
   upgrade (the row above); running the earlier images on the upgraded database does not work.
 - **Its check of the stored values is `NOT VALID`**: values of the former format (`lsec1`) stay
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**ERP files of more than 10,000 documents** (outbound flows) now fail with `TOO_MANY_DOCUMENTS`, as
+partners' files of more than 10,000 messages already do. There was no limit before, and such a file
+ended the time of its job. Have the ERP write them in several files.
+
+**Version 2 of `message.map`**: the worker maps a file of many messages in several jobs, and those
+after the first are of version 2, which workers from before it do not know: one that reads such a
+job gives it up, and the message fails with `PROCESSING_STOPPED`. Only a file of more than about a
+thousand messages is concerned, and only while replicas of both versions run. Replace every
+replica of the worker together, or replay such a message once they all are.
+
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
-connectors from before it refuse a job with a field they do not know. Upgrade the connectors
-before the worker, or both together, as a normal upgrade does.
+connectors from before it refuse a job with a field they do not know. The other way round, the
+connectors since #486 refuse the file name that a worker from before gave its alert mails
+(`[Libredi] Production: message ….txt`, with a colon): such a job fails as `INVALID_JOB`, and the
+alert is lost. So neither order is safe while deliveries wait. Upgrade the worker and the
+connectors together, as a normal upgrade does, with no alert left to deliver. `install.sh
+--upgrade` stops both at once and does not wait: before you run it, stop the worker, leave the
+connectors running, and wait until this gives 0. It counts the alert mails of the former version
+that still wait, not the files.
+
+```bash
+docker compose stop worker
+docker compose exec -T postgres psql -U libredi -d libredi -Atc "SELECT count(*) FROM pgmq.q_connectors_deliver WHERE message -> 'payload' ->> 'fileName' LIKE '[Libredi]%:%'"
+```
+
+When it does not reach 0, the mail server does not take them: upgrade all the same, and read on the
+console the messages they are about. A letter in `connectors_deliver_dlq` that the connectors
+refused for its name is an alert nobody received: the message it is about is on the console.
 
 ## Running an upgrade
 
 Read the release notes of every version between yours and the new one first. Then follow the
 path of your installation.
 
-Since 1.0.0-rc.1, three changes ask something of an upgrade:
+Since 1.0.0-rc.1, these changes ask something of an upgrade (and files set aside while the api
+refused the connectors' token, before #648, have [a way back](sftp-gateway.md#files-left-in-in)):
 
 - **Mailboxes** (#489): an `imap` endpoint takes mail only with a DMARC pass for the From domain
   (by default), or an aligned DKIM pass, that the receiving mail server wrote, and needs the
   `authServId` of that server. Give it to every mailbox in the connectors' configuration before
   you upgrade: one without it stays off after the start, with `endpoint disabled` and
   `SENDER_CHECK_NOT_CONFIGURED` in the connectors' log and the alert `LibrediEndpointDisabled`
-  ([connectors](connectors.md#files-in)).
+  ([connectors](connectors.md#files-in)). Check too that the server removes the
+  `Authentication-Results` headers that arrive from outside with its id, and writes a result of the
+  chosen check on every mail (`dmarc=none` when there is nothing to check): the check relies on both.
+  After the start, look at the first mails of each partner: `libredi_connector_mails_refused_total`
+  counts the refused ones by reason, and the same page says what each reason asks for.
 - **Senders** (migrations 0019 and 0034, #641): the `senders` check
   ([`scripts/upgrade-checks/senders.sql`](../scripts/upgrade-checks/senders.sql)) lists what the
   worker of the new version would refuse, now including an identifier that one sender could
   carry for two partners of an environment. `check-upgrade.sh` runs it, on both paths below.
+- **Two deployments of the connectors on one database** (#872), one per environment: each tells the
+  others that it takes jobs, and they leave it its own, whatever the backlog. One of 1.0.0-rc.1 says
+  nothing: upgrade both together, or the jobs of the other environment go on failing after
+  `deliver.foreignWait`.
+- **The lists at volume** (migration 0039): it builds nine indexes on the messages and the audit log
+  while the services are stopped, about a minute for two million messages, and then `migrate` asks
+  you to accept that time ([what the start does](#what-the-start-does)). It needs the
+  extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
+  that runs the migrations must be able to create it. A message that failed without a recorded error
+  gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
+  ends with a space or a dot, runs no more: the `file-names` check lists them
+  ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+- **Partner overrides** (#711): the worker now applies those in the settings of a flow
+  (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
+  test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
+  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
+  api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+- **What goes to partners** (#604, #608, migration 0036): the test environment marks every
+  interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
+  marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
+  whose settings hold `envelope.test`, or a `fileNames` it does not know, which 1.0.0-rc.1 took:
+  remove them from the documents and scripts you send. In production the names change only where two
+  partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
+  reads the names of your test files.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
@@ -109,14 +186,16 @@ the folder of the stack:
    Fix what it lists, run it again until it says there is nothing to fix, then go on. It exits
    with 1 while something is listed. It reaches the database through `docker compose`, so run it
    with the same `COMPOSE_PROJECT_NAME` as the running stack, if you set one.
-   Then check the promoted and retired mappings against the new engine, with an API token of the
-   running instance: `LIBREDI_API_TOKEN=<token> pnpm --filter @libredi/cli libredi recheck --api
-   <url of its api>`. A promoted version is frozen but the engine that runs it is not: the version
-   of `jsonata` is in the release notes, and each mapped message records the engine of the
-   worker's release (`engine` in the `detail` of its move to `mapped`, in `api.transitions`).
-   Every version must pass: one that fails would map its messages differently after the upgrade;
-   fix it in test and promote it again first. A release that changes the engine is best upgraded
-   all at once, not one service at a time.
+   Then check the promoted mappings against the new engine, with an API token of the running
+   instance that is allowed in every environment: `LIBREDI_API_TOKEN=<token> pnpm --filter
+   @libredi/cli libredi recheck --api <url of its api>`. A promoted version is frozen but the
+   engine that runs it is not: the version of `jsonata` is in the release notes, and each mapped
+   message records the engine of the worker's release (`engine` in the `detail` of its move to
+   `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
+   fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
+   the new version, and run the check again. The versions that no flow runs any more are listed
+   apart, as warnings: only the replay of an old message runs them. A release that changes the
+   engine is best upgraded all at once, not one service at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here
@@ -137,13 +216,52 @@ the folder of the stack:
 
 ### What the start does
 
-The one-shot `migrate` service runs first: it applies the missing migrations in order, each in one
-transaction, under an advisory lock, then sets the login roles; the services start once it has
-succeeded, and take the jobs that waited in the queues
-([contracts between services](#contracts-between-services)). A failed migration leaves nothing
-behind: its transaction is rolled back, `migrate` exits with an error that
-`docker compose logs migrate` shows, and the services do not start. Fix the cause and start again,
-or roll back.
+The one-shot `migrate` service runs first: under an advisory lock, it applies the missing
+migrations in order, all in one transaction, then sets the login roles; the services start once it
+has succeeded, and take the jobs that waited in the queues
+([contracts between services](#contracts-between-services)).
+
+**When a migration fails**, none of them is applied: the database is at the migration it was at
+before, `migrate` exits with an error that says so (`docker compose logs migrate`), and the services
+do not start. Then either:
+
+- fix the cause and start again. An error about a lock means that another session uses a table:
+  `migrate` has already tried five times, so find that session (`pg_stat_activity`) and end it;
+- or start the version you came from again. Its database has not changed, so no restore is needed.
+
+Trust the error over this page: it says "Nothing was changed" only when that is so. After the
+migrations, `migrate` sets the environments and the login roles; if that fails, it says that the
+migrations are applied, and the earlier version cannot go on with that database: run it again.
+
+**When it would take long**: an index or a check on a table that grows with the traffic reads it
+whole, and nothing can write to that table until the end of the upgrade. `migrate` estimates that
+time from the one its author measured and from the rows of your database. Over 60 seconds, it
+refuses to start, and says the time and what to set to accept it, in `.env` or for one start:
+
+```bash
+LIBREDI_MIGRATE_MAX_WAIT_SECONDS=300 docker compose up --wait
+```
+
+From a git checkout, you can know it before you stop anything, once the images of the new version are
+built (step 3) and while the old version runs. It only reads, and exits with 1 over the limit:
+
+```bash
+docker compose run --rm --no-deps migrate node dist/migrate.js --plan
+```
+
+`install.sh --upgrade` does not ask it beforehand: over the limit, its start fails with the services
+stopped and the database unchanged. Set the variable in `.env`, then run the same command again.
+
+| Migration | Holds | Measured |
+| --- | --- | --- |
+| 0027 | `api.messages`, for its index `messages_partner_recorded` | 1.35 s on 2,081,612 rows, in memory for the most part: longer on a cold disk |
+| 0039 | `api.messages`, for five indexes and a check | 38 s on 2,081,612 rows |
+| 0039 | `api.audit_log`, for four indexes | 26 s on 2,494,853 rows |
+| 0041 | `api.messages`, for a column, a check and two indexes | 1.2 s on 473,210 rows |
+
+The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@libredi/db` check
+it). Their own durations, which add to the time a table stays locked, are in the output of
+`migrate`.
 
 ## Rolling back
 
@@ -188,8 +306,10 @@ fictitious data:
 3. It runs the [checks before an upgrade](#checks-before-an-upgrade) of the checkout on the old
    data, fixes what they list as an operator would (the partner's GLN), and runs them again: they
    must pass.
-4. It builds the images of the checkout, stops the services that take files, backs up (encrypted
-   and signed), and starts the checkout on the same volumes and archive, without its worker.
+4. It builds the images of the checkout, and checks that its `migrate` refuses to start, and changes
+   nothing, while the old services run. Then it stops the services that take files, backs up
+   (encrypted and signed), and starts the checkout on the same volumes and archive, without its
+   worker.
 5. It checks that every migration of the checkout is applied, and that the messages,
    transitions, audit log, archive objects and numbering of before are unchanged, row for row.
 6. It imports the flow folders of before through the api (`libredi flow import`), then starts the
@@ -211,6 +331,7 @@ say to run the script.
 | Check | From | Lists | Fix |
 | --- | --- | --- | --- |
 | `senders` | Migrations 0019 and 0034 | Each partner of an environment that files may come from (an active partner with an enabled endpoint or flow, or inbound files in the last 90 days) but has no identifiers; each sender (UNB) of the last 90 days that is none of the identifiers of the partner it came from; inbound files of the last 90 days that came from no partner. From 0019, the worker refuses such files ([`SENDER_NOT_PARTNER`](validation-errors.md#sender_not_partner)). From 0034, each identifier that one sender could carry for two partners of an environment, as a row for each: the worker refuses that sender, whichever of the two the file came from ([`SENDER_AMBIGUOUS`](validation-errors.md#sender_ambiguous)). | Add to the partner the identifier, with its qualifier, that its interchanges give as sender ([console](console.md), Partners page). Files from no partner were posted to the api without `partnerId` (post them with it), or came through an endpoint without a partner (give the endpoint its partner). Give each of two partners that share a value its own qualifier, or remove the identifier from the one that does not send it. A replay of a file older than 90 days is checked like a new file: if you replay old files, check their senders too. |
+| `file-names` | The delivery contract (#486) | Each inbound flow whose ERP files have a name the new version delivers nowhere: a character Windows refuses (a colon), a control or an invisible one, a space or a dot at an end, a name Windows reserves, or more than 200 bytes with the id of the message, which the worker puts before the extension. Version 1.0.0-rc.1 took any name; the worker now refuses the messages of such a flow before it accepts them (`FLOW_NOT_CONFIGURED`, with the rule the name breaks). | Change the `name` of the file in the flow's ERP format, or its `outputName`, in test, and promote the flow. |
 
 ## Rules for changes
 
@@ -219,23 +340,37 @@ What a pull request must do so that the upgrades above stay safe. A reviewer che
 ### Database migrations
 
 The migrations are plain SQL files applied in order by the runner of `@libredi/db` (#237): one
-transaction per file, an advisory lock so that only one replica applies them, the SHA-256 of each
-applied file recorded.
+transaction for all those that are missing, an advisory lock so that only one replica applies them,
+the SHA-256 of each applied file recorded.
 
 - **Never change a migration once merged**; fix forward with a new file. The runner refuses an
   applied file whose content changed.
-- **Expand, then contract.** A rolling upgrade runs the new code and the old one side by side on
-  the new schema, so a release only adds (tables, nullable columns, columns with a default,
-  functions, values in data tables). Removing or renaming goes over two releases: the first stops
-  using the old thing and writes both if needed, the next removes it.
-- **No long lock on a busy table.** Add a column with a constant default (instant since
-  PostgreSQL 11), not one that rewrites the table; create an index with `CREATE INDEX
-  CONCURRENTLY`, in a file of its own outside a transaction; add a constraint `NOT VALID`, then
-  `VALIDATE` it in a later step. Set `lock_timeout` in a migration that takes a strong lock.
+- **Say what it takes away.** The services are stopped during an upgrade, so a migration may drop,
+  rename or narrow something that the previous release uses, if the code of the same release no
+  longer does. The linter asks for the reason. Where a rolling upgrade must be kept (none is
+  today), it goes over two releases: the first adds the new thing and stops using the old one, the
+  next takes the old one away.
+- **Never** end the transaction of the upgrade (`COMMIT`), or change something outside the database:
+  a failed upgrade could not undo it.
+- **No long lock on a busy table, without saying how long.** Add a column with a constant default
+  (instant since PostgreSQL 11), not one that rewrites the table; add a constraint `NOT VALID`,
+  then `VALIDATE` it in a later migration. An index on a table that grows with the traffic is
+  built in the migration's transaction, while every write of the table waits: the upgrade stops the
+  services that take files first, and the migration says how long the index takes on 2 million
+  messages. (`CREATE INDEX CONCURRENTLY` cannot run in a transaction, and the runner has no other
+  way to apply a file.)
+- **No long wait for a lock.** Everything that uses a table waits behind a migration that waits for
+  its strong lock. The runner gives each migration 5 seconds per lock (`lock_timeout`); one that
+  times out has changed nothing and can be run again. A migration may set its own limit, which the
+  linter keeps to 10 seconds.
 - **No large backfill in a migration.** Copying or recomputing data for millions of rows is a job
   of the worker, in batches, after the migration has added what it fills.
 - **States and codes are data.** A new state of the message lifecycle, or a new environment, is a
   row in a table, not an `ALTER TYPE`, so that it is added like the rest.
+- **Linted.** The tests of `@libredi/db` read every migration with PostgreSQL's own parser and
+  refuse what breaks these rules, with what to do instead
+  ([the linter](../packages/db/README.md#the-linter)). A statement that is safe all the same says
+  why above it, for the reviewer: `-- lint: allow <rule>: <reason>`.
 - **Tested from an empty database and from the previous release.** The tests of `@libredi/db`
   apply every migration to an empty database; the [upgrade drill](#the-upgrade-drill) upgrades
   the previous release, with its data, to the pull request, in CI on every pull request that adds
@@ -243,8 +378,8 @@ applied file recorded.
 
 ### Contracts between services
 
-During a rolling upgrade, two versions of a service talk to each other, so every contract is read
-by the version before and after it ([contracts](../contracts/README.md)):
+The queues keep the jobs of the version before during an upgrade, and partners and ERPs do not
+upgrade with Libredi, so every contract is read by the version before and after it ([contracts](../contracts/README.md)):
 
 - **Jobs** carry a `version` per job type. A release that changes a payload in a breaking way adds
   a version; consumers handle the new and the previous one before producers send the new one,
@@ -295,11 +430,7 @@ gate and the console read it so: the order of the fields of a mapping is the ord
 (#533). The versions stored before it lost their order, as PostgreSQL's jsonb keeps the keys of an
 object its own way (shortest first), and they keep running in that order. Their files, imported
 again with `libredi flow import`, give each mapping a new version in the order written, to promote
-as any other. An api of the earlier version, still running during a rolling upgrade, stores its
-new versions, and the drafts it changes, in jsonb's order: import them again once the upgrade is
-over. The migration waits 5 seconds at most for the lock of `api.mapping_versions`, which the
-workers read at every step: if it times out, it has changed nothing, and the upgrade can be run
-again.
+as any other.
 
 Upgrade the api before using `libredi flow import` of this version against it: an api of an
 earlier version gives the versions in jsonb's order, so the command, which compares them as

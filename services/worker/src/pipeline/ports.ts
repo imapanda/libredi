@@ -1,5 +1,6 @@
 import type {
   EnvelopeSettings,
+  OverridesView,
   PartyExpectation,
   RegistryView,
   SentInterchange,
@@ -34,6 +35,8 @@ export interface StoredMessage {
   readonly outputs?: readonly OutputFile[];
   /** When it entered its state. */
   readonly since?: Date;
+  /** A failed message given by {@link MessageStore.sentTo}: the code of its error. */
+  readonly errorCode?: string;
   /** Outbound: what was sent, to recognise its acknowledgement (CONTRL). */
   readonly sent?: SentInterchange;
   /** The partner the file came from (inbound) or goes to (outbound). */
@@ -78,6 +81,34 @@ export interface DocumentRecord {
   readonly reference?: string;
   readonly messageType?: string;
   readonly messageVersion?: string;
+}
+
+/** An acknowledgement (CONTRL) written for an interchange received, as it goes to the connectors. */
+export interface AcknowledgementSent {
+  readonly sha256: string;
+  readonly size: number;
+  readonly name: string;
+  /** The interchange answered: its place in the file, from 1, and its reference (UNB 0020). */
+  readonly position: number;
+  readonly interchange: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected";
+  /** The control reference of the CONTRL itself. */
+  readonly reference: string;
+}
+
+/** What a partner's CONTRL says of an outbound message it was matched with. */
+export interface AcknowledgementReceived {
+  readonly messageId: string;
+  readonly outcome: "accepted" | "partially_rejected" | "rejected" | "received";
+  /** False when it says the contrary of the answer the message has, which stays. */
+  readonly applied: boolean;
+}
+
+/** What the connectors say of the delivery of an acknowledgement; `error` when it failed. */
+export interface AcknowledgementResult {
+  readonly sha256: string;
+  readonly at: Date;
+  readonly error?: { readonly code: string; readonly message: string };
 }
 
 export interface MessageStore {
@@ -126,16 +157,50 @@ export interface MessageStore {
     id: string,
     interchanges: readonly InterchangeKey[],
   ): Promise<RepeatedInterchange[]>;
-  /** Records what an outbound message sent, for the acknowledgement to come. */
-  setSent(client: SqlClient, id: string, sent: SentInterchange): Promise<void>;
+  /**
+   * Records what an outbound message sent, for the acknowledgement to come, and whether it asked
+   * for one (UNB 0031): one that did not waits for none (#653).
+   */
+  setSent(
+    client: SqlClient,
+    id: string,
+    sent: SentInterchange,
+    acknowledgementRequested: boolean,
+  ): Promise<void>;
+  /**
+   * Records the CONTRLs written for an inbound message, in the transaction that hands them to the
+   * connectors: an interchange has one, and a second is refused.
+   */
+  recordAcknowledgementsSent(
+    client: SqlClient,
+    id: string,
+    acknowledgements: readonly AcknowledgementSent[],
+  ): Promise<void>;
+  /**
+   * Records what became of the delivery of a CONTRL of an inbound message: false when the file is
+   * not one of them. Delivered, it stays so, whatever is told later.
+   */
+  acknowledgementResult(
+    client: SqlClient,
+    id: string,
+    result: AcknowledgementResult,
+  ): Promise<boolean>;
+  /** Records what the CONTRL of the message `contrlId` says of the outbound messages it answers. */
+  recordAcknowledgementsReceived(
+    client: SqlClient,
+    contrlId: string,
+    acknowledgements: readonly AcknowledgementReceived[],
+  ): Promise<void>;
   /** The delivered outbound messages of an environment, with what they sent. */
   awaitingAcknowledgement(
     client: SqlClient,
     environment: "test" | "production",
   ): Promise<StoredMessage[]>;
   /**
-   * The delivered outbound messages sent to `partner` whose interchange has one of `references`:
-   * what a CONTRL of that partner may answer.
+   * The outbound messages sent to `partner` whose interchange has one of `references`: what a
+   * CONTRL of that partner may answer, whatever their state. An interchange is recorded with the
+   * delivery job, so its partner may answer before the result of the delivery is applied (#607).
+   * They stay as they are until the transaction ends.
    */
   sentTo(
     client: SqlClient,
@@ -143,19 +208,29 @@ export interface MessageStore {
     partner: string,
     references: readonly string[],
   ): Promise<StoredMessage[]>;
+  /**
+   * For a replay: how the other messages of the same file left `received` (those it repeats, and
+   * their other replays), with the code of those that failed there (#606).
+   */
+  earlierReadings(client: SqlClient, id: string): Promise<readonly EarlierReading[]>;
   /** The identifiers of a partner, with their qualifier (empty when the scheme has none). */
   partnerIdentifiers(client: SqlClient, partner: string): Promise<readonly PartnerIdentifier[]>;
   /**
-   * How many partners of the environment could own a sender: those with an identifier of its value
-   * whose qualifier is the same or empty (which takes any). More than one: the sender is
-   * ambiguous. A count, never who they are.
+   * How many partners of the environment could own each of these senders, in their order: those
+   * with an identifier of its value whose qualifier is the same or empty (which takes any). More
+   * than one: the sender is ambiguous. Counts, never who they are, in one query.
    */
   senderPartners(
     client: SqlClient,
     environment: string,
-    value: string,
-    qualifier: string,
-  ): Promise<number>;
+    senders: readonly PartnerIdentifier[],
+  ): Promise<number[]>;
+}
+
+/** How another message of the same file as a replay left `received`. */
+export interface EarlierReading {
+  readonly to: State;
+  readonly errorCode?: string;
 }
 
 /** An identifier of a partner, as its settings give it: what its interchanges say it is. */
@@ -170,6 +245,8 @@ export interface Archive {
   get(sha256: string): Promise<Uint8Array>;
   /** Whether the archive holds the object, without reading it; optional. */
   has?(sha256: string): Promise<boolean>;
+  /** The size of the object in bytes, without reading it, undefined without it; optional. */
+  size?(sha256: string): Promise<number | undefined>;
 }
 
 /** A failure of the translator that a retry cannot fix: the mapping fails on this document (422). */
@@ -188,10 +265,11 @@ export class MappingFailed extends Error {
 /**
  * The translator service (#254): runs a mapping on a JSON document of the archive and answers the
  * reference of the output. Throws MappingFailed when the mapping fails on the document; any other
- * error (503, a network failure) is retried.
+ * error (503, a network failure) is retried. `signal` ends the call, and any wait for a translator
+ * that is busy.
  */
 export interface Translator {
-  runMapping(mapping: Mapping, inputSha256: string): Promise<string>;
+  runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string>;
 }
 
 export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
@@ -208,6 +286,11 @@ export interface InboundFlow {
     readonly agency: string;
   };
   readonly registries: readonly RegistryView[];
+  /**
+   * What the partner changes in them (contracts/overrides), applied in order: to check what it
+   * sends, in the CONTRL that answers it, and in the trees its messages are read into (#711).
+   */
+  readonly overrides?: readonly OverridesView[];
   /** Applied one after the other, each with its version for the record of the transition. */
   readonly mappings: readonly FlowMapping[];
   readonly format: ErpFormat;
@@ -226,7 +309,11 @@ export interface InboundFlow {
    * Where the CONTRL of an interchange that asks for one (UNB 0031) goes: an outbound endpoint of
    * the connectors, back to the partner. Without it, no CONTRL is written.
    */
-  readonly acknowledgements?: { readonly endpoint: string };
+  readonly acknowledgements?: {
+    readonly endpoint: string;
+    /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
+    readonly fileNames?: "per-message";
+  };
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }
@@ -244,14 +331,25 @@ export interface OutboundFlow {
     readonly associationCode?: string;
   };
   readonly registries: readonly RegistryView[];
+  /** As {@link InboundFlow.overrides}, for the messages built for the partner. */
+  readonly overrides?: readonly OverridesView[];
   /** The ERP mappings first, the partner's mapping last. */
   readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
   readonly format: CsvFormat | FixedWidthFormat;
-  /** The envelope of the interchanges, without the reference and the date of each. */
-  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt">;
+  /**
+   * The envelope of the interchanges, without the reference and the date of each, nor the test
+   * indicator, which the environment of the message gives (#604).
+   */
+  readonly envelope: Omit<EnvelopeSettings, "reference" | "preparedAt" | "test">;
   /** The outbound endpoint of the connectors that sends the interchanges to the partner. */
   readonly endpoint: string;
+  /**
+   * How the interchanges are named: by their control reference, `<reference>.edi`, unless
+   * `per-message`, which adds the id of the message. References are numbered per partner, so two
+   * partners whose interchanges go to one folder would write the same names (#608).
+   */
+  readonly fileNames?: "per-message";
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

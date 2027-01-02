@@ -53,6 +53,7 @@ func TestHookStreamsAnUploadWithoutHoldingIt(t *testing.T) {
 	const size = 40 << 20
 	var got Upload
 	h := &Hook{Archive: &archive.Filesystem{Root: t.TempDir()}, Username: "sftpgo", Password: []byte("secret"),
+		Now:    func() time.Time { return now },
 		Intake: intakeFunc(func(_ context.Context, u Upload) (string, error) { got = u; return "msg-1", nil })}
 	r, done := uploadOf(t, size)
 	defer done()
@@ -65,8 +66,8 @@ func TestHookStreamsAnUploadWithoutHoldingIt(t *testing.T) {
 	if w.Code != http.StatusOK || got.Size != size || !got.Ref.Valid() {
 		t.Fatalf("status %d, upload %+v", w.Code, got)
 	}
-	if got.IdempotencyKey != uploadKey("retail", "/in/big.edi", string(got.Ref)) {
-		t.Fatalf("key %q is not the one of the user, the path and the content", got.IdempotencyKey)
+	if got.IdempotencyKey != uploadKey("retail", "/in/big.edi", string(got.Ref), calledAt(now)) {
+		t.Fatalf("key %q is not the one of the user, the path, the content and the time", got.IdempotencyKey)
 	}
 	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 8<<20 {
 		t.Fatalf("handling a %d MiB upload allocated %d MiB: it is held, not streamed", size>>20, alloc>>20)

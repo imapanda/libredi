@@ -50,8 +50,13 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	key := r.Header.Get("X-SFTPGO-API-KEY")
 	user, ok := strings.CutPrefix(key, f.key+".")
-	if !ok || f.files[user] == nil {
+	if !ok || f.files[user] == nil { // as v2.8.0 answers
 		w.WriteHeader(http.StatusUnauthorized)
+		text := "the user associated with the provided api key cannot be authenticated"
+		if !ok {
+			text = "the provided api key cannot be authenticated"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": text, "message": ""})
 		return
 	}
 	files := f.files[user]
@@ -94,12 +99,15 @@ func (f *fakeSFTPGo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, file.body)
 	case "POST /api/v2/user/dirs":
 		if _, ok := files[p]; ok {
-			w.WriteHeader(http.StatusBadRequest) // SFTPGo refuses a folder that exists
+			w.WriteHeader(http.StatusInternalServerError) // as v2.8.0 answers for a folder that exists
 			return
 		}
 		files[p] = fakeFile{dir: true}
 		w.WriteHeader(http.StatusCreated)
 	case "POST /api/v2/user/file-actions/move":
+		if f.moveStatus == http.StatusNotFound {
+			delete(files, p) // the rule moved it first
+		}
 		if f.moveStatus != 0 || f.failMove[p] {
 			w.WriteHeader(cmp(f.moveStatus, http.StatusInternalServerError))
 			return
@@ -138,6 +146,35 @@ type recordingIntake struct {
 	refuse   map[string]bool
 	down     bool
 	wait     time.Duration // asks to wait this long (429) when set
+	// before are the messages the api has already, for Recorded; lost makes Recorded fail.
+	before []recordedBefore
+	lost   error
+	asked  []time.Time        // since when it was asked
+	after  func(received int) // told of each file received
+}
+
+// recordedBefore is a message the api has: the file it was made of, and when it was received.
+type recordedBefore struct {
+	id, user, path, content string
+	at                      time.Time
+}
+
+func (r *recordingIntake) Recorded(_ context.Context, u Upload, since time.Time) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, since)
+	if r.lost != nil {
+		return "", r.lost
+	}
+	if r.down {
+		return "", errors.New("api unavailable")
+	}
+	for _, m := range r.before {
+		if m.user == u.User && m.path == u.Path && sha256Hex(m.content) == string(u.Ref) && !m.at.Before(since) {
+			return m.id, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
@@ -153,6 +190,9 @@ func (r *recordingIntake) Receive(_ context.Context, u Upload) (string, error) {
 		return "", ErrRejected
 	}
 	r.received = append(r.received, u)
+	if r.after != nil {
+		r.after(len(r.received))
+	}
 	return "msg-" + u.FileName, nil
 }
 
@@ -206,7 +246,7 @@ func TestSweepSendsAgainWhatTheHookLeftInTheInFolder(t *testing.T) {
 	}
 	got := in.received[0]
 	if got.User != "retail" || got.Path != "/in/po-0100.edi" || got.FileName != "po-0100.edi" ||
-		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'")) ||
+		got.IdempotencyKey != uploadKey("retail", "/in/po-0100.edi", sha256Hex("UNB+UNOA:3+RETAIL'"), leftSince(now.Add(-time.Hour))) ||
 		got.Size != int64(len("UNB+UNOA:3+RETAIL'")) || !got.Ref.Valid() {
 		t.Fatalf("intake got %+v", got)
 	}
@@ -427,12 +467,13 @@ func TestSweepGivesNothingUpWhileTheIntakeIsDown(t *testing.T) {
 // When the intake asks to wait (429: the partner's quota), the sweep of that user stops, and
 // its files are not downloaded again before the time the intake gave.
 func TestSweepWaitsAsTheIntakeAsks(t *testing.T) {
-	fake, in, s, _ := sweepSetup(t)
+	fake, in, s, logs := sweepSetup(t)
 	in.wait = time.Hour
-	if report, err := s.Sweep(t.Context()); report.Failed != 1 {
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Failed: 1}) {
 		t.Fatalf("first sweep: %+v, %v; want the first file only", report, err)
-	} else if wait, ok := retry.AfterOf(err); !ok || wait != time.Hour {
-		t.Fatalf("first sweep: %v; want the wait", err)
+	}
+	if !strings.Contains(logs.String(), `"waitSeconds":3600`) {
+		t.Fatalf("the log does not say the wait:\n%s", logs)
 	}
 	downloads := func() int {
 		fake.mu.Lock()
@@ -483,8 +524,8 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 	}
 	fake.files["retail"]["/in/po-0200.edi"] = fakeFile{body: "UNB+UNOA:3+NEW'", modified: now.Add(-time.Hour)}
 	in.wait = time.Hour
-	if _, err := s.Sweep(t.Context()); err == nil {
-		t.Fatal("the sweep did not stop at the intake's 429")
+	if report, err := s.Sweep(t.Context()); err != nil || report != (SweepReport{Failed: 1}) {
+		t.Fatalf("the sweep did not stop at the intake's 429: %+v, %v", report, err)
 	}
 	in.wait = 0
 	s.Now = func() time.Time { return now.Add(2 * time.Hour) }
@@ -499,5 +540,22 @@ func TestSweepKeepsWhatItGaveUpWhenItStops(t *testing.T) {
 	}
 	if stuck != 3 || strings.Count(logs.String(), "left alone until a restart") != 1 {
 		t.Fatalf("the file given up was sent %d times, want 3:\n%s", stuck, logs)
+	}
+}
+
+// What a sweep could not see is told (#650): the gateway that gives no folder at all, and the files
+// that stay in an in folder for more than a day, whatever keeps them there.
+func TestSweepSaysWhatItReadAndWhatStays(t *testing.T) {
+	fake, _, s, _ := sweepSetup(t)
+	day := now.Add(-25 * time.Hour)
+	fake.files["retail"]["/in/order.part"] = fakeFile{body: "a temporary name", modified: day}
+	fake.files["retail"]["/in/a\x01b.edi"] = fakeFile{body: "a name that is refused", modified: day}
+	fake.files["retail"]["/in/.hidden"] = fakeFile{body: "SFTPGo's own", modified: day}
+	if _, err := s.Sweep(t.Context()); err != nil || s.Folders() != (Folders{Listed: 2, Left: 2}) {
+		t.Fatalf("%+v, %v; want two users read and two files left", s.Folders(), err)
+	}
+	s.API.Key = []byte("another.key")
+	if _, err := s.Sweep(t.Context()); err == nil || s.Folders() != (Folders{}) {
+		t.Fatalf("a key that is refused: %+v, %v", s.Folders(), err)
 	}
 }

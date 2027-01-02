@@ -61,7 +61,7 @@ shown message by message; nothing is written or sent.
 | `--overrides <path>` | A document of [partner overrides](../../docs/partner-overrides.md) ([`contracts/overrides`](../../contracts/overrides/README.md)): the rules a partner changes, applied on top of the registry of its directory, which a `--registry` must give. Repeat for several, the last one winning. Each is checked against its schema and against the registry as the documents before it leave it; one that is not valid, or names what that registry does not have, is refused (exit status 3, up to three problems shown). Rules about a directory need its `--registry`; a document of severities alone does not. A file named twice is applied twice, where it was named |
 | `--no-tree` | Leave out the segments; the interchanges and messages are still listed |
 | `--max-issues <n>` | Most issues to list; all are counted. Default 1000 |
-| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 64 MiB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
+| `--memory-budget <n>` | Most memory, in bytes, for the arrays of one message (4,096 to 2^31). Default 16 MiB, a message of about 4 MB. A message that needs more is reported as `MESSAGE_TOO_LARGE` and the check stops there |
 | `--code-lists <mode>` | `closed` (default: the lists that hold every valid value), `all` (open lists too, as warnings) or `off` |
 | `-h`, `--help` | Show the help |
 
@@ -196,16 +196,21 @@ the order of the properties does not count, the order of array items does.
 small.mapping.yaml: Test mapping, version 2
 FAIL missing and unexpected
   lines[1]: missing, expected {"lineNumber":2}
-  documentNumber: not expected, got "1"
+  documentNumber: not expected, got "1" (line 9)
 FAIL a bad number
-  EXPRESSION_FAILED in lines[1].lineNumber: Unable to cast value to a number: "x" (D3030)
+  EXPRESSION_FAILED in lines[1].lineNumber: $number() cannot read a number: n gives "x". Read another element, or guard the field for the messages that have no number there. (item 2 of rows)
+    line 13: $number(n)
+                    ^
 Result: 2 of 2 fixtures fail.
 ```
 
 Each difference gives the path of the value, then what was expected and what came out (`changed`),
-or only one of them (`missing`, `not expected`); the first 20 are shown for each fixture. A fixture
-that fails gives the error code of the runner and the field. A fixture that no real message
-gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
+or only one of them (`missing`, `not expected`), and the line of the expression in the file; the
+first 20 are shown for each fixture. A fixture that fails gives the code of the error, the field,
+what the expression read, what that gave (32 characters of it at most) and what to change, then the
+expression with a caret under the call that failed: [Errors of a
+mapping](../../docs/validation-errors.md#errors-of-a-mapping) explains each. A fixture that no real
+message gives fails too, with `FIXTURE_INVALID` after what its run gave: its canonical side is not a
 valid canonical document (`contracts/canonical/v1`), or the input of an inbound EDIFACT mapping
 holds a number, a boolean or `null` where the reader gives text (#537). A last line, `Low
 confidence, to review before promotion: ...`, lists the fields of `low` confidence, which block
@@ -228,32 +233,46 @@ The canonical side of the fixtures is not checked against the canonical schemas 
 libredi recheck --api <url> [--timeout <ms>]
 ```
 
-Runs again the fixtures of every **promoted** mapping version an instance stores, and of every
-**retired** one (replays run them), on the engine of this release (`jsonata` of the catalog, named
-in the first line). A promoted version is frozen, the
-engine is not: run it from the new release, against the instance about to be upgraded, before the
-upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the mappings through the
-API (`--api`, or `LIBREDI_API_URL`) with the token of `LIBREDI_API_TOKEN` (any role), and changes
-nothing. Drafts are left out: they run in test only. A fixture fails as with `libredi test`, also
-when the fixture itself is invalid (`FIXTURE_INVALID`). An instance with no promoted version is
-not a pass: nothing was checked (3).
+Runs again the fixtures of the **promoted** and **retired** mapping versions an instance stores, on
+the engine of this release (`jsonata` of the catalog, named in the first line). A promoted version
+is frozen, the engine is not: run it from the new release, against the instance about to be
+upgraded, before the upgrade ([upgrades](../../docs/upgrades.md#running-an-upgrade)). It reads the
+environments, their flows and the mappings through the API (`--api`, or `LIBREDI_API_URL`) with the
+token of `LIBREDI_API_TOKEN` (any role, allowed in every environment), and changes nothing.
+
+- **What decides is the versions that an enabled flow runs**, in any environment. To repair one that
+  fails, make a version that passes, and have the flows run it: the old one stays in the instance,
+  and no longer counts ([#652](https://github.com/imapanda/libredi/issues/652)).
+- **The other versions**, promoted and replaced since, or retired, only run when an old message is
+  replayed with them. They are checked too; one that fails is a warning, which says when a
+  disabled flow runs it: do not enable that flow before it runs a version that passes.
+- **A fixture that this release refuses** (`FIXTURE_INVALID`: it breaks a rule newer than the
+  version) is a warning when the mapping gives the output it expects, which is all the engine is
+  asked. It may say little of real messages, for example when it holds a number where a message
+  gives text: correct it in the next version, whose promotion is refused otherwise.
+- **Drafts are left out**: they run in test only.
+
+An instance whose enabled flows run no promoted version is not a pass: nothing was checked (3).
+
+Each line is printed as it is known, one mapping after the other:
 
 ```text
-Engine: jsonata 2.3.1. 2 promoted and 0 retired mapping versions.
-pass mapping 1 version 1 (Order to CSV): 3 fixtures
-FAIL mapping 2 version 1 (Order to CSV):
+Engine: jsonata 2.3.3.
+warn mapping 1 version 1 (Order to CSV), which no flow runs: the output is not the one expected
   FAIL first order
     extra: missing, expected "x"
   Result: 1 of 1 fixture fails.
-Result: 1 of 2 versions fail on jsonata 2.3.1: do not upgrade before they are fixed and promoted again.
+pass mapping 1 version 2 (Order to CSV): 3 fixtures
+Versions that no enabled flow runs, only the replay of an old message: 1, of which 1 fails. They do not change the result.
+Result: the version that enabled flows run passes on jsonata 2.3.3.
 ```
 
 | Status | Meaning |
 | --- | --- |
-| 0 | The fixtures of every promoted and retired version pass |
-| 1 | A fixture of such a version fails, or a version is no longer a valid mapping |
+| 0 | The fixtures of every version that an enabled flow runs pass |
+| 1 | A fixture of such a version fails, or the version is no longer a valid mapping |
 | 2 | The command line is wrong |
-| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or it holds no promoted version: nothing was checked |
+| 3 | The API cannot be read (wrong URL, no token, or a token it refuses), or no enabled flow runs a promoted version: nothing was checked |
 | 4 | Something else went wrong, such as the API failing (5xx) or asking to wait (408, 429) |
 
 ## `libredi convert`

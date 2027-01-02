@@ -1,5 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
-import { parseAllDocuments, type YAMLError } from "yaml";
+import {
+  isMap,
+  isPair,
+  isScalar,
+  LineCounter,
+  parseAllDocuments,
+  visit,
+  type YAMLError,
+} from "yaml";
+import { MAPPING_VERSION_BYTES } from "../limits.ts";
 
 /*
  * A mapping version sent as the mapping file itself, in YAML (application/yaml): what a person has
@@ -38,11 +47,37 @@ function forbidden(value: unknown): boolean {
 }
 
 /** A YAML error or warning, said by its code and where, never with the text it quotes. */
-function refusal(problem: YAMLError): YamlBodyError {
-  const at = problem.linePos?.[0];
+function refusal({ code, linePos }: Pick<YAMLError, "code" | "linePos">): YamlBodyError {
+  const at = linePos?.[0];
   return new YamlBodyError(
-    `The body is not a YAML document the api reads (${problem.code})${at === undefined ? "" : `, at line ${at.line}, column ${at.col}`}.`,
+    `The body is not a YAML document the api reads (${code})${at === undefined ? "" : `, at line ${at.line}, column ${at.col}`}.`,
   );
+}
+
+/**
+ * Where a map of the document repeats a key, in one pass. The library's own check (`uniqueKeys`)
+ * compares each key with all those before it, which a long lookup table makes slow. Keys are
+ * compared as they end up in the value, as text: `1` and `"1"` are one key, and the second would
+ * replace the first without a word.
+ */
+function repeatedKey(document: Parameters<typeof visit>[0]): number | undefined {
+  let offset: number | undefined;
+  visit(document, {
+    Map(_key, map) {
+      const seen = new Set<string>();
+      for (const item of isMap(map) ? map.items : []) {
+        if (!isPair(item) || !isScalar(item.key)) continue;
+        const key = String(item.key.value);
+        if (seen.has(key)) {
+          offset = item.key.range?.[0] ?? 0;
+          return visit.BREAK;
+        }
+        seen.add(key);
+      }
+      return undefined;
+    },
+  });
+  return offset;
 }
 
 /**
@@ -52,7 +87,8 @@ function refusal(problem: YAMLError): YamlBodyError {
  * warnings would quote the body (ADR 14).
  */
 export function yamlBody(text: string): unknown {
-  const parsed = parseAllDocuments(text, { uniqueKeys: true, logLevel: "silent" });
+  const lineCounter = new LineCounter();
+  const parsed = parseAllDocuments(text, { uniqueKeys: false, logLevel: "silent", lineCounter });
   const documents = Array.isArray(parsed) ? parsed : [];
   const [document, ...more] = documents;
   if (document === undefined) return null;
@@ -61,6 +97,11 @@ export function yamlBody(text: string): unknown {
   }
   const problem = document.errors[0] ?? document.warnings[0];
   if (problem !== undefined) throw refusal(problem);
+  const repeated = repeatedKey(document);
+  if (repeated !== undefined) {
+    const at = lineCounter.linePos(repeated);
+    throw refusal({ code: "DUPLICATE_KEY", linePos: [at] });
+  }
   let value: unknown;
   try {
     value = document.toJS({ maxAliasCount: MOST_ALIASES });
@@ -68,7 +109,14 @@ export function yamlBody(text: string): unknown {
     // Too many aliases, or a document too deep to read.
     throw new YamlBodyError("The body is not a YAML document the api reads (too many aliases).");
   }
-  if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value) ?? "null"))) {
+  // An alias is written out in JSON, which is how the version is stored and read.
+  const json = JSON.stringify(value) ?? "null";
+  if (Buffer.byteLength(json) > MAPPING_VERSION_BYTES) {
+    throw new YamlBodyError(
+      "The body is more than 5 MiB once its aliases are written out, the most that a mapping takes as JSON.",
+    );
+  }
+  if (!isDeepStrictEqual(value, JSON.parse(json))) {
     throw new YamlBodyError(
       "The body holds values that JSON cannot (a tag such as !!binary or !!set, .inf or .nan): send the mapping as plain YAML.",
     );

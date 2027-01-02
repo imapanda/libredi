@@ -179,11 +179,30 @@ export class PgAuditLog implements AuditLog {
     const visible = query.visibleEnvironments;
     const everyEnvironment =
       visible === undefined || TOKEN_ENVIRONMENTS.every((key) => visible.includes(key));
-    const { rows } = await this.#pool.query<Row>(
-      `SELECT a.id::text AS id, a.at, coalesce(e.key, a.details->>'environment') AS environment,
+    // Each filter has an index in the order of the ids (migration 0039), which stops at the end of
+    // the page. Of some environments only, the entries of each are read apart, and those of none,
+    // then merged: in one read, a quiet environment would be looked for among the entries of all.
+    // Their ids are read first, not in the query: PostgreSQL then knows how few entries each has.
+    const wanted =
+      query.environment !== undefined
+        ? [query.environment]
+        : everyEnvironment
+          ? undefined
+          : [...visible];
+    const environments =
+      wanted === undefined
+        ? undefined
+        : (
+            await this.#pool.query<{ id: number }>(
+              "SELECT id FROM api.environments WHERE key = ANY($1::text[])",
+              [wanted],
+            )
+          ).rows.map((row) => row.id);
+    const page = (among: string) =>
+      `SELECT a.id, a.at, coalesce(e.key, a.details->>'environment') AS environment,
           a.actor, a.action, a.entity_type, a.entity_id, a.details
         FROM api.audit_log a LEFT JOIN api.environments e ON e.id = a.environment_id
-        WHERE a.details->>'recordedBy' = 'api'
+        WHERE ${among} a.details->>'recordedBy' = 'api'
           AND a.action = ANY($1::text[])
           AND ($2::text IS NULL OR a.action = $2)
           AND ($3::text IS NULL OR a.actor = $3)
@@ -202,6 +221,21 @@ export class PgAuditLog implements AuditLog {
             ELSE true
           END)
         ORDER BY a.id DESC
+        LIMIT $9`;
+    const pages =
+      environments === undefined
+        ? [page("")]
+        : [
+            ...environments.map((_, index) =>
+              page(`a.environment_id = $${11 + index}::smallint AND`),
+            ),
+            page("a.environment_id IS NULL AND"),
+          ];
+    const { rows } = await this.#pool.query<Row>(
+      `SELECT p.id::text AS id, p.at, p.environment, p.actor, p.action, p.entity_type, p.entity_id,
+          p.details
+        FROM (${pages.map((sql) => `(${sql})`).join(" UNION ALL ")}) p
+        ORDER BY p.id DESC
         LIMIT $9`,
       [
         [...AUDIT_ACTIONS],
@@ -214,6 +248,7 @@ export class PgAuditLog implements AuditLog {
         everyEnvironment,
         query.limit + 1,
         [...TOKEN_ACTIONS],
+        ...(environments ?? []),
       ],
     );
     const items = rows.slice(0, query.limit).map(entryOf);

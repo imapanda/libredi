@@ -333,6 +333,97 @@ received): the connectors hand the files of the folder over one after the other,
 2026-12-11. The next step is that intake (several files at a time, or the endpoints spread over
 several connectors), not the worker, the translator or PostgreSQL (26 % of a core on average).
 
+### The database at a year of production (2027-01-01)
+
+What the api's queries read when the tables are large: 2.2 million messages received over a year, of
+which retention leaves 2.08 million, with 8.2 million moves, 2.5 million documents and 2.5 million
+entries of the audit log, for 200 partners in each of the two environments (9 GB, made by
+[the seeding tool](../packages/db/README.md#a-database-of-a-year)). PostgreSQL has the limits of
+`compose.yaml`: 1 GiB of memory, 2 CPUs.
+
+The figure that counts is the **pages of 8 KB read**, from `EXPLAIN (ANALYZE, BUFFERS)`: it is the
+same on any machine, while the time depends on what the memory holds already. Reading 100,000 pages
+took 0.2 to 1 second when they were in memory, and 5 to 15 seconds from the disk.
+
+| Query | Pages before | Pages after |
+| --- | --- | --- |
+| `GET /messages`, the newest 50 | 262 | 265 |
+| in progress (`mapped`: 15 in the year) | 98,844 | 417 |
+| the failed messages of a partner with little traffic | 122,435 | 2,098 |
+| the messages of a partner with little traffic | 5,038 | 311 |
+| a week six months ago | 67,456 | 263 |
+| a week eleven months ago | 110,833 | 263 |
+| a part of a file name that one message has | 128,977 | 666 |
+| a part of a file name that none has | 129,640 | 23 |
+| `GET /messages/counts`, 7 days | 2,781 | 2,888 |
+| `GET /messages/counts`, 30 days | 98,783 | 12,446 |
+| `GET /audit`, the newest 50 | 7 | 12 |
+| of an action done now and then (`partner.update`) | 140,134 | 55 |
+| of an action nobody did (`token.create`) | 140,117 | 3 |
+| of the console only | 140,194 | 51 |
+| of the `test` environment | 140,194 | 42 |
+
+What changed:
+
+- **An index for each filter, in the order of the list** (migration 0039): a page then stops after its
+  50 rows, however rare they are. Before, PostgreSQL read from the newest row until the page was full,
+  so that a filter that few rows pass read the whole table: a search without a result was the slowest
+  one.
+- **No index on `state`**: it would make every move of a message write to all the indexes of the
+  table. Failed messages and duplicates are found by what only they have (an error, an original), and
+  the messages in progress are in a small table of their own. A BRIN index on `state` was tried:
+  it read 485 pages on a table only added to, and the whole table once rows had been removed and
+  others had taken their place, as retention does every hour.
+- **The list is in the order of reception**, no longer of the ids, so that a period of the past is
+  read where it is.
+- **`random_page_cost = 1.1` and `jit = off`** for PostgreSQL: with the default of 4, made for disks
+  with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
+  0.2 to 0.4 second at each run.
+
+**Retention** (migration 0041), on 473,000 messages of the same year, half of them past a
+retention of six months, invoices kept longer:
+
+| | Pages before | Pages after |
+| --- | --- | --- |
+| To find the next 1,000 messages to remove | 2,183,078 | 16,302 |
+| A job that removes them, with their 4,700 files | 2,611,901 | 446,887 |
+| The dry run, every hour | 4,377,916 | 166,699 |
+
+Before, each job found all that was past its retention, then took the first 1,000, so that a job cost
+more the larger the table; and it began at the oldest again, past the messages that stay. Now it
+reads in the order of reception, stops at 1,000, and the next one goes on from there. What is left is
+the removal itself: each archived file is looked for in the five places that may refer to it, twice
+(by the sweep, then by the foreign keys), at random places of large indexes.
+
+**Autovacuum** keeps up with its default settings, and no table has settings of its own:
+
+- After 230 jobs of a sweep (134,000 messages and 535,000 rows of the archive removed in 222 seconds,
+  10 KB of WAL for each message), 0 to 4 % of the rows of the large tables were dead. While a job ran,
+  the lists read the same number of pages as without it.
+- With statistics 35 days old, which the default thresholds allow on such a table, the counts of a
+  week, the newest messages, the alerts of a sweep and the day of a partner took the same plans and
+  read the same pages as with fresh ones.
+
+**Connections**: each costs PostgreSQL 3.4 MB once it has done the work of a worker or of the api (190
+connections, 5 rounds each). With the 150 MB that they share and what the system keeps for them, 100
+take 560 MB of the 1 GiB of the container, and 190 take 910 MB: the 200 that `compose.yaml` allows leave
+nothing for a sort or for the files in memory ([connections](operations.md#connections)).
+
+**Backup and restore**, on 332,000 messages (1.7 GB): a dump of 274 MB in 26 seconds
+([backup](backup.md#at-volume)).
+
+Still proportional to the table, and why:
+
+- A list of the `delivered` or `acknowledged` messages where there are none reads them all: these are
+  the states nearly every message ends in, and an index would cost each of them.
+- A search of one or two characters that no recent file name has: the index knows groups of three.
+- The gauges of the messages, counted by the api every minute, read 4.1 million pages (17 seconds):
+  [#653](https://github.com/imapanda/libredi/issues/653).
+
+To measure again: fill a database with the seeding tool, and run `EXPLAIN (ANALYZE, BUFFERS)` on the
+queries of `services/api/src/storage`. `volume.test.ts` there checks on 30,000 messages, at each pull
+request, that a page reads a few pages of the tables.
+
 ### What is not measured yet
 
 - A steady rate above 20 orders a second for minutes, and for hours (autovacuum of a large
@@ -468,6 +559,10 @@ look for new bugs by changing it. A failure prints the seed and the shrunk count
 # Repeat a failure, or look elsewhere with another seed and more runs.
 LIBREDI_FUZZ_SEED=20261029 LIBREDI_FUZZ_RUNS=20000 pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
 ```
+
+`packages/x12/src/fuzz.test.ts` does the same for the X12 engine, from the samples of `samples/x12`,
+with the same variables and in the same job: the reader and the validator stop on the same bytes, what
+was read is written as it was or refused, and nothing throws but the documented errors.
 
 The `CI` workflow can be started by hand (Actions, Run workflow) with `fuzz-seed` and `fuzz-runs` to
 fuzz further without changing the repository. The time is bounded by the number of runs and by the

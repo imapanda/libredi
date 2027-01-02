@@ -7,7 +7,7 @@ import { type Flow, FlowError, loadFlow } from "./flow.ts";
 import { WriteError, writeFiles } from "./output.ts";
 import { ConvertError, type ConvertedFile, convertInbound, convertOutbound } from "./pipeline.ts";
 import { plain, reason } from "./plain.ts";
-import { InputError, loadRegistries } from "./registries.ts";
+import { fitOverrides, InputError, loadRegistries } from "./registries.ts";
 
 const CONVERT_USAGE = `Usage: libredi convert <input>... --flow <flow> --registry <path> [options]
 
@@ -136,6 +136,7 @@ export async function convert(argv: readonly string[], context: CliContext): Pro
   try {
     flow = await loadFlow(resolve(cwd, args.flow));
     registries = await loadRegistries(args.registries, cwd);
+    fitOverrides(flow.overrides, registries);
   } catch (error) {
     if (error instanceof FlowError || error instanceof InputError) {
       return fail(

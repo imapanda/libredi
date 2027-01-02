@@ -11,10 +11,12 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 var ref = archive.Ref(strings.Repeat("ab", 32))
@@ -60,11 +62,11 @@ func TestRecordSendsTheContractRequest(t *testing.T) {
 	defer srv.Close()
 	trace := obs.NewTrace()
 
-	id, err := newClient(t, srv.URL, nil).Record(obs.WithTrace(t.Context(), trace), File{
+	recorded, err := newClient(t, srv.URL, nil).Record(obs.WithTrace(t.Context(), trace), File{
 		Ref: ref, Size: 42, IdempotencyKey: "k-1", EndpointID: "ep", RemoteName: "orders.edi", PartnerID: "p-1",
 	})
-	if err != nil || id != "msg-1" {
-		t.Fatalf("got %q, %v", id, err)
+	if err != nil || recorded != (Recorded{MessageID: "msg-1"}) {
+		t.Fatalf("got %+v, %v", recorded, err)
 	}
 	r := fake.requests[0]
 	if r.Method != http.MethodPost || r.URL.Path != "/messages/archived" || r.URL.RawQuery != "" {
@@ -107,14 +109,29 @@ func TestRecordLeavesOutAnUnknownPartnerAndSendsNoTraceWithoutOne(t *testing.T) 
 	srv := httptest.NewServer(fake)
 	defer srv.Close()
 
-	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil {
-		t.Fatal(err)
+	// 200: the key had its message already.
+	if recorded, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil || !recorded.Earlier {
+		t.Fatalf("got %+v, %v", recorded, err)
 	}
 	if strings.Contains(fake.bodies[0], "partnerId") {
 		t.Errorf("partnerId sent: %s", fake.bodies[0])
 	}
 	if got := fake.requests[0].Header.Get("traceparent"); got != "" {
 		t.Errorf("traceparent %q without a trace", got)
+	}
+}
+
+// A part of a mail may have no name. The api refuses an empty one, as it would a request it does not
+// understand: it is left out (#908).
+func TestRecordLeavesOutTheNameOfAFileWithoutOne(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"msg-1"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	if _, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1, IdempotencyKey: "k", EndpointID: "ep"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fake.bodies[0], "remoteName") {
+		t.Errorf("sent %s", fake.bodies[0])
 	}
 }
 
@@ -133,20 +150,62 @@ func TestRecordKeepsThePathOfTheServer(t *testing.T) {
 }
 
 func TestRecordClassifiesTheAnswers(t *testing.T) {
-	for status, permanent := range map[int]bool{
-		400: true, 401: true, 403: true, 409: true, 422: true,
-		408: false, 429: false, 500: false, 502: false, 503: false,
+	// Only 413 is about the file. Any other 4xx is about the caller, and every file would get it
+	// (#648): a token expired (401, 403), an endpoint the api does not have (422).
+	type answer struct {
+		file, caller bool
+		code         string
+	}
+	for status, want := range map[int]answer{
+		413: {true, false, "FILE_REFUSED"},
+		400: {false, true, "INTAKE_REFUSED"}, 401: {false, true, "INTAKE_TOKEN_REFUSED"}, 403: {false, true, "INTAKE_TOKEN_REFUSED"},
+		404: {false, true, "INTAKE_REFUSED"}, 409: {false, true, "INTAKE_REFUSED"}, 422: {false, true, "INTAKE_REFUSED"},
+		408: {}, 429: {}, 500: {}, 502: {}, 503: {},
 	} {
 		srv := httptest.NewServer(&capture{status: status, body: `{"type":"about:blank","title":"no","status":0}`})
 		_, err := newClient(t, srv.URL, nil).Record(t.Context(), File{Ref: ref, Size: 1})
 		srv.Close()
 		var refused *StatusError
-		if !errors.As(err, &refused) || refused.StatusCode != status || refused.Permanent() != permanent {
-			t.Errorf("status %d: got %v, permanent should be %v", status, err, permanent)
+		if !errors.As(err, &refused) || refused.StatusCode != status {
+			t.Fatalf("status %d: got %v", status, err)
+		}
+		if got := (answer{refused.RefusesTheFile(), refused.RefusesTheCaller(), refused.Code()}); got != want {
+			t.Errorf("status %d: %+v, want %+v", status, got, want)
+		}
+		// A file refused is set aside; for anything else, the source keeps it and stops there.
+		classified := Classify(err)
+		_, later := retry.AfterOf(classified)
+		if retry.IsPermanent(classified) != want.file || later == want.file || !errors.Is(classified, err) {
+			t.Errorf("status %d: classified permanent %v, later %v", status, retry.IsPermanent(classified), later)
 		}
 		if err != nil && err.Error() != fmt.Sprintf("intake answered %d", status) {
 			t.Errorf("status %d: message %q", status, err)
 		}
+	}
+}
+
+// A file the contract has no place for never reaches the api, whose 400 would be taken for a
+// refusal of the caller and hold back every other file.
+func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
+	fake := &capture{status: http.StatusCreated, body: `{"id":"m"}`}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	for name, c := range map[string]struct {
+		file File
+		want error
+	}{
+		"empty":            {File{Ref: ref, RemoteName: "a.edi"}, ErrEmptyFile},
+		"a name too long":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("a", 1025)}, ErrFileName},
+		"in UTF-16 units":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("\U0001F4E6", 513)}, ErrFileName},
+		"the longest name": {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("é", 1024)}, nil},
+	} {
+		_, err := newClient(t, srv.URL, nil).Record(t.Context(), c.file)
+		if !errors.Is(err, c.want) || retry.IsPermanent(Classify(err)) != (c.want != nil) {
+			t.Errorf("%s: got %v, want %v", name, err, c.want)
+		}
+	}
+	if len(fake.requests) != 1 {
+		t.Errorf("%d requests, want the one of the longest name", len(fake.requests))
 	}
 }
 
@@ -218,5 +277,73 @@ func TestRetryAfter(t *testing.T) {
 		if got := retryAfter(v, now); got != want {
 			t.Errorf("Retry-After %q: %v, want %v", v, got, want)
 		}
+	}
+}
+
+// Find asks for the messages of the file's name since a time, and takes the newest of the same
+// file: its whole name, its content, and received rather than replayed.
+func TestFindTakesTheMessageOfTheSameFile(t *testing.T) {
+	since := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	message := func(id, name, sha, at, replayOf string) string {
+		return fmt.Sprintf(`{"id":%q,"fileName":%q,"fileSha256":%q,"receivedAt":%q,"replayOf":%s}`, id, name, sha, at, replayOf)
+	}
+	const later, before = "2030-01-02T03:05:00.000Z", "2030-01-02T03:04:04.999Z"
+	other := strings.Repeat("cd", 32)
+	same := message("the-one", "acme:/in/a.edi", string(ref), later, "null")
+	for name, c := range map[string]struct {
+		items []string
+		want  string
+	}{
+		"none":             {nil, ""},
+		"the file":         {[]string{same}, "the-one"},
+		"at the very time": {[]string{message("m", "acme:/in/a.edi", string(ref), "2030-01-02T03:04:05.000Z", "null")}, "m"},
+		"after others": {[]string{
+			message("longer name", "acme:/in/a.edi.old", string(ref), later, "null"),
+			message("other content", "acme:/in/a.edi", other, later, "null"),
+			message("a replay", "acme:/in/a.edi", string(ref), later, `"the-one"`), same}, "the-one"},
+		"received before": {[]string{message("m", "acme:/in/a.edi", string(ref), before, "null")}, ""},
+		"without a name":  {[]string{`{"id":"m","fileName":null,"fileSha256":"` + string(ref) + `","receivedAt":"` + later + `","replayOf":null}`}, ""},
+	} {
+		fake := &capture{status: http.StatusOK, body: `{"items":[` + strings.Join(c.items, ",") + `],"nextCursor":null}`}
+		srv := httptest.NewServer(fake)
+		got, err := newClient(t, srv.URL+"/base", nil).Find(t.Context(), File{Ref: ref, RemoteName: "acme:/in/a.edi", Environment: "production"}, since)
+		srv.Close()
+		if err != nil || got != c.want {
+			t.Errorf("%s: got %q, %v, want %q", name, got, err, c.want)
+		}
+		r := fake.requests[0]
+		if q := r.URL.Query(); r.Method != http.MethodGet || r.URL.Path != "/base/messages" || r.Header.Get("Authorization") != "Bearer secret" ||
+			q.Get("environment") != "production" || q.Get("q") != "acme:/in/a.edi" || q.Get("receivedFrom") != "2030-01-02T03:04:05Z" || q.Get("limit") != "100" {
+			t.Errorf("%s: request %s %s", name, r.Method, r.URL)
+		}
+	}
+}
+
+// The api's answers to Find are classified as those to Record; a name longer than its filter
+// takes is looked for by its end.
+func TestFindFailuresAndLongNames(t *testing.T) {
+	for status, caller := range map[int]bool{http.StatusForbidden: true, http.StatusServiceUnavailable: false, http.StatusTooManyRequests: false} {
+		srv := httptest.NewServer(&capture{status: status, body: `{}`})
+		_, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{})
+		srv.Close()
+		var refused *StatusError
+		if !errors.As(err, &refused) || refused.StatusCode != status || refused.RefusesTheCaller() != caller {
+			t.Errorf("status %d: %v", status, err)
+		}
+	}
+	srv := httptest.NewServer(&capture{status: http.StatusOK, body: `not json`})
+	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: "a"}, time.Time{}); err == nil {
+		t.Error("an answer that is not a list gave no error")
+	}
+	srv.Close()
+	fake := &capture{status: http.StatusOK, body: `{"items":[],"nextCursor":null}`}
+	srv = httptest.NewServer(fake)
+	defer srv.Close()
+	long := strings.Repeat("\U0001F4E6", 150) + ".edi"
+	if _, err := newClient(t, srv.URL, nil).Find(t.Context(), File{Ref: ref, RemoteName: long}, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if q := fake.requests[0].URL.Query().Get("q"); !strings.HasSuffix(long, q) || len(utf16.Encode([]rune(q))) > 200 || !strings.HasSuffix(q, ".edi") {
+		t.Errorf("asked for %q", q)
 	}
 }

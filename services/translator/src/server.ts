@@ -1,39 +1,86 @@
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { type Archive, ArchiveError } from "@libredi/archive";
 import { MappingError } from "@libredi/mapping";
-import { createMappingPool, type MappingPool } from "@libredi/mapping/pool";
-import { createHealthServer, errorDetails, errorFields, readLogLevel } from "@libredi/service-kit";
+import {
+  createMappingPool,
+  type MappingPool,
+  type MappingSource,
+  mappingSource,
+} from "@libredi/mapping/pool";
+import {
+  createHealthServer,
+  createLogger,
+  defaultRegistry,
+  errorDetails,
+  errorFields,
+  type Registry,
+  readLogLevel,
+} from "@libredi/service-kit";
 import {
   ArchiveUnavailableError,
   directoryArchive,
   InputTooLargeError,
   readInput,
+  sizeOf,
   storeOutput,
+  withinTime,
 } from "./archive.ts";
-import { type Config, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
+import { type Config, LONGEST_MS, MAX_REQUEST_BYTES, readConfig } from "./config.ts";
+import { type TranslatorMetrics, translatorMetrics } from "./metrics.ts";
+import { CallerLeftError, FairPlaces, NoPlaceError } from "./places.ts";
 import { type Problem, sendJson, sendProblem } from "./problem.ts";
+import { Readiness } from "./readiness.ts";
 import { BodyTooLargeError, parseRunMappingRequest, readBody } from "./request.ts";
 
 export const SERVICE = "translator";
+const RUN_PATH = "/v1/mappings/run";
+const READY_PATH = "/readyz";
+/** What the metrics and the spans name: any other path is `other`. */
+export const ROUTES: readonly string[] = [RUN_PATH, READY_PATH];
 
 /** What the routes work with. A replica has its own and shares nothing with another one. */
 export interface App {
   readonly archive: Archive | undefined;
   readonly pool: MappingPool;
+  readonly places: FairPlaces;
   readonly config: Config;
+  readonly readiness: Readiness;
+  readonly metrics: TranslatorMetrics;
+  /**
+   * The replica is stopping: it takes nothing new, and gives back what waits, which another replica
+   * can do. The documents that have a place go on.
+   */
+  drain(): void;
   close(): Promise<void>;
 }
 
-export function createApp(config: Config, archive?: Archive): App {
+export function createApp(
+  config: Config,
+  given?: Archive,
+  registry: Registry = defaultRegistry,
+): App {
+  const archive =
+    given ?? (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir));
   // Bundled by esbuild, `import.meta.url` is dist/main.js, and the worker thread and the worker
   // process are dist/worker.js and dist/worker-process.js beside it.
   const bundled = import.meta.url.endsWith(".js");
   const pool = createMappingPool({
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
+    longestMs: Math.min(config.timeoutMs * 10, LONGEST_MS),
     memoryMb: config.memoryMb,
     isolation: config.isolation,
     idleMs: config.idleMs,
+    // Well under the 30 s after which the worker service gives the call up.
+    startMs: 10_000,
+    onAnswer: () => readiness.workerAnswered(),
+    onWorkerEnd: (reason, error) => {
+      metrics.workerEnded(reason);
+      if (reason !== "failed") return;
+      readiness.workerFailed();
+      // The text is the pool's own: how the process ended, and nothing of its document.
+      logger.warn("a worker failed", { reason: error?.message });
+    },
     ...(bundled
       ? {
           workerUrl: new URL("./worker.js", import.meta.url),
@@ -41,15 +88,48 @@ export function createApp(config: Config, archive?: Archive): App {
         }
       : {}),
   });
+  // Twice the workers: while one maps, the next document of each is read, and the last one written.
+  const places = new FairPlaces({
+    places: config.poolSize * 2,
+    large: Math.max(1, config.poolSize - 1),
+    maxWaitMs: config.maxWaitMs,
+  });
+  const logger = createLogger({ service: SERVICE });
+  const metrics = translatorMetrics(registry, { pool, places, workers: config.poolSize });
+  const nothing = mappingSource({ fields: { ready: { expression: "true" } } });
+  const readiness = new Readiness({
+    service: SERVICE,
+    archive,
+    mapOne: () => pool.runJson(nothing, new TextEncoder().encode("{}")),
+    onChange(ready, failed) {
+      if (ready) logger.info("ready again");
+      for (const [check, error] of Object.entries(failed)) {
+        logger.warn("not ready", {
+          check,
+          ...(typeof error === "string" ? { reason: error } : errorFields(error)),
+        });
+      }
+    },
+  });
   return {
-    archive:
-      archive ??
-      (config.archiveDir === undefined ? undefined : directoryArchive(config.archiveDir)),
+    archive,
     pool,
+    places,
     config,
+    metrics,
+    readiness,
+    drain() {
+      readiness.close();
+      places.close();
+    },
     close: () => pool.close(),
   };
 }
+
+/** A document of this size takes about 100 ms of a worker, where most take a few. */
+const LARGE_BYTES = 512 * 1024;
+/** What a document costs a worker, in milliseconds, as far as its size says (ADR 11). */
+const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
 const JSON_MEDIA_TYPE = /^application\/json\s*(;.*)?$/i;
 const TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/;
@@ -59,7 +139,8 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
   console.error(
     JSON.stringify({
       time: new Date().toISOString(),
-      level: "error",
+      // A replica that is full says so, as it must: the metrics count it, and nothing is wrong with it.
+      level: problem.type === "overloaded" ? "warn" : "error",
       service: SERVICE,
       msg: "request failed",
       status: problem.status,
@@ -82,8 +163,23 @@ function logFailure(problem: Problem, request: IncomingMessage, error?: unknown)
   }
 }
 
+const overloaded = (detail: string): Problem => ({
+  type: "overloaded",
+  title: "Overloaded",
+  status: 503,
+  detail,
+  retryAfter: 1,
+});
+
 /** What went wrong in a call, as the problem to answer with. */
 function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
+  if (error instanceof NoPlaceError) {
+    const detail =
+      error.reason === "waited"
+        ? "This replica is busy, and the call has waited as long as it may."
+        : "This replica is stopping: try another one.";
+    return { unexpected: false, problem: overloaded(detail) };
+  }
   if (error instanceof BodyTooLargeError) {
     return {
       unexpected: false,
@@ -167,6 +263,20 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
         },
       };
     }
+    if (error.code === "BUSY") {
+      return { unexpected: false, problem: overloaded(error.message) };
+    }
+    if (error.code === "INVALID_INPUT") {
+      return {
+        unexpected: false,
+        problem: {
+          type: "input-not-json",
+          title: "Input is not JSON",
+          status: 422,
+          detail: "The input file is not a JSON document in UTF-8.",
+        },
+      };
+    }
     return {
       unexpected: false,
       problem: {
@@ -175,6 +285,7 @@ function problemOf(error: unknown): { problem: Problem; unexpected: boolean } {
         status: 422,
         detail: error.message,
         code: error.code,
+        ...(error.limit === undefined ? {} : { limit: error.limit }),
         field: error.field,
         position: error.position,
       },
@@ -196,11 +307,41 @@ class Refusal extends Error {
   }
 }
 
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
+/** Maps a document, and says what it took of a worker, and which limit stopped it, if one did. */
+async function runMeasured(
+  { pool, metrics }: App,
+  mapping: MappingSource,
+  bytes: Uint8Array,
+  spent: (workerMs: number) => void,
+): Promise<Uint8Array> {
+  let started: number | undefined;
+  try {
+    return await pool.runJson(mapping, bytes, () => {
+      started ??= performance.now();
+    });
+  } catch (error) {
+    if (error instanceof MappingError && error.limit !== undefined) metrics.limited(error.limit);
+    throw error;
+  } finally {
+    if (started !== undefined) {
+      const ms = performance.now() - started;
+      spent(ms);
+      metrics.ran(ms / 1000);
+    }
+  }
+}
 
+/**
+ * One call. The document stays a file here: a worker, which has limits, reads it and writes its
+ * output, and this process, which has every other call, only carries the bytes, once it is the turn
+ * of the document. `held` receives the calls to the archive, which may outlast the answer. `left` is
+ * aborted when the caller is gone: what was not started for it is not.
+ */
 async function runMapping(
   app: App,
   request: IncomingMessage,
+  held: Promise<unknown>[],
+  left: AbortSignal,
 ): Promise<{ sha256: string; size: number }> {
   const contentType = request.headers["content-type"];
   if (contentType === undefined || !JSON_MEDIA_TYPE.test(contentType)) {
@@ -211,26 +352,14 @@ async function runMapping(
       detail: "The request must be application/json.",
     });
   }
-  const body = await readBody(request, MAX_REQUEST_BYTES);
-  let json: unknown;
-  try {
-    json = JSON.parse(body.toString("utf8"));
-  } catch {
-    throw new Refusal({
-      type: "invalid-request",
-      title: "Invalid request",
-      status: 400,
-      detail: "The request is not valid JSON.",
-    });
-  }
-  const parsed = parseRunMappingRequest(json);
+  const parsed = parseRunMappingRequest(await readBody(request, MAX_REQUEST_BYTES));
   if (!parsed.ok) {
     throw new Refusal({
       type: "invalid-request",
       title: "Invalid request",
       status: 400,
-      detail: "The request does not match the schema of the contract.",
-      errors: parsed.errors,
+      detail: parsed.detail,
+      ...(parsed.errors === undefined ? {} : { errors: parsed.errors }),
     });
   }
 
@@ -243,28 +372,50 @@ async function runMapping(
       detail: "This replica has no archive: set ARCHIVE_DIR.",
     });
   }
-  const bytes = await readInput(archive, parsed.value.input.sha256, app.config.maxInputBytes);
-  let input: unknown;
+  const { mapping, input } = parsed.value;
+  const { maxInputBytes, archiveTimeoutMs } = app.config;
+  // All its steps together: past that, the caller gives the call up and sends it again.
+  const until = performance.now() + LONGEST_MS;
+  const archiveMs = () => Math.max(1, Math.min(archiveTimeoutMs, until - performance.now()));
+  // Its size first: what it may cost decides its turn, and nothing is read before that.
+  const size = await withinTime(archiveMs(), held, () =>
+    sizeOf(archive, input.sha256, maxInputBytes),
+  );
+  let workerMs = 0;
+  const asked = performance.now();
+  const leave = await app.places
+    .enter({ key: mapping.key, cost: costOf(size), large: size > LARGE_BYTES }, left)
+    // Those that got no place too: under load, they are the ones that waited the longest.
+    .finally(() => app.metrics.waited((performance.now() - asked) / 1000));
   try {
-    input = JSON.parse(UTF8.decode(bytes));
-  } catch {
-    throw new Refusal({
-      type: "input-not-json",
-      title: "Input is not JSON",
-      status: 422,
-      detail: "The input file is not a JSON document in UTF-8.",
+    if (left.aborted) throw new CallerLeftError();
+    const bytes = await withinTime(archiveMs(), held, (signal) =>
+      readInput(archive, input.sha256, maxInputBytes, signal),
+    );
+    if (left.aborted) throw new CallerLeftError();
+    const output = await runMeasured(app, mapping, bytes, (ms) => {
+      workerMs = ms;
     });
+    return await withinTime(archiveMs(), held, () => storeOutput(archive, output));
+  } finally {
+    void Promise.allSettled(held).then(() => leave(workerMs));
   }
-
-  const output = await app.pool.run(parsed.value.mapping, input);
-  return storeOutput(archive, Buffer.from(JSON.stringify(output), "utf8"));
 }
 
 function routes(app: App) {
   let inFlight = 0;
   return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
     const path = (request.url ?? "").split("?", 1)[0];
-    if (path !== "/v1/mappings/run") {
+    if (app.readiness.closing) {
+      // The caller opens its next connection to a replica that stays.
+      response.setHeader("connection", "close");
+    }
+    if (path === READY_PATH && (request.method === "GET" || request.method === "HEAD")) {
+      const report = await app.readiness.report();
+      sendJson(response, report.status === "ready" ? 200 : 503, report);
+      return true;
+    }
+    if (path !== RUN_PATH) {
       return false;
     }
     if (request.method !== "POST") {
@@ -276,20 +427,28 @@ function routes(app: App) {
       });
       return true;
     }
+    if (app.readiness.closing) {
+      sendProblem(response, overloaded("This replica is stopping: try another one."));
+      return true;
+    }
     if (inFlight >= app.config.maxInFlight) {
-      sendProblem(response, {
-        type: "overloaded",
-        title: "Overloaded",
-        status: 503,
-        detail: "This replica is busy: try again, on another replica if there is one.",
-        retryAfter: 1,
-      });
+      sendProblem(
+        response,
+        overloaded("This replica is busy: try again, on another replica if there is one."),
+      );
       return true;
     }
     inFlight += 1;
+    const held: Promise<unknown>[] = [];
+    const caller = new AbortController();
+    response.once("close", () => caller.abort());
     try {
-      sendJson(response, 200, { output: await runMapping(app, request) });
+      const output = await runMapping(app, request, held, caller.signal);
+      if (app.readiness.closing) response.setHeader("connection", "close");
+      sendJson(response, 200, { output });
     } catch (error) {
+      if (error instanceof CallerLeftError) return true;
+      if (app.readiness.closing && !response.headersSent) response.setHeader("connection", "close");
       const { problem, unexpected } =
         error instanceof Refusal ? { problem: error.problem, unexpected: false } : problemOf(error);
       if (problem.status >= 500) {
@@ -297,14 +456,18 @@ function routes(app: App) {
       }
       sendProblem(response, problem);
     } finally {
-      inFlight -= 1;
+      // Once its calls to the archive have ended too: those of a volume that hangs still hold their
+      // memory, and calls that kept coming would add theirs without end.
+      void Promise.allSettled(held).then(() => {
+        inFlight -= 1;
+      });
     }
     return true;
   };
 }
 
 /**
- * The translator's server: `/healthz` and `POST /v1/mappings/run`. Closing the server closes the
+ * The translator's server: `/healthz`, `/readyz` and `POST /v1/mappings/run`. Closing the server closes the
  * pool of workers.
  */
 export function createServer(app: App = createApp(readConfig())): Server {

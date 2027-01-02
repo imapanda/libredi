@@ -1,0 +1,22 @@
+{
+  "sample": "ge-count-mismatch.x12",
+  "kind": "invalid",
+  "description": "GE counts one transaction set too many.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "GE_COUNT_MISMATCH",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 10,
+        "tag": "GE",
+        "element": 1,
+        "component": null
+      },
+      "expected": "1",
+      "found": "2"
+    }
+  ]
+}
