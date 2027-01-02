@@ -345,6 +345,9 @@ func (p *Poller) session(ctx context.Context, h *lease.Held, tried map[imap.UID]
 		if err != nil {
 			errs = append(errs, fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err)))
 		}
+		if errors.Is(err, errConnectionLost) {
+			p.stopped[uid] = true // last in the next poll: a poll connects again so many times only
+		}
 		if errors.Is(err, errConnectionCut) || errors.Is(err, errConnectionLost) {
 			return got, true, errors.Join(errs...)
 		}

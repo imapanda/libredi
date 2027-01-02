@@ -671,8 +671,8 @@ service restarted; this check then reads the key the server presents and alerts 
     that waits for the last answer of its server: no other replica sends it.
 - **A file written again under the same name** while the intake records it, on a partner's
   server or in a drop folder, is another file: it stays where it is, and is taken once stable. In
-  the marker mode, a marker older than its file announces what the file was before: the file waits
-  for its marker to be written again, and each scan says so (`scan failed`).
+  the marker mode, the connectors remove the marker that announced the first file, unless it was
+  written again too: the second file waits for its own marker (`scan failed` says so once).
 
 `services/connectors/internal/remote/resilience_test.go` cuts the network in front of the
 SFTP and FTPS test servers, before, during and after the connection, and in the middle of a

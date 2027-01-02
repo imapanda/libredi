@@ -259,12 +259,19 @@ func TestIMAPTakesOnlyAMessageThatArrivedWhole(t *testing.T) {
 	}
 }
 
-// pollBadIMAP starts a badIMAP and a poller of it, which records what it delivers.
+// pollBadIMAP starts a badIMAP and polls it once; delivered has the messages that went through.
 func pollBadIMAP(t *testing.T, size int, bodies ...func(conn net.Conn) bool) (b *badIMAP, delivered []string, err error) {
+	t.Helper()
+	b, p := pollerOfBadIMAP(t, size, &delivered, bodies...)
+	_, err = p.PollOnce(t.Context())
+	return b, delivered, err
+}
+
+func pollerOfBadIMAP(t *testing.T, size int, delivered *[]string, bodies ...func(conn net.Conn) bool) (*badIMAP, *Poller) {
 	t.Helper()
 	tlsConfig, caFile := testTLS(t)
 	ln, port := listen(t, tlsConfig)
-	b = &badIMAP{size: size, bodies: bodies}
+	b := &badIMAP{size: size, bodies: bodies}
 	script(t, ln, b.serve)
 	p, err := NewPoller("mailbox-1", IMAPConfig{Server: Server{Host: "127.0.0.1", Port: port, User: "edi",
 		Password: secret.Ref{Env: "MAIL_PASSWORD"}, CAFile: caFile, Timeout: config.Duration(10 * time.Second)},
@@ -273,9 +280,8 @@ func pollBadIMAP(t *testing.T, size int, bodies ...func(conn net.Conn) bool) (b 
 		t.Fatal(err)
 	}
 	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
-	p.Deliver = func(_ context.Context, r Received) error { delivered = append(delivered, r.MessageID); return nil }
-	_, err = p.PollOnce(t.Context())
-	return b, delivered, err
+	p.Deliver = func(_ context.Context, r Received) error { *delivered = append(*delivered, r.MessageID); return nil }
+	return b, p
 }
 
 func (b *badIMAP) connections() (n int) {
@@ -299,6 +305,26 @@ func TestIMAPConnectsAgainSoManyTimesAPoll(t *testing.T) {
 	}
 	if n := b.connections(); n != maxCutsPerPoll+1 {
 		t.Fatalf("%d connections, want %d", n, maxCutsPerPoll+1)
+	}
+}
+
+// Messages that cut the connection at every poll use up the connections of a poll: they go last in
+// the next one, so that the messages after them are read.
+func TestIMAPReadsTheMessagesAfterThoseThatCutEveryPoll(t *testing.T) {
+	const cuts = maxCutsPerPoll + 4
+	whole := string(mime822("orders@partner.test", "after@partner.test", "Content-Type: application/edifact; name=po.edi", "UNH+1+ORDERS'"))
+	cut := func(c net.Conn) bool { _, _ = io.WriteString(c, "{100}\r\nFrom: "); return false }
+	bodies := append(slices.Repeat([]func(net.Conn) bool{cut}, cuts),
+		func(c net.Conn) bool { _, _ = fmt.Fprintf(c, "{%d}\r\n%s", len(whole), whole); return true })
+	var delivered []string
+	_, p := pollerOfBadIMAP(t, len(whole), &delivered, bodies...)
+	for range 2 {
+		if _, err := p.PollOnce(t.Context()); !errors.Is(err, errConnectionLost) {
+			t.Fatalf("got %v, want the connections lost", err)
+		}
+	}
+	if !slices.Equal(delivered, []string{"after@partner.test"}) {
+		t.Fatalf("delivered %q after two polls, want the message that arrives", delivered)
 	}
 }
 

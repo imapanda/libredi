@@ -381,18 +381,13 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if err != nil {
 			continue // removed meanwhile
 		}
+		var marker fs.FileInfo // what announced the file, in the marker mode
 		if c.Pickup == PickupMarker {
 			if !names[name+c.MarkerSuffix] {
 				continue
 			}
-			marker, err := root.Lstat(name + c.MarkerSuffix)
-			if err != nil {
+			if marker, err = root.Lstat(name + c.MarkerSuffix); err != nil {
 				continue // removed meanwhile
-			}
-			if marker.ModTime().Before(info.ModTime()) {
-				// The marker of what the file was before: it may be half written again.
-				errs = append(errs, fmt.Errorf("%s was written after its marker %s: left until the marker is written again", name, name+c.MarkerSuffix))
-				continue
 			}
 		} else {
 			now := observation{info.Size(), info.ModTime()}
@@ -410,7 +405,7 @@ func (w *Watcher) scan(ctx context.Context, h *lease.Held) ([]Received, error) {
 		if setAside(key) {
 			continue // set aside and left in place: until released, or until it changes
 		}
-		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()})
+		r, err := w.take(ctx, root, h, name, observation{info.Size(), info.ModTime()}, marker)
 		if r.Ref != "" {
 			got = append(got, r)
 			delete(seen, name)
@@ -485,7 +480,7 @@ func (w *Watcher) failed(ctx context.Context, root *os.Root, key quarantine.Key,
 	return errors.Join(fmt.Errorf("%s set aside (%s): %w", key.Name, code, retry.NotPermanent(err)), moveErr)
 }
 
-func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation) (Received, error) {
+func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name string, listed observation, marker fs.FileInfo) (Received, error) {
 	c := w.Config
 	f, err := root.Open(name)
 	if err != nil {
@@ -514,7 +509,11 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 	// Written again since it was read, under the same name: that is another file, which nothing
 	// took yet. It stays for the next scan, instead of going to the done folder unread.
 	if !unchanged(root, name, listed) {
-		return r, fmt.Errorf("%s changed after it was taken: left for the next scan", name)
+		if marker == nil {
+			return r, fmt.Errorf("%s changed after it was taken: left for the next scan", name)
+		}
+		return r, errors.Join(fmt.Errorf("%s changed after it was taken: left until its marker %s is written again", name, name+c.MarkerSuffix),
+			removeServed(root, name+c.MarkerSuffix, marker))
 	}
 	if err := moveAside(root, name, c.DoneDir); err != nil {
 		return r, err
@@ -523,6 +522,25 @@ func (w *Watcher) take(ctx context.Context, root *os.Root, h *lease.Held, name s
 		_ = root.Remove(name + c.MarkerSuffix)
 	}
 	return r, nil
+}
+
+// removeServed removes the marker of a file that was taken and then written again: it announced the
+// first file, and the next one may be half written. A marker written since is the next file's, and
+// stays. Its modification time does not tell: an ERP may copy the same marker each time, with its
+// times.
+func removeServed(root *os.Root, name string, served fs.FileInfo) error {
+	now, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(now, served) || now.Size() != served.Size() || !now.ModTime().Equal(served.ModTime()) ||
+		!changedAt(now).Equal(changedAt(served)) {
+		return nil
+	}
+	return root.Remove(name)
 }
 
 func unchanged(root *os.Root, name string, listed observation) bool {

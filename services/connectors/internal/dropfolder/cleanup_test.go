@@ -81,8 +81,7 @@ func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
 			}
 			// Still being written: the marker of the first export, or a first sight of its size, says
 			// nothing of it.
-			if _, err := w.Scan(t.Context()); len(delivered) != 1 ||
-				(pickup == PickupMarker) != (err != nil && strings.Contains(err.Error(), "left until the marker is written again")) {
+			if _, err := w.Scan(t.Context()); len(delivered) != 1 || err != nil {
 				t.Fatalf("delivered %q, %v; want the half-written export left", delivered, err)
 			}
 			writeAt(t, p, "second export", t0.Add(2*time.Minute))
@@ -99,6 +98,66 @@ func TestAFileWrittenAgainWhileTheIntakeRecordedItIsNotLost(t *testing.T) {
 			}
 			if got := files(t, dir); !slices.Equal(got, []string{"done/despatch.csv"}) {
 				t.Fatalf("the folder holds %v at the end", got)
+			}
+		})
+	}
+}
+
+// The date of a marker says nothing: a script that copies the same marker beside each file, with its
+// times, gives one that is years older than the file it announces.
+func TestAMarkerAnnouncesItsFileWhateverItsDate(t *testing.T) {
+	for name, date := range map[string]time.Time{"older": t0.AddDate(-2, 0, 0), "the same": t0, "newer": t0.Add(time.Minute)} {
+		t.Run(name, func(t *testing.T) {
+			dir, a := t.TempDir(), &archive.Memory{}
+			p := filepath.Join(dir, "despatch.csv")
+			w := &Watcher{Config: Config{Dir: dir, Pickup: PickupMarker}, Archive: a,
+				Deliver: func(context.Context, Received) error { return nil }}
+			writeAt(t, p, "export", t0)
+			writeAt(t, p+".ok", "", date)
+			if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 {
+				t.Fatalf("took %v, %v; want the file", got, err)
+			}
+			if got := files(t, dir); !slices.Equal(got, []string{"done/despatch.csv"}) {
+				t.Fatalf("the folder holds %v at the end", got)
+			}
+		})
+	}
+}
+
+// An ERP that exports again, file and marker, while the intake records the first export has announced
+// the second one: its marker stays, and the next scan takes it. The marker is written over, or is
+// another file, with the times of the first one each time.
+func TestTheMarkerOfAFileWrittenAgainStays(t *testing.T) {
+	for name, before := range map[string]func(marker string) error{
+		"written over": func(string) error { return nil },
+		"replaced":     os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, a := t.TempDir(), &archive.Memory{}
+			p := filepath.Join(dir, "despatch.csv")
+			var delivered []string
+			w := &Watcher{Config: Config{Dir: dir, Pickup: PickupMarker}, Archive: a,
+				Deliver: func(_ context.Context, r Received) error {
+					if delivered = append(delivered, read(t, a, r.Ref)); len(delivered) == 1 {
+						time.Sleep(20 * time.Millisecond) // the clock of a file system ticks every few ms
+						writeAt(t, p, "second export", t0.Add(time.Minute))
+						if err := before(p + ".ok"); err != nil {
+							t.Error(err)
+						}
+						writeAt(t, p+".ok", "", t0)
+					}
+					return nil
+				}}
+			writeAt(t, p, "first export", t0)
+			writeAt(t, p+".ok", "", t0)
+			if got, err := w.Scan(t.Context()); err == nil || len(got) != 1 {
+				t.Fatalf("took %v, %v; want the first export, and the second one left", got, err)
+			}
+			if _, err := w.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(delivered, []string{"first export", "second export"}) {
+				t.Fatalf("delivered %q, want each export once", delivered)
 			}
 		})
 	}
