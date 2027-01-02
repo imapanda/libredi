@@ -187,8 +187,9 @@ minutes, a burst on Monday morning
 - A file whose name does not match the `pattern` of its endpoint, or a mail of a sender who is not
   allowed: left out as configured, and counted for the mails only
   (`libredi_connector_mails_refused_total`, reason `sender_not_allowed`).
-- A file that a server lists with another time or size at every poll: it looks as if it were still
-  being written.
+- A file that a server lists with another time or size at every poll looks as if it were still being
+  written, and is not taken. After an hour and ten polls, the connectors' log says so (`a file changes
+  at every poll`) and `libredi_connector_files_changing` counts it, but no alert reads that yet.
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The
