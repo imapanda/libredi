@@ -19,6 +19,7 @@ export const MESSAGE_TYPE_NAMES_EN = {
   SLSRPT: "sales report",
   REMADV: "remittance advice",
   PARTIN: "party information",
+  IFTMIN: "transport instruction",
   CONTRL: "acknowledgement",
 } as const;
 

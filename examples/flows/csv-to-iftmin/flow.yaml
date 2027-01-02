@@ -1,0 +1,28 @@
+# A reference flow: the shipments the ERP hands to a carrier, as CSV, to the IFTMIN messages the
+# fictitious carrier reads. Run it with
+#   libredi convert examples/flows/csv-to-iftmin/fixtures/tra-0101.csv \
+#     --flow examples/flows/csv-to-iftmin/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000967
+formatVersion: 1
+name: ERP shipments to the carrier
+description: >-
+  Reads the shipments file of the ERP, turns each shipment into a canonical transport instruction
+  (an ERP mapping), then into an IFTMIN D.96A message (the carrier's mapping), in one interchange.
+mappings:
+  - shipments.mapping.yaml
+  - iftmin.mapping.yaml
+format: shipments.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOC, version: 3 }
+  sender: { id: "9520000000035", qualifier: "14" }
+  recipient: { id: "9520000000080", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: two pallets and a carton to a depot, and a carton to an address, which the consignee pays
+    input:
+      shipments.csv: fixtures/tra-0101.csv
+    reference: IC000967
+    preparedAt: "2030-10-20T16:00"
+    expected: fixtures/tra-0101.edi

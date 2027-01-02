@@ -31,6 +31,8 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-remadv`](flows/csv-to-remadv) | outbound | CSV of the supplier payments of the ERP → ERP mapping → canonical remittance advice → partner mapping → REMADV D.96A, the message that `remadv-to-csv` reads |
 | [`partin-to-csv`](flows/partin-to-csv) | inbound | PARTIN D.96A of a retailer → partner mapping → canonical party information → ERP mapping → CSV of the partner locations (a row per company or location and role) |
 | [`csv-to-partin`](flows/csv-to-partin) | outbound | CSV of the locations of the ERP → ERP mapping → canonical party information → partner mapping → PARTIN D.96A, the message that `partin-to-csv` reads |
+| [`iftmin-to-csv`](flows/iftmin-to-csv) | inbound | IFTMIN D.96A of a shipper → partner mapping → canonical transport instruction → ERP mapping → CSV of the transport orders of a carrier (a header, its parties with their addresses, references, notes, goods and SSCC) |
+| [`csv-to-iftmin`](flows/csv-to-iftmin) | outbound | CSV of the shipments of the ERP → ERP mapping → canonical transport instruction → partner mapping → IFTMIN D.96A, the message that `iftmin-to-csv` reads |
 
 From RECADV on, each message has both directions with one layout of the ERP file, so a file that
 goes out and comes back is the same, byte for byte:

@@ -33,6 +33,7 @@ describe("the reference flows", () => {
   it("are those of the examples", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
+      "csv-to-iftmin",
       "csv-to-invoic",
       "csv-to-invrpt",
       "csv-to-ordchg",
@@ -43,6 +44,7 @@ describe("the reference flows", () => {
       "csv-to-remadv",
       "csv-to-slsrpt",
       "desadv-to-csv",
+      "iftmin-to-csv",
       "invoic-to-csv",
       "invrpt-to-csv",
       "ordchg-to-csv",

@@ -1,0 +1,20 @@
+# A reference flow: the transports a fictitious shipper asks for, in EDIFACT, to the transport
+# orders file of the carrier's ERP. Run it with
+#   libredi convert examples/flows/iftmin-to-csv/fixtures/tra-0001.edi \
+#     --flow examples/flows/iftmin-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Shipper transport instructions to the ERP
+description: >-
+  Reads the IFTMIN D.96A messages of a fictitious shipper, turns each into a canonical transport
+  instruction (the shipper's mapping), then into the transport orders of the carrier's ERP (an ERP
+  mapping): a header, its parties with their addresses, its references, its notes, its goods and
+  their SSCC.
+mappings:
+  - iftmin.mapping.yaml
+  - transport-instruction-to-erp.mapping.yaml
+format: transport-orders.csv.yaml
+fixtures:
+  - name: two pallets and a carton to a depot
+    input: fixtures/tra-0001.edi
+    expected:
+      transport-orders.csv: fixtures/tra-0001.transport-orders.csv

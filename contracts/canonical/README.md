@@ -18,6 +18,7 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Sales report | [`sales-report.schema.json`](v1/sales-report.schema.json) | [`sales-report.json`](v1/examples/sales-report.json) | What was sold and returned over a period, per point of sale and product, with the price and the amount |
 | Remittance advice | [`remittance-advice.schema.json`](v1/remittance-advice.schema.json) | [`remittance-advice.json`](v1/examples/remittance-advice.json) | A payment, the invoices and credit notes it settles, and what was deducted from each with the reason |
 | Party information | [`party-information.schema.json`](v1/party-information.schema.json) | [`party-information.json`](v1/examples/party-information.json) | Companies and locations by role, with their address, numbers, contacts and validity; whole, or what changes |
+| Transport instruction | [`transport-instruction.schema.json`](v1/transport-instruction.schema.json) | [`transport-instruction.json`](v1/examples/transport-instruction.json) | What a carrier is asked to move: where and when to collect and deliver, who pays, the packages with their weight, volume and SSCC |
 | Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
@@ -108,9 +109,9 @@ cannot drift from the schemas. Go types come with the generated clients of issue
 3. Add its variants to `canonical.test.ts`, and regenerate: the types (above), then the validator
    of the console (`pnpm --filter @libredi/web generate`).
 4. Add a reference flow each way to [`examples/flows`](../../examples/README.md), and the message
-   type to the tests of `packages/cli/src/reference-messages.test.ts`, to the
-   [mapping reference](../../docs/mapping-reference.md#message-types) and to the names the console
-   shows (`services/web/src/features/message-types`).
+   type to the tests `reference-messages`, `reference-losses` and `reference-scale` of
+   `packages/cli/src`, to the [mapping reference](../../docs/mapping-reference.md#message-types) and
+   to the names the console shows (`services/web/src/features/message-types`).
 
 ## Changing a schema
 

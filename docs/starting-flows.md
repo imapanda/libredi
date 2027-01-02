@@ -21,6 +21,7 @@ is in the repository; build your registries on your machine with `libredi regist
 | Invoices and credit notes out | [`csv-to-invoic`](../examples/flows/csv-to-invoic) | CSV of the ERP (H, L and T rows) → canonical invoice → INVOIC D.96A |
 | Remittance advices in | [`remadv-to-csv`](../examples/flows/remadv-to-csv) | REMADV D.96A → canonical remittance advice → CSV of the customer payments |
 | Depots, stores and addresses of a retailer in | [`partin-to-csv`](../examples/flows/partin-to-csv) | PARTIN D.96A → canonical party information → CSV of the partner locations |
+| Transport instructions to a carrier out | [`csv-to-iftmin`](../examples/flows/csv-to-iftmin) | CSV of the shipments (H, A, R, N, L and S rows) → canonical transport instruction → IFTMIN D.96A |
 | CONTRL out, for the orders | A setting of the inbound flow | Below |
 | CONTRL in, for what you send | A setting and an endpoint | Below |
 
@@ -37,6 +38,9 @@ is in the repository; build your registries on your machine with `libredi regist
 | Invoices in | [`invoic-to-csv`](../examples/flows/invoic-to-csv) | INVOIC D.96A → canonical invoice → CSV of the supplier invoices |
 | Remittance advices out | [`csv-to-remadv`](../examples/flows/csv-to-remadv) | CSV of the supplier payments → canonical remittance advice → REMADV D.96A |
 | Your depots, stores and addresses out | [`csv-to-partin`](../examples/flows/csv-to-partin) | CSV of the ERP → canonical party information → PARTIN D.96A |
+
+A carrier starts from [`iftmin-to-csv`](../examples/flows/iftmin-to-csv): IFTMIN D.96A → canonical
+transport instruction → CSV of the transport orders.
 
 A supplier that reports its own stock to a retailer uses the same two INVRPT flows, the other way
 round: the report says who holds the stock, not who sells.

@@ -69,11 +69,24 @@ const SHAPES: Record<CanonicalDocumentType, { required: string[]; party: string;
     party: "lines.0.party",
     line: "lines.0",
   },
+  transportInstruction: {
+    required: [
+      "parties.consignor",
+      "parties.carrier",
+      "parties.consignee",
+      "lines",
+      "lines.0.packageCount",
+      "lines.0.packageType",
+    ],
+    party: "parties.consignor",
+    line: "lines.0",
+  },
 };
 
 /** The documents whose lines are about products, which the others are not. */
 const WITH_PRODUCTS = CANONICAL_DOCUMENTS.filter(
-  ({ type }) => type !== "remittanceAdvice" && type !== "partyInformation",
+  ({ type }) =>
+    type !== "remittanceAdvice" && type !== "partyInformation" && type !== "transportInstruction",
 );
 
 function trade(...required: string[]) {
@@ -398,6 +411,31 @@ describe("canonical documents, version 1", () => {
       ["an IBAN in lower case", "payment.payeeIban", "fr0000000000000000000000000"],
     ])("rejects %s", (_label, path, value) => {
       expect(validate("remittanceAdvice", edit("remittanceAdvice", path, value))).toBe(false);
+    });
+  });
+
+  describe("transport instruction", () => {
+    it("names the third party that pays the carrier", () => {
+      const third = edit("transportInstruction", "chargesPaidBy", "thirdParty") as {
+        parties: object;
+      };
+      expect(validate("transportInstruction", third)).toBe(false);
+      const parties = { ...third.parties, freightPayer: { gln: "9520000000042" } };
+      expect(validate("transportInstruction", { ...third, parties })).toBe(true);
+    });
+    it.each([
+      ["no package", "lines.0.packageCount", 0],
+      ["half a package", "lines.0.packageCount", 1.5],
+      ["an unknown type of package", "lines.0.packageType", "drum"],
+      ["a negative weight", "lines.0.grossWeight.value", "-412.5"],
+      ["an SSCC of 17 digits", "lines.0.sscc.0", "39520000000000001"],
+      ["an unknown service", "serviceLevel", "overnight"],
+      ["a contact that says nothing", "deliveryContact", {}],
+      ["totals that say nothing", "totals", {}],
+    ])("rejects %s", (_label, path, value) => {
+      expect(validate("transportInstruction", edit("transportInstruction", path, value))).toBe(
+        false,
+      );
     });
   });
 

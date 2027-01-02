@@ -37,6 +37,7 @@ export const MESSAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   salesReport: ["SLSRPT", "852"],
   remittanceAdvice: ["REMADV", "820"],
   partyInformation: ["PARTIN", "816"],
+  transportInstruction: ["IFTMIN", "204"],
 };
 
 /**

@@ -17,7 +17,8 @@ export type CanonicalDocument =
   | InventoryReport
   | SalesReport
   | RemittanceAdvice
-  | PartyInformation;
+  | PartyInformation
+  | TransportInstruction;
 /**
  * Whether a document is the first one, replaces an earlier one with the same number or cancels it. Absent means original.
  */
@@ -885,4 +886,95 @@ export interface Contact {
   name?: Text;
   phone?: Identifier;
   email?: Identifier;
+}
+/**
+ * What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.
+ */
+export interface TransportInstruction {
+  /**
+   * What the document is.
+   */
+  documentType: "transportInstruction";
+  /**
+   * The version of this schema.
+   */
+  schemaVersion: 1;
+  documentFunction?: DocumentFunction;
+  documentNumber: Identifier;
+  issueDate: Moment;
+  pickupDate?: Moment;
+  deliveryDate?: Moment;
+  /**
+   * How fast the goods travel, as agreed with the carrier.
+   */
+  serviceLevel?: "standard" | "express";
+  /**
+   * Who pays the carrier. `thirdParty` is the `freightPayer` of the parties.
+   */
+  chargesPaidBy?: "consignor" | "consignee" | "thirdParty";
+  /**
+   * `consignor` sends the goods, `carrier` moves them and `consignee` receives them. `shipFrom` and `shipTo` are where they are collected and delivered, when these are other places.
+   */
+  parties: {
+    consignor: Party;
+    carrier: Party;
+    consignee: Party;
+    shipFrom?: Party;
+    shipTo?: Party;
+    freightPayer?: Party;
+  };
+  deliveryContact?: DeliveryContact;
+  /**
+   * Includes the orders and the despatch advices of the goods.
+   */
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * The goods, one line per kind of package.
+   *
+   * @minItems 1
+   */
+  lines: [TransportLine, ...TransportLine[]];
+  totals?: TransportTotals;
+}
+/**
+ * Whom the carrier calls before it delivers: a service rather than a person wherever one exists, since the name of a person is personal data.
+ */
+export interface DeliveryContact {
+  name?: Text;
+  phone?: Identifier;
+  email?: Identifier;
+}
+/**
+ * Packages of one kind that hold the same goods. `grossWeight` and `volume` are those of all of them together.
+ */
+export interface TransportLine {
+  lineNumber: LineNumber;
+  /**
+   * How many packages the line is about.
+   */
+  packageCount: number;
+  /**
+   * What the packages are.
+   */
+  packageType: "pallet" | "carton" | "container" | "other";
+  description?: Text;
+  grossWeight?: UnsignedQuantity;
+  volume?: UnsignedQuantity;
+  /**
+   * The number on the label of each package.
+   */
+  sscc?: Sscc[];
+  notes?: Notes;
+}
+/**
+ * The whole consignment, as its sender counted and weighed it.
+ */
+export interface TransportTotals {
+  /**
+   * How many packages the carrier collects.
+   */
+  packageCount?: number;
+  grossWeight?: UnsignedQuantity;
+  volume?: UnsignedQuantity;
 }

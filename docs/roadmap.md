@@ -173,5 +173,5 @@ Remaining:
   invoices from the platform. Libredi never acts as a platform itself.
 - **M10 — Hosted offer** (v2.0): multi-tenancy with row-level security, Helm chart,
   autoscaling on queue depth, metering, EU hosting, status page.
-- **Later**: more messages (IFTMIN; RECADV, ORDCHG, PRICAT, INVRPT, SLSRPT, REMADV and PARTIN
+- **Later**: more messages (RECADV, ORDCHG, PRICAT, INVRPT, SLSRPT, REMADV, PARTIN and IFTMIN
   are done), X12 with user-supplied schemas, AS4 (Peppol), community mapping packs.

@@ -42,7 +42,7 @@ fixtures:
 | `version` | yes | Revision, a whole number from 1; a promoted revision is never edited |
 | `flow.direction` | yes | `inbound` (message to canonical) or `outbound` (canonical to message) |
 | `flow.message` | yes | `syntax` (`edifact`, `x12`, `csv`, `fixed-width`, `json`, `xml`), `type`, optional `version` |
-| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`, `priceCatalogue`, `inventoryReport`, `salesReport`, `remittanceAdvice`, `partyInformation`), `schemaVersion: 1` |
+| `flow.canonical` | yes | `documentType` (`order`, `orderResponse`, `despatchAdvice`, `invoice`, `receivingAdvice`, `orderChange`, `priceCatalogue`, `inventoryReport`, `salesReport`, `remittanceAdvice`, `partyInformation`, `transportInstruction`), `schemaVersion: 1` |
 | `lookups` | no | Tables of string keys to string values, by name |
 | `fields` | yes | The properties of the output, by name (below) |
 | `fixtures` | yes | At least one: `name` (unique), `input`, `expected` |
@@ -137,15 +137,16 @@ needs a field, or an `$error` that refuses it.
 | [SLSRPT](#slsrpt-sales-report) | `salesReport` | [`slsrpt-to-csv`](../examples/flows/slsrpt-to-csv), [`csv-to-slsrpt`](../examples/flows/csv-to-slsrpt) |
 | [REMADV](#remadv-remittance-advice) | `remittanceAdvice` | [`remadv-to-csv`](../examples/flows/remadv-to-csv), [`csv-to-remadv`](../examples/flows/csv-to-remadv) |
 | [PARTIN](#partin-party-information) | `partyInformation` | [`partin-to-csv`](../examples/flows/partin-to-csv), [`csv-to-partin`](../examples/flows/csv-to-partin) |
+| [IFTMIN](#iftmin-transport-instruction) | `transportInstruction` | [`iftmin-to-csv`](../examples/flows/iftmin-to-csv), [`csv-to-iftmin`](../examples/flows/csv-to-iftmin) |
 
-In the seven types that have a section here, dates are in format 102, and another format is refused
+In the eight types that have a section here, dates are in format 102, and another format is refused
 in words.
 
 **What would change a quantity, an amount, a price or its dates is refused when the mapping does not
-read it**, in the same seven types: another qualifier, the same one twice, a second currency. What
+read it**, in the same eight types: another qualifier, the same one twice, a second currency. What
 only adds to the document (a transport mode, a contact, a serial number of no use to the ERP) is not
 read, and nothing says so, as above. The number of a party is taken for a GLN, whatever agency the
-message names (`C082`, third component), but in a PARTIN, which is about the parties.
+message names (`C082`, third component), but in a PARTIN and an IFTMIN, which refuse another one.
 
 ### RECADV, receiving advice
 
@@ -332,6 +333,36 @@ The companies and the locations a partner tells you about: where to deliver, who
 - **An e-mail address does not fit in UNOA**, which has no `@` nor lower case: the flow writes UNOC.
 - **The name of a person is personal data.** Name a service wherever there is one, and keep the
   files no longer than you need ([retention](../contracts/retention/README.md)).
+
+### IFTMIN, transport instruction
+
+What a shipper asks its carrier to move. One message is one consignment.
+
+| In the message (D.96A) | In the canonical document |
+| --- | --- |
+| `BGM.e3` 9, 5, 1; `BGM.e2` | `documentFunction`; `documentNumber` |
+| `DTM` 137, 200, 2 | `issueDate`, `pickupDate`, `deliveryDate` |
+| `TSR.e3` 1, 3 | `serviceLevel`: `express`, `standard` |
+| `SG6.CPI.e3` P, C, B | `chargesPaidBy`: `consignor`, `consignee`, `thirdParty` |
+| `SG11.NAD` `CZ`, `CA`, `CN`, `SF`, `DP`, `FP` | `parties`: `consignor`, `carrier`, `consignee`, `shipFrom`, `shipTo`, `freightPayer`, with their names and addresses |
+| `SG12.CTA` `DL`, and its `COM` `TE`, `EM` | `deliveryContact` |
+| `SG3.RFF` `ON`, `AAK`, `CT`; `FTX` | `references`; `notes`, whatever their subject |
+| `SG18.GID`, its number of packages and their type `PX`, `CT`, `CN` | One of `lines`: `pallet`, `carton`, `container` |
+| `SG18.FTX` `AAA`; `SG20.MEA` `WT` `G`, `VOL` | `description`, `grossWeight`, `volume` of the line |
+| `SG23.GIN` `BJ` | `sscc` of the line, never more than its packages |
+| `CNT` 7, 11, 26 | `totals`: `grossWeight`, `packageCount`, `volume` |
+
+- **The carrier does what the message says, so what the mapping cannot say is refused**: dangerous
+  goods (`DGS`), a temperature (`TMP`, `RNG`), handling instructions (`HAN`), dimensions (`DIM`),
+  a container (`EQD`), cash on delivery (`MOA`), a second leg (`TDT` other than 20), a place by its
+  code (`LOC`), packages inside packages. A partner that sends them needs fields for them first.
+- **The packages are counted**: a total that is not the sum of the lines is refused, as a package
+  would be left on the dock.
+- **By road only**: the flow writes mode 3 of UN/ECE Recommendation 19 in `TDT`, and reads 3 or 30,
+  which EANCOM writes. Another mode is refused.
+- **Names and addresses go through**, where the other messages keep the GLN only: a driver needs
+  them, and a consignee may have no GLN at all. The consignor, the carrier and the consignee are
+  required. The name of a person is personal data: give a dock or a service as the contact.
 
 ## JSONata cheat sheet
 

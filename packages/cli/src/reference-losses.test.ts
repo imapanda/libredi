@@ -18,14 +18,15 @@ import { canonicalValidators } from "./testing.ts";
 type Json = Record<string, unknown>;
 type Path = readonly (string | number)[];
 
-/** Left out everywhere: the GLN says who a party is, and `original` is what no function means. */
+/** Left out everywhere: `original` is what no function means, and so on. */
 const EVERYWHERE = [
-  /^parties\.\w+\.(name|address|identifiers)/,
   /\.location\.(name|address|identifiers)/,
   /^documentFunction = original$/,
   // It says what an `other` reference is, and these mappings refuse that type.
   /^references\.\d\.label/,
 ];
+/** The GLN says who a party is, but for a carrier, who needs to find the place. */
+const WHO_A_PARTY_IS = /^parties\.\w+\.(name|address|identifiers)/;
 const ONLY_THE_PARTIES_OF_THE_REPORT = /^parties\.(supplier|buyer) /;
 const THE_ORDER_OF_THE_LINES = /^lines\.\d\.lineNumber/;
 const THE_NUMBER_OF_THE_BUYER = /product\.buyerItemId/;
@@ -57,6 +58,8 @@ const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])
   ["remadv-to-csv", []],
   ["csv-to-partin", [THE_ORDER_OF_THE_LINES]],
   ["partin-to-csv", [THE_ORDER_OF_THE_LINES]],
+  ["csv-to-iftmin", [/^references\.\d\.date/]],
+  ["iftmin-to-csv", [/^references\.\d\.date/]],
 ];
 
 /** What a document is, which decides of the `action` of its lines: the fixtures have two of each. */
@@ -237,6 +240,7 @@ describe.each(MAPPINGS)("the canonical document in %s", (folder, leftOut) => {
     }
     expect(reached.size).toBeGreaterThan(20);
     const expected = [...EVERYWHERE, ...leftOut];
+    if (!folder.includes("iftmin")) expected.push(WHO_A_PARTY_IS);
     expect([...dropped].filter((one) => !expected.some((left) => left.test(one)))).toEqual([]);
     // Nothing is listed above that the mapping does say.
     for (const left of leftOut) {

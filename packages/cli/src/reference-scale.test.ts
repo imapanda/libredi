@@ -195,6 +195,30 @@ const LONG: readonly Long[] = [
       })),
     }),
   },
+  {
+    type: "IFTMIN",
+    outbound: "csv-to-iftmin",
+    inbound: "iftmin-to-csv",
+    document: (n) => ({
+      header: { transportNumber: "TRA-1", issueDate: "2030-10-20", packages: n * 2 },
+      parties: [
+        { role: "CONSIGNOR", gln: "9520000000035" },
+        { role: "CARRIER", gln: "9520000000080" },
+        { role: "CONSIGNEE", gln: "9520000000011" },
+      ],
+      lines: each(n, (line) => ({
+        line,
+        packages: 2,
+        packageType: "PALLET",
+        grossWeight: "412.5",
+      })),
+      // None, one or two for a line.
+      packages: each(n, (line) => [
+        ...(line % 3 > 0 ? [{ line, sscc: "395200000000000012" }] : []),
+        ...(line % 3 > 1 ? [{ line, sscc: "395200000000000029" }] : []),
+      ]).flat(),
+    }),
+  },
 ];
 
 const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));

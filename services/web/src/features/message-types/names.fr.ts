@@ -13,5 +13,6 @@ export const MESSAGE_TYPE_NAMES_FR: Readonly<Record<NamedMessageType, string>> =
   SLSRPT: "rapport de ventes",
   REMADV: "avis de paiement",
   PARTIN: "informations sur les intervenants",
+  IFTMIN: "instruction de transport",
   CONTRL: "accusé de réception technique",
 };
