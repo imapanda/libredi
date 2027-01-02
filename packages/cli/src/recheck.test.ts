@@ -471,6 +471,7 @@ describe("libredi recheck", () => {
     const folder = new URL("../../../examples/flows/", import.meta.url);
     const mappingOf = async (path: string) =>
       parse(await readFile(new URL(path, folder), "utf8")) as {
+        fields: Record<string, unknown>;
         fixtures: { input: Record<string, unknown> }[];
       };
     /**
@@ -643,6 +644,33 @@ describe("libredi recheck", () => {
       );
       expect(ran.out).toContain("Messages: 100 documents of 1 messages");
       expect(ran.out).toContain("Left out: 3 documents beyond the first 100 of their message.");
+    });
+
+    it("gives a large document the time its size asks for, as the translator does", {
+      timeout: 30_000,
+    }, async () => {
+      const { mapping, tree } = await order();
+      // It only ends on the fixtures, which are not padded.
+      const endless = "($f := function($n){ $f($n) }; $f(1))";
+      const fields = { ...mapping.fields, note: { expression: `$exists(pad) ? ${endless}` } };
+      // 2 MiB, in strings that an expression may read.
+      const pad = Array.from({ length: 256 }, () => "x".repeat(8189));
+      const ran = await recheckMessages(
+        "inbound",
+        [
+          { id: "kkkk", flow, documents: [{ edifact: { ...tree, pad: ["x"] } }] },
+          { id: "llll", flow, documents: [{ edifact: { ...tree, pad } }] },
+        ],
+        { "1": { ...mapping, fields } },
+        { args: ["--timeout", "500"] },
+      );
+      expect(ran.status).toBe(1);
+      const given = (id: string) =>
+        Number(new RegExp(`message ${id} .*longer than ([0-9]+) ms`).exec(ran.out)?.[1]);
+      expect(given("kkkk")).toBe(500);
+      // And the order itself, which is a few thousand characters.
+      expect(given("llll")).toBeGreaterThan(1000);
+      expect(given("llll")).toBeLessThan(1010);
     });
 
     it("gives the acknowledgements no place among the messages it checks (audit)", async () => {

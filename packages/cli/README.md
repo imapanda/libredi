@@ -258,12 +258,13 @@ Then it runs real documents, which take paths that fixtures do not
 (`mapped`, `delivered`, `acknowledged`). Each of their documents goes again through the versions its
 flow runs now, up to its
 [canonical document](../../contracts/canonical/README.md#where-a-document-is-checked), which must be
-valid. A message that fails here would fail in production after the upgrade: correct the mapping, have
-the flow run it, and the same messages say whether it holds. Left out, and said so: messages whose
-flow is disabled, gone or runs a draft, documents that retention removed, those past the first 100
-of a message, and the flows that none of these messages went through. When no message could be
-checked, a warning says that the result is of the fixtures only. The lines quote at most 32
-characters of a value of a document: keep them as you keep the messages.
+valid. Each has the time that the translator gives it: `--timeout` (1,000 ms) for each MiB. A message
+that fails here would fail in production after the upgrade: correct the mapping, have the flow run
+it, and the same messages say whether it holds. Left out, and said so: messages whose flow is
+disabled, gone or runs a draft, documents that retention removed, those past the first 100 of a
+message, and the flows that none of these messages went through. When no message could be checked, a
+warning says that the result is of the fixtures only. The lines quote at most 32 characters of a
+value of a document: keep them as you keep the messages.
 
 Each line is printed as it is known, one mapping after the other:
 
