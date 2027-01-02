@@ -4,13 +4,13 @@ name: Shipper transport instructions (EDIFACT IFTMIN D.96A) to canonical transpo
 description: >-
   Reads the IFTMIN a fictitious shipper sends to its carrier and builds the canonical transport
   instruction: where and when to collect and to deliver, who pays, and the goods, one line per kind
-  of package with its weight, its volume and its SSCC. The number of packages is checked against the
-  total of the message; the weights are copied, not added up. Every segment that is not read is
-  refused, since the carrier would do something else than it was asked to: dangerous goods, goods
-  under a controlled temperature, dimensions, containers, cash on delivery, places that are not
-  given as a party, and so on. Refused too: another mode than the road, a second leg, a party or a
-  date that this mapping does not read, a party known by another number than its GLN, and packages
-  inside packages. An instruction that does not say its mode is one by road.
+  of package with its weight, its volume and its SSCC. The packages are counted against the total of
+  the message; the weights are copied, not added up. The message is walked whole, down to the
+  component: what is neither in the table `read` nor in `leftOut` is refused by its place, since the
+  carrier would do something else than it was asked to. Refused too: dangerous goods, a controlled
+  temperature, another mode than the road, a second leg, a party or a date that this mapping does
+  not read, a party known by another number than its GLN, and packages inside packages. An
+  instruction that does not say its mode is one by road.
 version: 1
 flow:
   direction: inbound
@@ -41,6 +41,76 @@ lookups:
     PX: pallet
     CT: carton
     CN: container
+  # Every part of the message that is read, by its place: the groups, the segment, the element and its
+  # component. A part that stands for all that is inside it is read whole.
+  read:
+    BGM.e1.c1: the kind of document
+    BGM.e2: its number
+    BGM.e3: its function
+    DTM.e1: a date, its qualifier and its format
+    TSR.e3.c1: the priority
+    FTX.e4: a text
+    CNT.e1: a total, its qualifier and its unit
+    SG3.RFF.e1.c1: the kind of a reference
+    SG3.RFF.e1.c2: its number
+    SG3.DTM.e1: its date
+    SG6.CPI.e1.c1: which charges
+    SG6.CPI.e3: who pays them
+    SG8.TDT.e1: the leg
+    SG8.TDT.e3.c1: the mode
+    SG11.NAD.e1: the role of a party
+    SG11.NAD.e2.c1: its number
+    SG11.NAD.e2.c3: the agency of the number
+    SG11.NAD.e3: its name and address in free text, refused in words
+    SG11.NAD.e4.c1: its name
+    SG11.NAD.e4.c2: its name
+    SG11.NAD.e4.c3: its name
+    SG11.NAD.e4.c4: its name
+    SG11.NAD.e4.c5: its name
+    SG11.NAD.e5: its street
+    SG11.NAD.e6: its city
+    SG11.NAD.e8: its postal code
+    SG11.NAD.e9: its country
+    SG11.SG12.CTA.e1: what a contact is for
+    SG11.SG12.CTA.e2.c2: its name
+    SG11.SG12.COM.e1: how to reach it
+    SG18.GID.e1: the number of a line
+    SG18.GID.e2.c1: how many packages
+    SG18.GID.e2.c2: of which type
+    SG18.GID.e2.c4: the agency of the type
+    SG18.GID.e3: packages inside them, refused in words
+    SG18.FTX.e1: the subject of the text of a line
+    SG18.FTX.e4: what the goods are
+    SG18.SG20.MEA.e1: what is measured
+    SG18.SG20.MEA.e2.c1: and how
+    SG18.SG20.MEA.e3.c1: the unit
+    SG18.SG20.MEA.e3.c2: the value
+    SG18.SG23.PCI.e1: how the packages are marked
+    SG18.SG23.GIN: their labels
+    SG18.HAN: refused in words
+    SG18.TMP: refused in words
+    SG18.RNG: refused in words
+    SG18.SG32: dangerous goods, refused in words
+  # What may be there and does not reach the ERP, because it changes nothing of what is asked. Add what
+  # your partner sends and the carrier can do without.
+  leftOut:
+    interchange: the envelope, which the flow checks
+    message: the identifier of the message
+    BGM.e1.c2: the code list of the kind of document
+    BGM.e1.c3: its agency
+    BGM.e1.c4: the kind of document in words
+    TSR.e3.c2: the code list of the priority
+    TSR.e3.c3: its agency
+    FTX.e1: the subject of a text, which goes through whatever it is
+    FTX.e5: the language of a text
+    SG6.CPI.e1.c2: the code list of the charges
+    SG6.CPI.e1.c3: its agency
+    SG8.TDT.e3.c2: the mode in words
+    SG11.NAD.e2.c2: the code list of a number
+    SG11.NAD.e4.c6: in which order a name is written
+    SG11.NAD.e7: the region, which the postal code says
+    SG18.GID.e2.c3: the code list of the type
+    SG18.FTX.e5: the language of the text
 fields:
   documentType:
     expression: '"transportInstruction"'
@@ -52,25 +122,28 @@ fields:
   documentNumber:
     expression: >-
       (
-        $of := "the instruction " & BGM.e2;
-        $unread := [
-          $keys($)[$not($ in ["interchange", "message", "BGM", "DTM", "TSR", "FTX", "CNT", "SG3", "SG6", "SG8", "SG11", "SG18"])],
-          $keys(SG8)[$ != "TDT"],
-          $keys(SG11)[$not($ in ["NAD", "SG12"])],
-          $keys(SG18)[$not($ in ["GID", "FTX", "SG20", "SG23"])]
-        ];
+        $known := $keys($merge([$lookups.read, $lookups.leftOut]));
+        $unread := function($nodes, $at) {
+          $keys($nodes).(
+            $name := $at & $;
+            $name in $known ? []
+              : $exists($known[$substring($, 0, $length($name) + 1) = $name & "."])
+                ? $unread($lookup($nodes, $), $name & ".")
+                : $name
+          )
+        };
+        $names := $unread($, "");
         $exists([SG18.SG32, SG18.TMP, SG18.RNG, SG18.HAN][0])
-          ? $error($of & " is about goods that are dangerous, under a controlled temperature, or to be handled in a way of their own: this mapping does not read how")
-          : $count($unread) > 0
-            ? $error($of & " has parts that this mapping does not read, and the carrier would not know: " & $join($unread, ", "))
+          ? $error("the instruction " & BGM.e2 & " is about goods that are dangerous, under a controlled temperature, or to be handled in a way of their own: this mapping does not read how")
+          : $exists($names)
+            ? $error("the instruction " & BGM.e2 & " has parts that this mapping does not read, and the carrier would not know: " & $join($names, ", "))
             : $not(BGM.e1.c1 = "610")
-              ? $error($of & " is a document of another kind than an instruction to forward (610): " & BGM.e1.c1)
+              ? $error("the instruction " & BGM.e2 & " is a document of another kind (610 is an instruction to forward): " & BGM.e1.c1)
               : BGM.e2
       )
     note: >-
-      Every segment and group of the message is read, or refused here by its name in the directory:
-      a place (LOC), an amount to collect (MOA), a container (SG37), dimensions (SG21), a party of
-      the goods (SG19), and so on.
+      What the message holds, by its place, against the tables `read` and `leftOut`: what is in
+      neither is refused and named, down to the component, never left out without a word.
   issueDate:
     expression: >-
       (
@@ -79,29 +152,29 @@ fields:
           ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
           : $count($distinct(DTM.e1.c1)) < $count(DTM)
             ? $error("the message gives the same date more than once")
-            : DTM.e1[c1 = "137"].(c3 = "102"
+            : DTM.e1[c1 = "137"].(c3 = "102" and $length(c2) = 8
               ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+              : $error("the date of the message is in format " & c3 & " (" & c2 & "), and this partner sends 102, eight digits"))
       )
     note: All the dates of the header are checked here, once.
   pickupDate:
     expression: >-
-      DTM.e1[c1 = "200"].(c3 = "102"
+      DTM.e1[c1 = "200"].(c3 = "102" and $length(c2) = 8
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the date of the collection is in format " & c3 & ", and this partner sends 102"))
+        : $error("the date of the collection is in format " & c3 & " (" & c2 & "), and this partner sends 102, eight digits"))
   deliveryDate:
     expression: >-
-      DTM.e1[c1 = "2"].(c3 = "102"
+      DTM.e1[c1 = "2"].(c3 = "102" and $length(c2) = 8
         ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-        : $error("the delivery date is in format " & c3 & ", and this partner sends 102"))
+        : $error("the delivery date is in format " & c3 & " (" & c2 & "), and this partner sends 102, eight digits"))
   serviceLevel:
     expression: >-
       $count(SG8) > 1 or $exists(SG8[$not(TDT.e1 = "20" and (TDT.e3.c1 ?? "3") in ["3", "30"])])
         ? $error("the instruction has another leg than the main transport (TDT 20), or is not by road (mode 3, or 30)")
         : $exists(TSR)
-          ? $count(TSR) = 1 and $not($exists([TSR.e1, TSR.e2][0])) and $exists(TSR.e3)
-            ? $lookup($lookups.serviceLevels, TSR.e3.c1) ?? $error("unknown priority of the transport " & TSR.e3.c1)
-            : $error("the instruction asks for a service that this mapping does not read (TSR)")
+          ? $count(TSR) > 1
+            ? $error("the instruction asks for several services (TSR), and this mapping reads one")
+            : $lookup($lookups.serviceLevels, TSR.e3.c1) ?? $error("unknown priority of the transport " & TSR.e3.c1)
     note: >-
       The leg and the mode of the transport are checked here: UN/ECE Recommendation 19 gives 3 to the
       road, and EANCOM writes 30.
@@ -112,7 +185,7 @@ fields:
     expression: >-
       (
         $named := "FP" in SG11.NAD.e1;
-        $count(SG6) > 1 or $exists(SG6[$not(CPI.e1.c1 = "17") or $exists(CPI.e2)])
+        $count(SG6) > 1 or $exists(SG6[$not(CPI.e1.c1 = "17")])
           ? $error("the instruction shares the charges between several payers, or says more of them than who pays them all (CPI 17)")
           : $named and $not(SG6.CPI.e3 = "B") or SG6.CPI.e3 = "B" and $not($named)
             ? $error("a third party pays the charges (CPI B) when the instruction names it (NAD FP), and only then")
@@ -208,23 +281,28 @@ fields:
             $contacts := SG11.SG12;
             $count($contacts) > 1 or $exists($contacts.CTA[$not(e1 = "DL")]) or $exists(SG11[$not(NAD.e1 in ["CN", "DP"])].SG12)
               ? $error("the instruction gives several contacts, or one that is not for the delivery (CTA DL, of a NAD CN or DP)")
-              : $count($distinct($contacts.COM.e1.c2)) < $count($contacts.COM)
-                ? $error("the contact for the delivery has several numbers of one kind")
+              : $count($distinct($contacts.COM.e1.c2)) < $count($contacts.COM) or $exists(($contacts.COM)[$not(e1.c2 in ["TE", "EM"])])
+                ? $error("the contact for the delivery has several numbers of one kind, or one that is neither a telephone (TE) nor an e-mail (EM)")
                 : $contacts.CTA.e2.c2
           )
       phone: { expression: 'SG11.SG12.COM.e1[c2 = "TE"].c1' }
       email: { expression: 'SG11.SG12.COM.e1[c2 = "EM"].c1' }
   references:
-    forEach: SG3.RFF
+    forEach: SG3
     fields:
       type:
-        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+        expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
       value:
-        expression: e1.c2
+        expression: RFF.e1.c2
+      date:
+        expression: >-
+          DTM.e1.(c1 = "171" and c3 = "102" and $length(c2) = 8
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the date of a reference is given as DTM " & c1 & " in format " & c3 & " (" & c2 & "), and this mapping reads 171 in 102, eight digits"))
   notes:
     expression: >-
-      $exists(FTX[$exists(e3) or $not($exists(e4))])
-        ? $error("the instruction gives a text by its code (FTX, third element), which this mapping does not read")
+      $exists(FTX[$not($exists(e4))])
+        ? $error("the instruction has a text (FTX) without its words")
         : FTX.$join(e4.*, " ")[]
   lines:
     forEach: >-
@@ -262,7 +340,7 @@ fields:
           value:
             expression: >-
               (
-                $unread := (SG20.MEA)[$not(e1 = "WT" and e2.c1 = "G" or e1 = "VOL")];
+                $unread := (SG20.MEA)[$not(e1 = "WT" and e2.c1 = "G" or e1 = "VOL" and (e2.c1 ?? "AAW") = "AAW")];
                 $exists($unread)
                   ? $error("line " & GID.e1 & " gives a measure that this mapping does not read: MEA " & $unread[0].e1 & " " & $unread[0].e2.c1)
                   : $count($distinct(SG20.MEA.e1)) < $count(SG20)
@@ -278,11 +356,13 @@ fields:
         expression: >-
           (
             $labels := SG23.GIN;
-            $exists($labels[$not(e1 = "BJ")]) or $exists($labels.*.c2)
-              ? $error("line " & GID.e1 & " gives a range of labels, or other numbers than SSCC (GIN BJ)")
-              : $count($labels.[e2, e3, e4, e5, e6].c1) > $number(GID.e2.c1)
-                ? $error("line " & GID.e1 & " has more labels than packages")
-                : $labels.[e2, e3, e4, e5, e6].c1[]
+            $exists((SG23.PCI)[$not(e1 = "30")])
+              ? $error("line " & GID.e1 & " has packages that are not marked by their SSCC (PCI 30), or not by it alone")
+              : $exists($labels[$not(e1 = "BJ")]) or $exists($labels.*.c2)
+                ? $error("line " & GID.e1 & " gives a range of labels, or other numbers than SSCC (GIN BJ)")
+                : $count($labels.[e2, e3, e4, e5, e6].c1) > $number(GID.e2.c1)
+                  ? $error("line " & GID.e1 & " has more labels than packages")
+                  : $labels.[e2, e3, e4, e5, e6].c1[]
           )
   totals:
     fields:
@@ -290,8 +370,8 @@ fields:
         expression: >-
           (
             $unread := CNT.e1[$not(c1 in ["7", "11", "26"])];
-            $exists($unread)
-              ? $error("the instruction gives a total that this mapping does not read: CNT " & $unread[0].c1)
+            $exists($unread) or $exists(CNT.e1[c1 = "11"].c3)
+              ? $error("the instruction gives a total that this mapping does not read: CNT " & ($unread[0].c1 ?? "11 in a unit"))
               : $count($distinct(CNT.e1.c1)) < $count(CNT)
                 ? $error("the instruction gives the same total more than once")
                 : CNT.e1[c1 = "11"].c2.$number()

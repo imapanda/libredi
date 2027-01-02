@@ -58,7 +58,7 @@ const MAPPINGS: readonly (readonly [folder: string, leftOut: readonly RegExp[]])
   ["remadv-to-csv", []],
   ["csv-to-partin", [THE_ORDER_OF_THE_LINES]],
   ["partin-to-csv", [THE_ORDER_OF_THE_LINES]],
-  ["csv-to-iftmin", [/^references\.\d\.date/]],
+  ["csv-to-iftmin", []],
   ["iftmin-to-csv", [/^references\.\d\.date/]],
 ];
 

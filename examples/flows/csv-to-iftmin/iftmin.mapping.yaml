@@ -8,9 +8,9 @@ description: >-
   weight, its volume and its SSCC. A party without a GLN goes with its name and address. Refused: a
   party with neither, or with other numbers than its GLN, a third party that pays and is not named,
   the time of a collection or a delivery, a total that is not the sum of the packages, a text longer
-  than the 70 characters of one line of FTX, a note on a line, and a service, a reference or a type
-  of package without an agreed code. The dates of the references are not written. The envelope (UNB, UNH, UNT, UNZ) comes from the
-  flow.
+  than the 70 characters of one line of FTX, a name or a street longer than the 35 of its element, a
+  note on a line, and a service, a reference or a type of package without an agreed code. The
+  envelope (UNB, UNH, UNT, UNZ) comes from the flow.
 version: 1
 flow:
   direction: outbound
@@ -99,6 +99,8 @@ fields:
                   $lookup($lookups.referenceQualifiers, type)
                   ?? $error("no reference qualifier agreed for " & type)
               c2: { expression: value }
+      DTM:
+        expression: 'date ? [{"e1": {"c1": "171", "c2": $replace(date, "-", ""), "c3": "102"}}]'
   SG6:
     expression: >-
       $exists(parties.freightPayer) != (chargesPaidBy = "thirdParty")
@@ -184,16 +186,26 @@ fields:
           (
             $labels := sscc;
             $exists($labels)
-              ? [0..$floor(($count($labels) - 1) / 9)].($from := $ * 9; {"labels": [$labels[[$from..$from + 8]]]})
+              ? [0..$floor(($count($labels) - 1) / 45)].($from := $ * 45; {"labels": [$labels[[$from..$from + 44]]]})
           )
-        note: Nine labels to a group, as a group takes ten GIN at most.
+        note: >-
+          Five labels to a GIN and nine GIN to a group: the nine groups that a line may have hold the
+          labels of 405 packages.
         fields:
           PCI:
             fields:
               e1: { expression: '"30"' }
             note: 30, marked with the serial shipping container code.
           GIN:
-            expression: '[labels.{"e1": "BJ", "e2": {"c1": $}}]'
+            expression: >-
+              (
+                $labels := labels;
+                [[0..$floor(($count($labels) - 1) / 5)].(
+                  $at := $ * 5;
+                  $label := function($n) { $labels[$at + $n] ? {"c1": $labels[$at + $n]} };
+                  {"e1": "BJ", "e2": $label(0), "e3": $label(1), "e4": $label(2), "e5": $label(3), "e6": $label(4)}
+                )]
+              )
 fixtures:
   - name: a pallet to a depot
     input:

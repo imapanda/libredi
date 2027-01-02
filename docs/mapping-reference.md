@@ -347,18 +347,20 @@ What a shipper asks its carrier to move. One message is one consignment.
 | `SG6.CPI.e3` P, C, B | `chargesPaidBy`: `consignor`, `consignee`, `thirdParty` |
 | `SG11.NAD` `CZ`, `CA`, `CN`, `SF`, `DP`, `FP` | `parties`: `consignor`, `carrier`, `consignee`, `shipFrom`, `shipTo`, `freightPayer`, with their names and addresses |
 | `SG12.CTA` `DL`, and its `COM` `TE`, `EM` | `deliveryContact` |
-| `SG3.RFF` `ON`, `AAK`, `CT`; `FTX` | `references`; `notes`, whatever their subject |
+| `SG3.RFF` `ON`, `AAK`, `CT`, and its `DTM` 171; `FTX` | `references`, with their date; `notes`, whatever their subject |
 | `SG18.GID`, its number of packages and their type `PX`, `CT`, `CN` | One of `lines`: `pallet`, `carton`, `container` |
 | `SG18.FTX` `AAA`; `SG20.MEA` `WT` `G`, `VOL` | `description`, `grossWeight`, `volume` of the line |
 | `SG23.GIN` `BJ` | `sscc` of the line, never more than its packages |
 | `CNT` 7, 11, 26 | `totals`: `grossWeight`, `packageCount`, `volume` |
 
-- **The carrier does what the message says, so what the mapping cannot say is refused.** This one
-  lists the segments and the groups that it reads, and refuses a message that has any other, by its
-  name: a place by its code (`LOC`), cash on delivery (`MOA`), a container (`SG37`), dimensions
-  (`SG21`), a party of some of the goods only (`SG19`). Dangerous goods (`DGS`), a temperature
-  (`TMP`, `RNG`) and handling instructions (`HAN`) are refused in words. A partner that sends them
-  needs fields for them first.
+- **The carrier does what the message says, so nothing of it is left out in silence.** The mapping
+  walks the whole message, down to the component, against two of its lookup tables. `read` lists the
+  places it reads, and `leftOut` those that change nothing of what is asked: code lists, languages,
+  the region of an address. A message that has anything else is refused, with the place:
+  `SG6.MOA` (cash on delivery), `SG18.SG23.PCI.e2` (shipping marks), `TSR.e4` (the nature of the
+  cargo), `SG37` (a container). Dangerous goods (`DGS`), a temperature (`TMP`, `RNG`) and handling
+  instructions (`HAN`) are refused in words. When a partner sends one of them, map it, or add it to
+  `leftOut` if the carrier can do without.
 - **The packages are counted**: a total that is not the sum of the lines is refused, as a package
   would be left on the dock. So are a label given twice and packages inside packages. The weights
   are copied and not added up.
