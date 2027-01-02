@@ -259,10 +259,6 @@ verify() {
 if [ -n "$signer" ]; then
   grep -v -E '^[[:space:]]*(#|$)' "$signer" | head -n 1 | awk '{ print "libredi-backup " $1 " " $2 }' >"$work/allowed_signers"
 fi
-# What is read of a base backup is a copy, checked first: the signature covers the checksums, they
-# cover both files, and nothing else is read. The newest that passes and ended before the time asked
-# for is the one; one that does not pass is said, and the one before it is taken: more log to replay.
-# The large file is checked last, for the one chosen only.
 # The counters of the database in use, when it is the one that is recovered: another one (that of a new
 # machine, empty or restored from last night) did not give the last references.
 if [ -n "$keep_numbering" ]; then
@@ -271,6 +267,10 @@ if [ -n "$keep_numbering" ]; then
   sql "COPY (SELECT c.environment_id, c.partner_id, c.kind, c.next_value, c.prefix, c.width, p.name FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id ORDER BY 1, 2, 3) TO STDOUT" >"$work/counters" ||
     fail "cannot read the counters of the database in use: give --advance-numbering <n> instead"
 fi
+# What is read of a base backup is a copy, checked first: the signature covers the checksums, they
+# cover both files, and nothing else is read. The newest that passes and ended before the time asked
+# for is the one; one that does not pass is said, and the one before it is taken: more log to replay.
+# The large file is checked last, for the one chosen only.
 field() { sed -n "s/^$1=//p" "$work/bases/$2/base.txt" | head -n 1; }
 sound() {
   kept="$work/bases/$1"
@@ -396,10 +396,16 @@ if [ -n "$signer" ]; then
     (cd "$repository" && sha256sum -c "$work/sums" >"$work/checked" 2>&1) ||
       fail "files of the repository were changed after they were signed: $(grep -v ': OK$' "$work/checked" | head -n 3 | tr '\n' ' ')"
   fi
-  # And the other way: what was signed after the last of them, in that history, is there. Files that
-  # were taken away would make the log end early.
-  sed -E 's/^[0-9a-f]{64}  //' "$work/lists" | awk -v from="$system/wal/$(printf '%08X' "$timeline")" -v last="$last" '
-    index($0, from) == 1 && /\/[0-9A-F]+\.zst\.age$/ { name = $0; sub(/.*\//, "", name); if (substr(name, 9, 16) "" > substr(last, 9) "") print }' >"$work/gone"
+  # And the other way: what was signed after the last of them, in each history that is read, is there.
+  # Files that were taken away would make the log end early.
+  sed -E 's/^[0-9a-f]{64}  //' "$work/lists" >"$work/named"
+  : >"$work/gone"
+  for read in "$timeline $last" "$ahead $newest"; do
+    [ -n "${read#* }" ] || continue
+    awk -v from="$system/wal/$(printf '%08X' "${read% *}")" -v last="${read#* }" '
+      index($0, from) == 1 && /\/[0-9A-F]+\.zst\.age$/ { name = $0; sub(/.*\//, "", name); if (substr(name, 9, 16) "" > substr(last, 9) "") print }' \
+      "$work/named" >>"$work/gone"
+  done
   [ ! -s "$work/gone" ] ||
     fail "$(wc -l <"$work/gone" | tr -d ' ') files of the log were signed and are not in the repository, $(head -n 1 "$work/gone") first: bring them back from the bucket (scripts/pitr-copy.sh --fetch), or --unsigned to recover without them"
   # The container checks again each file as it reads it.

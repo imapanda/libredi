@@ -729,6 +729,13 @@ close_log
 must scripts/pitr-copy.sh $sign
 must docker compose down --volumes
 up
+# Without the last file of that history, which nothing of the time recovered needs.
+taken=$(find "$repository/$first_system/wal" -name '000000????????????????????.zst.age' | sort | tail -n 1)
+mv "$taken" "$shm/taken"
+# shellcheck disable=SC2086
+refused "were signed and are not in the repository" scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --no-advance --yes
+mv "$shm/taken" "$taken"
+ok "a file that is missing at the end of what came after is missed too"
 # shellcheck disable=SC2086
 must scripts/pitr-restore.sh --to "$moment" --system "$first_system" $signer $identity --no-advance --yes
 [ "$(known arrived-since,arrived-last,after-both)" = "$after_moment" ] || { known arrived-since,arrived-last,after-both >&2; die "what was done after the last recovery is not carried over"; }
