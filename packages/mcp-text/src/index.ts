@@ -185,7 +185,5 @@ export function dataIn(answer: string): string | undefined {
   const at = answer.indexOf(OPEN);
   const id = answer.slice(at + OPEN.length, at + OPEN.length + ID);
   const end = answer.lastIndexOf(`\n</untrusted-content id="${id}">`);
-  return at === -1 || end === -1
-    ? undefined
-    : answer.slice(at + `${OPEN}${id}">\n`.length, end);
+  return at === -1 || end === -1 ? undefined : answer.slice(at + `${OPEN}${id}">\n`.length, end);
 }
