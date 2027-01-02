@@ -135,9 +135,9 @@ fields:
           number: { expression: DOC.e2.c1 }
           date:
             expression: >-
-              DTM.e1[c1 = "171"].(c3 = "102"
+              DTM.e1.(c1 = "171" and c3 = "102"
                 ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
-                : $error("the date of a document is in format " & c3 & ", and this partner sends 102"))
+                : $error("the date of a document is given as DTM " & c1 & " in format " & c3 & ", and this partner sends 171 in 102"))
       dueAmount: { expression: 'MOA.e1[c1 = "9"].c2' }
       paidAmount:
         expression: >-

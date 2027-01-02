@@ -51,7 +51,11 @@ fields:
         ? $error("a line of the report " & BGM.e2 & " has no number, or is given more than once")
         : $exists(SG6)
           ? $error("the report " & BGM.e2 & " gives the stock by package (CPS), which this mapping does not read")
-          : BGM.e2
+          : $exists(SG9.DTM)
+            ? $error("the report " & BGM.e2 & " gives a date for a line and not for its quantity, which this mapping does not read: DTM " & SG9.DTM[0].e1.c1)
+            : $exists((SG2.NAD)[$not(e1 in ["GY", "MR", "SU", "BY"])])
+              ? $error("the report " & BGM.e2 & " gives a party that this mapping does not read, a warehouse perhaps: NAD " & (SG2.NAD)[$not(e1 in ["GY", "MR", "SU", "BY"])][0].e1)
+              : BGM.e2
   issueDate:
     expression: >-
       (

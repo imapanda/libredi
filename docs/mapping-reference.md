@@ -224,8 +224,8 @@ The products of a supplier and their prices, whole or with what changes only.
 - **A price with a type the table does not name is refused**, a price per traded unit among them:
   taken for the price of a consumer unit, it would be wrong by the size of the box.
 - **What changes a price is refused**, since the price of the line alone would be wrong: an
-  allowance or a charge (`ALC`), a price, a tax or a currency of a whole group of lines or of the
-  catalogue, a currency or a multiplier of one price, a price that ends at a quantity (`RNG`, third
+  allowance or a charge (`ALC`), a price, a tax, a date or a currency of a whole group of lines or of
+  the catalogue, a currency or a multiplier of one price, a price that ends at a quantity (`RNG`, third
   component), another tax than VAT. So are another `QTY` or `DTM` than those of the table, a line
   without a price unless it is withdrawn or unchanged, and two prices of one type for the same
   quantity and dates.
@@ -260,7 +260,8 @@ The stock someone holds: a retailer's for its supplier, or the other way round.
 - **The same state twice would count twice**: refused in one line, unless the batch or the expiry
   date differs. 145 and 17 are the same state here.
 - **One batch for a quantity**: a `GIN` with several numbers, a range or another qualifier than `BX`
-  is refused, and so is another date than the expiry date.
+  is refused, and so is another date than the expiry date, or a date given with the line and not with
+  its quantity. So is another party than those of the table, such as a warehouse.
 
 ### SLSRPT, sales report
 

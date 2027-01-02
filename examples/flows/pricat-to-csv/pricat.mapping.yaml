@@ -9,7 +9,7 @@ description: >-
   lines of all of them, as long as no line number comes back. Refused: a line of a catalogue of
   changes without its action, a line without a price unless it is withdrawn or unchanged, a price
   whose type is not one of the lookup table or that ends at a quantity, and what would change the
-  prices without being read: an allowance or a charge, a price or a tax of a whole group, a second
+  prices without being read: an allowance or a charge, a price, a tax or a date of a whole group, a second
   currency, another tax than VAT, a quantity or a date with another qualifier.
 version: 1
 flow:
@@ -62,8 +62,8 @@ fields:
     expression: >-
       $count($keys(SG16.SG33.LIN{e1: true})) < $count(SG16.SG33.LIN)
         ? $error("a line of the catalogue " & BGM.e2 & " has no number, or is given more than once")
-        : $exists([SG10, SG16.SG17, SG16.SG18, SG16.SG19, SG16.SG20, SG16.SG33.SG36, SG16.SG33.SG38][0])
-          ? $error("the catalogue " & BGM.e2 & " gives an allowance, a charge or a second currency, or a price or a tax for a whole group of lines, which this mapping does not read: the prices would be wrong")
+        : $exists([SG10, SG16.DTM, SG16.QTY, SG16.SG17, SG16.SG18, SG16.SG19, SG16.SG20, SG16.SG33.SG36, SG16.SG33.SG38][0])
+          ? $error("the catalogue " & BGM.e2 & " gives an allowance, a charge or a second currency, or a price, a tax, a date or a quantity for a whole group of lines, which this mapping does not read: the prices would be wrong")
           : BGM.e2
   issueDate:
     expression: >-
