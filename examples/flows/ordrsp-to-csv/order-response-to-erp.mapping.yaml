@@ -21,7 +21,11 @@ fields:
       responseNumber: { expression: documentNumber }
       responseDate: { expression: "$substring(issueDate, 0, 10)" }
       orderNumber:
-        expression: 'references[type = "order"][0].value ?? $error("the response names no order")'
+        expression: >-
+          ($orders := $distinct(references[type = "order"].value);
+          $count($orders) > 1
+            ? $error("the response " & documentNumber & " answers several orders (" & $join($orders, ", ") & "), and the file has one")
+            : $orders ?? $error("the response names no order"))
         note: The ERP finds its order by this number; a response without one cannot be imported.
       status: { expression: responseStatus }
       deliveryDate: { expression: confirmedDeliveryDate }
