@@ -91,6 +91,18 @@ export const childrenOf = <C extends Column>(
   record: RecordType<C>,
 ): RecordType<C>[] => file.records.filter(({ parent }) => parent === record.name);
 
+/** The record types that belong to each one, at any depth, by name. */
+export function belongingTo(file: RecordFile): Map<string, Set<string>> {
+  const byName = new Map(file.records.map((record) => [record.name, record]));
+  const under = new Map(file.records.map(({ name }) => [name, new Set<string>()]));
+  for (const record of file.records) {
+    for (let of = record.parent; of !== undefined; of = byName.get(of)?.parent) {
+      under.get(of)?.add(record.name);
+    }
+  }
+  return under;
+}
+
 /** The sources that lead from the document to the items of a record type: none without a source. */
 export function sourcesOf(file: RecordFile, record: RecordType): string[] {
   const sources: string[] = [];

@@ -1,6 +1,8 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { valuesOf } from "./check.ts";
+import { compareFiles } from "./compare.ts";
+import type { CsvFormat } from "./csv.ts";
 import { FormatError, LayoutError } from "./errors.ts";
 import { loadFormat, readFiles, renderFiles } from "./formats.ts";
 import { proposeFormat } from "./propose/propose.ts";
@@ -152,6 +154,39 @@ describe("records that belong to another record", () => {
     ];
     expect(read(format, file)).toEqual(documents);
     expect(write(format, documents)).toBe(file);
+  });
+
+  it("say the document of what they belong to, or are refused", () => {
+    const format = csv([
+      {
+        name: "line",
+        source: "lines",
+        columns: [code("L"), { name: "ORDER", field: "order", groupBy: true }],
+      },
+      {
+        name: "batch",
+        parent: "line",
+        source: "batches",
+        columns: [
+          code("B"),
+          { name: "NO", documentField: "number" },
+          { name: "BATCH", field: "batch" },
+        ],
+      },
+    ]);
+    expect(read(format, "L,A\nB,1,x\nB,1,y\nL,A\nB,1,z\n")).toEqual([
+      {
+        number: "1",
+        lines: [
+          { order: "A", batches: [{ batch: "x" }, { batch: "y" }] },
+          { order: "A", batches: [{ batch: "z" }] },
+        ],
+      },
+    ]);
+    // Nothing of the second line says that it starts another document.
+    expect(message(() => read(format, "L,A\nB,1,x\nL,A\nB,2,y\n"))).toContain(
+      'record batch: number is "2", but the document it belongs to has "1"',
+    );
   });
 
   it("are in one of several files, with what they belong to", () => {
@@ -357,14 +392,39 @@ describe("a draft from a sample with records that belong to others", () => {
     ).toEqual(["h", "l", "l/b", "l/a"]);
   });
 
-  it("asks when they come after the last one only", () => {
-    const proposal = propose("H;1;x\nL;1;a;b\nL;2;a;b\nT;text\nH;2;y\nL;1;a;b\nT;text\nT;more\n");
-    expect(proposal.choices).toContainEqual(
-      expect.objectContaining({
-        at: "/files/0/records/2",
-        confidence: "guess",
-        otherwise: expect.stringContaining('parent: the record type of "L"'),
-      }),
-    );
+  it("asks when no document has two of what they may belong to", () => {
+    const choices = (content: string) =>
+      propose(content).choices.filter(({ at }) => /^\/files\/0\/records\/\d+$/.test(at));
+    const one = "H;1;x\nL;1;a;b\nT;text\nH;2;y\nL;1;a;b\nT;text\nT;more\n";
+    expect(choices(one)[2]).toMatchObject({
+      confidence: "guess",
+      because: 'it comes after a "L", and no document of the sample has two: it may belong to it',
+      otherwise: expect.stringContaining('parent: the record type of "L"'),
+    });
+    // Taxes after all the lines, in every document: they belong to the document.
+    const several = `${one}H;3;z\nL;1;a;b\nL;2;a;b\nT;text\n`;
+    expect(choices(several)[2]).toMatchObject({ confidence: "likely" });
+    // And so do texts that also come before any line.
+    const before = `${one}H;3;z\nT;text\nL;1;a;b\n`;
+    expect(choices(before)[2]?.otherwise).toBeUndefined();
+    // A line is not asked about the batches that belong to it.
+    const nested = "H;1;x\nL;1;a;b\nB;1\nL;2;a;b\nB;1\nH;2;x\nL;1;a;b\nB;1\n";
+    expect(kinds(nested)).toEqual(["h", "l", "l/b"]);
+    expect(choices(nested).map(({ confidence }) => confidence)).toEqual(["likely", "sure"]);
+  });
+});
+
+describe("a comparison of records that belong to others", () => {
+  const compare = (ours: string, theirs: string, sortKeys: Record<string, string[]>) =>
+    compareFiles(csv() as CsvFormat, "f", bytes(ours), bytes(theirs), { sortKeys }).result;
+
+  it("sorts each with what belongs to it", () => {
+    const sortKeys = { line: ["ITEM"], batch: ["BATCH"] };
+    const ours = "H,1\nL,2\nB,y\nB,x\nP,1\nL,1\nB,z\n";
+    expect(compare(ours, "H,1\nL,1\nB,z\nL,2\nB,x\nP,1\nB,y\n", sortKeys)).toBe("identical");
+    // The batch is under another line, and the place under another batch.
+    expect(compare("H,1\nL,2\nL,1\nB,x\n", "H,1\nL,1\nL,2\nB,x\n", sortKeys)).toBe("different");
+    expect(compare(ours, "H,1\nL,1\nB,z\nL,2\nB,x\nB,y\nP,1\n", sortKeys)).toBe("different");
+    expect(compare(ours, "H,1\nL,1\nB,z\nL,2\nB,x\nP,1\nB,y\n", {})).toBe("different");
   });
 });

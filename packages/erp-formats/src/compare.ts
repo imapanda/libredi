@@ -2,7 +2,7 @@ import { type CsvFormat, readCsvRecords } from "./csv.ts";
 import { readDate } from "./dates.ts";
 import { FormatError, type Position } from "./errors.ts";
 import { type FixedColumn, type FixedWidthFormat, readFixedWidthRecords } from "./fixed-width.ts";
-import type { Column, RecordFile, RecordType } from "./layout.ts";
+import { belongingTo, type Column, type RecordFile, type RecordType } from "./layout.ts";
 import type { ReadRecord } from "./records.ts";
 import { readDecimal } from "./values.ts";
 
@@ -106,21 +106,21 @@ export function compareFiles(
   const ignored = ignoredColumns(file, options.ignore ?? []);
   const sortKeys = sortColumns(file, options.sortKeys ?? {});
 
-  const sides: Partial<Record<Side, Line[]>> = {};
+  const sides: Partial<Record<Side, readonly Line[]>> = {};
   for (const [side, bytes] of [
     ["ours", ours],
     ["theirs", theirs],
   ] as const) {
     try {
       const lines = readLines(format, file, bytes, ignored);
-      sides[side] = sortRuns(lines, sortKeys);
+      sides[side] = sortRuns(lines, sortKeys, belongingTo(file));
     } catch (error) {
       if (!(error instanceof FormatError)) throw error;
       return { result: "unreadable", side, message: error.message, position: error.position };
     }
   }
-  const a = sides.ours as Line[];
-  const b = sides.theirs as Line[];
+  const a = sides.ours as readonly Line[];
+  const b = sides.theirs as readonly Line[];
   const script = align(
     a.map((line) => line.signature),
     b.map((line) => line.signature),
@@ -299,29 +299,45 @@ function readLines(
   return lines;
 }
 
-/** Sorts each run of records of a type that has a sort key, keeping equal keys in their order. */
-function sortRuns(lines: Line[], sortKeys: Map<string, number[]>): Line[] {
+/**
+ * Sorts each run of records of a type that has a sort key, keeping equal keys in their order. A
+ * record moves with those that belong to it: apart, the batches of a line would change lines, and
+ * two files that say different things would be the same.
+ */
+function sortRuns(
+  lines: readonly Line[],
+  sortKeys: ReadonlyMap<string, number[]>,
+  belongs: ReadonlyMap<string, ReadonlySet<string>>,
+): readonly Line[] {
   if (sortKeys.size === 0) return lines;
-  const result: Line[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const recordName = (lines[index] as Line).read.record.name;
-    let end = index + 1;
-    while (end < lines.length && (lines[end] as Line).read.record.name === recordName) end++;
-    const run = lines.slice(index, end);
-    const key = sortKeys.get(recordName);
-    if (key) {
-      const keyOf = (line: Line) => JSON.stringify(key.map((column) => line.values[column]));
-      run.sort((x, y) => {
-        const kx = keyOf(x);
-        const ky = keyOf(y);
-        return kx < ky ? -1 : kx > ky ? 1 : 0;
-      });
+  const nameAt = (index: number) => lines[index]?.read.record.name ?? "";
+  const sorted = (from: number, to: number): Line[] => {
+    const result: Line[] = [];
+    let index = from;
+    while (index < to) {
+      const name = nameAt(index);
+      const under = belongs.get(name);
+      const run: Line[][] = [];
+      while (index < to && nameAt(index) === name) {
+        let end = index + 1;
+        while (end < to && under?.has(nameAt(end))) end++;
+        run.push([lines[index] as Line, ...sorted(index + 1, end)]);
+        index = end;
+      }
+      const key = sortKeys.get(name);
+      if (key) {
+        const keyOf = ([line]: Line[]) => JSON.stringify(key.map((column) => line?.values[column]));
+        run.sort((x, y) => {
+          const kx = keyOf(x);
+          const ky = keyOf(y);
+          return kx < ky ? -1 : kx > ky ? 1 : 0;
+        });
+      }
+      for (const block of run) for (const line of block) result.push(line);
     }
-    for (const line of run) result.push(line);
-    index = end;
-  }
-  return result;
+    return result;
+  };
+  return sorted(0, lines.length);
 }
 
 type Step =

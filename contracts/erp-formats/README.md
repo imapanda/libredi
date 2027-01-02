@@ -124,7 +124,9 @@ A **record type** is one kind of line. Without `source`, it is written once per 
 from the document itself: the header of an order. With a `source`, such as `lines`, it is
 written once per item of that array, and its fields are read in the item. The record types of a
 file are written in their order, document after document. A `placement` is for the records that
-start or end a file, or end a document: see [Control records](#control-records).
+start or end a file, or end a document: see [Control records](#control-records). A `parent` is for
+those that belong to another record, and are written right after it: see
+[Records inside records](#records-inside-records).
 
 A **column** has a `name` (the header line, and the name in errors) and exactly one of:
 
@@ -286,7 +288,8 @@ A reader returns every document a file holds, one at a time, as a mapping expect
 - **Otherwise**, records that follow each other with the same `documentField` and `groupBy`
   values belong to one document, and a new document starts when one changes. A document whose
   records come back later in the file, after another one, is an error. Without any such
-  column, the whole file is one document.
+  column, the whole file is one document. A record with a `parent` starts none: its
+  `documentField` must be the one of its parent's document.
 
 ### Several files per document
 

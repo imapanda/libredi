@@ -406,10 +406,9 @@ export class FileAssembler<C extends Column> {
   readonly #fileClaims: Claim[] = [];
   /** Whether the format counts the records of each document. */
   readonly #countsDocuments: boolean;
-  /** The last item of each record type in the document being read: what the next ones belong to. */
-  readonly #open = new Map<string, JsonObject>();
-  /** The record types that belong to those of a type, at any depth. */
-  readonly #under: ReadonlyMap<string, readonly string[]>;
+  /** The last item of each record type in the document being read, and the one that holds it. */
+  readonly #open = new Map<string, { item: JsonObject; holder: JsonObject }>();
+  readonly #parents: ReadonlyMap<string, string | undefined>;
   readonly #maxRecords: number;
   readonly #maxDocuments: number;
   readonly #maxValues: number;
@@ -431,9 +430,7 @@ export class FileAssembler<C extends Column> {
       (record) => !isFileRecord(record) && record.columns.some((column) => column.count),
     );
     this.#file = file;
-    const under = (record: RecordType<C>): string[] =>
-      childrenOf(file, record).flatMap((child) => [child.name, ...under(child)]);
-    this.#under = new Map(file.records.map((record) => [record.name, under(record)]));
+    this.#parents = new Map(file.records.map(({ name, parent }) => [name, parent]));
     this.#documentRecord = documentRecord(file);
     this.#documentEnd = file.records.find((record) => record.placement === "document-end");
   }
@@ -475,7 +472,10 @@ export class FileAssembler<C extends Column> {
       return;
     }
 
-    const group = new Map(groupKeys(record).map(({ key, column }) => [key, parsed.get(column)]));
+    // A record that belongs to another one is in its document, whatever its values are: one that
+    // says another document than its parent is refused below, where its values are shared.
+    const keys = record.parent === undefined ? groupKeys(record) : [];
+    const group = new Map(keys.map(({ key, column }) => [key, parsed.get(column)]));
     let part = this.parts[this.parts.length - 1];
     if (record.source === undefined && record.placement === undefined) {
       part = this.#start(values, group, read.where);
@@ -507,18 +507,26 @@ export class FileAssembler<C extends Column> {
     part.claims?.push(...claims);
     if (record.placement === "document-end") part.ended = true;
     if (record.source !== undefined) {
-      this.#list(this.#holderOf(record, part, read), record.source).push(item);
-      this.#open.set(record.name, item);
-      // What comes next belongs to this one, and not to what the one before it had.
-      for (const name of this.#under.get(record.name) ?? []) this.#open.delete(name);
+      const holder = this.#holderOf(record, part, read);
+      this.#list(holder, record.source).push(item);
+      this.#open.set(record.name, { item, holder });
     }
   }
 
   /** What holds the list of a record: the document, or the last record that it may belong to. */
   #holderOf(record: RecordType<C>, part: Part, read: ReadRecord<C>): JsonObject {
     if (record.parent === undefined) return part.document;
-    const holder = this.#open.get(record.parent);
-    if (holder !== undefined) return holder;
+    const found = this.#open.get(record.parent);
+    // The batch of the line before is not one of this line: each one is held by the last of its
+    // parents, up to the document.
+    let held = found;
+    let name = this.#parents.get(record.parent);
+    while (held !== undefined && name !== undefined) {
+      const above = this.#open.get(name);
+      held = above?.item === held.holder ? above : undefined;
+      name = this.#parents.get(name);
+    }
+    if (found !== undefined && held !== undefined) return found.item;
     throw new FormatError(
       `has no ${record.parent} record before it in its document, which it belongs to`,
       read.where,

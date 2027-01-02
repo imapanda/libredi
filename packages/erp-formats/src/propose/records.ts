@@ -42,7 +42,7 @@ export function recordCodes(
   return new Set(own.map((known) => [...known][0])).size > 1 ? codes : undefined;
 }
 
-/** The codes that come just before a record of a kind, and after which its run starts. */
+/** The codes that come just before a run of records of a kind. */
 const before = (sequence: readonly string[], code: string): string[] => [
   ...new Set(sequence.filter((other, index) => other !== code && sequence[index + 1] === code)),
 ];
@@ -84,6 +84,29 @@ function parentsOf(
     if (parent !== undefined) parents.set(code, parent);
   }
   return parents;
+}
+
+/**
+ * The kind that comes before every run of `code` and never after one, and whether the sample shows
+ * that the records of `code` do not belong to it: they never come after another one than the last.
+ */
+function lastBefore(
+  sequence: readonly string[],
+  inside: readonly string[],
+  code: string,
+  opening: string,
+): { kind: string; shown: boolean } | undefined {
+  const [kind, ...others] = before(sequence, code);
+  if (kind === undefined || others.length > 0) return undefined;
+  // One that first comes later belongs to this one, as its parent shows.
+  if (!inside.includes(kind) || inside.indexOf(kind) > inside.indexOf(code)) return undefined;
+  let count = 0;
+  const shown = sequence.some((other) => {
+    if (other === opening) count = 0;
+    else if (other === kind) count++;
+    return other === code && count > 1;
+  });
+  return { kind, shown };
 }
 
 /** What each kind of record is. Codes are in the order they come in the file. */
@@ -186,15 +209,17 @@ export function recordRoles(
       );
       return { code, repeats: true, parent };
     }
-    const after = before(sequence, code).filter((other) => repeating.includes(other));
-    if (after.length > 0) {
-      const last = quoted(after[0] as string);
+    const last = lastBefore(sequence, repeating, code, opening);
+    if (last !== undefined) {
+      const kind = quoted(last.kind);
       choices.add(
-        "guess",
+        last.shown ? "likely" : "guess",
         at(index),
         `${name} repeats in a document`,
-        `it comes after every ${last}, and the sample does not say whether it belongs to the last one`,
-        `parent: the record type of ${last}, if each belongs to the one before it`,
+        last.shown
+          ? `it comes after the last ${kind} of a document, and never between two`
+          : `it comes after a ${kind}, and no document of the sample has two: it may belong to it`,
+        `parent: the record type of ${kind}, if each ${name} belongs to the ${kind} before it`,
       );
       return { code, repeats: true };
     }
