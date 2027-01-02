@@ -202,7 +202,7 @@ describe("libredi compare-edifact", () => {
     );
     const used = Object.fromEntries(report.rules.map(({ rule, applied }) => [rule, applied]));
     expect(used).toEqual({
-      separators: 2,
+      separators: 3, // the service characters, UNA, the line breaks
       "trailing-separators": 2,
       "interchange-reference": 2, // UNB, and UNZ which repeats it
       "message-reference": 2,

@@ -86,11 +86,12 @@ file (ERP files, or EDIFACT messages), and writes the reports of the day
                                             each flow's counts, the rules and their reasons, and
                                             the working days in a row without a difference
 
-The files of a day are those of the folder <ours>/<date>/ (or <theirs>/<date>/) when there is
-one, else the files of <ours> (or <theirs>) last modified on that day, in the time zone of the
-pilot file. What the folder of a day holds and is not a file (a subfolder, a hidden file), or a file
-of that day next to the folder, is not compared, and counted in the summary. Run it again for a day to compare it again: its reports are
-replaced; the days after keep their count until they are compared again.
+The files of a day are those of the folder <ours>/<date>/ (or <theirs>/<date>/) when there is one,
+else the files of <ours> (or <theirs>) last modified on that day, in the time zone of the pilot
+file. What the folder of a day holds and is not a file (a subfolder, a hidden file), or a file of
+that day next to the folder, is not compared, and counted in the summary. Run it again for a day to
+compare it again: its reports are replaced; the days after keep their count until they are compared
+again.
 
 What was not compared is never identical. A working day is not clean while a flow has nothing to
 compare on either side (no file, or no message of its types) and the pilot file does not say why,
