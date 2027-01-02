@@ -13,6 +13,7 @@ import {
   type Settings,
   type SettingsDraft,
   settingsOf,
+  shownValue,
   storedSecrets,
 } from "./settings.ts";
 
@@ -189,6 +190,12 @@ describe("the settings of an endpoint", () => {
     // What is not refused is saved as it was; what is refused is said of the same setting.
     if (one.held === null) expect(saved).toEqual(one.settings);
     else expect(saved).toMatchObject({ row: expect.anything() });
+  });
+
+  it("shows a secret by its place, and no address with its password", () => {
+    expect(shownValue(row({ type: "secret", source: "env", value: "PW" }))).toBe('{"env": "PW"}');
+    expect(shownValue(row({ value: "https://edi:x@example.com" }))).toBe("…");
+    expect(shownValue(row({ value: "sftp.example.com" }))).toBe("sftp.example.com");
   });
 
   it("finds the stored secrets the settings name, at any depth", () => {
