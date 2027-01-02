@@ -325,6 +325,61 @@ Exceptions, each with its reason in the test: the one-shot `migrate` has no heal
 by the releases before: running it as a user means giving the volume to that user first, an upgrade
 step of its own.
 
+## Networks
+
+Each service of `compose.yaml` is on the networks it needs, and two of them only can open a
+connection to the Internet: the connectors, and the proxy of the `tls` profile.
+
+| Network | On it | Out to the Internet |
+| --- | --- | --- |
+| `edge-http` | `proxy`, for its port on `127.0.0.1` | No |
+| `edge-tls` | `proxy-tls`, for the ports 80 and 443 | Yes, for the certificates of Let's Encrypt |
+| `edge-sftp` | `sftp-gateway`, for its port | No |
+| `egress` | `connectors`: partners' servers, mail relays, webhooks, the alerts | Yes, checked ([connectors](connectors.md)) |
+| `app` | `proxy`, `proxy-tls`, `api`, `mcp`, `web` | Internal |
+| `data` | `postgres`, `migrate`, `api`, `worker`, `connectors` | Internal |
+| `sftp` | `sftp-gateway`, `postgres`, `connectors` | Internal |
+| `translate` | `worker`, `translator` | Internal |
+
+[`compose.monitoring.yaml`](monitoring.md) adds `monitoring` and `metrics-mcp`, internal, and
+`alerting`, from which Alertmanager alone goes out. [`compose.as2.yaml`](as2-gateway.md) adds `as2`,
+internal: the AS2 gateway, the proxies and the connectors. With `compose.shadow.yaml`
+([pilot](pilot.md)), `egress` is internal too.
+
+- **Internal** networks have no route out, resolve no outside name, and the machine has no address on
+  them (Docker's `isolated` gateway mode): their containers reach no service of the machine, and a
+  process of the machine reaches PostgreSQL through `docker compose exec` only. Docker publishes no
+  port on them, and says nothing of a `ports:` that it ignores.
+- **`edge-http` and `edge-sftp`** publish a port, so they are not internal, but they do not
+  masquerade the addresses of their containers: a connection opened from one leaves the machine with
+  a private source address, and no answer comes back from the Internet. That holds on a cloud
+  network and on a machine with a public address; behind a router that rewrites any source address
+  (the NAT of some hypervisors), add a rule that drops what those networks open (Docker's
+  `DOCKER-USER` chain). Their services resolve no outside name (`dns: 127.0.0.1`). They do reach the
+  services that the machine listens with on all its addresses (its SSH port, say).
+- **To give a service another way**, add a network in `compose.override.yaml`. A port of the
+  api for a tool on the machine, and a collector of traces outside it:
+
+  ```yaml
+  networks:
+    api-port:
+      driver_opts:
+        com.docker.network.bridge.enable_ip_masquerade: "false"   # no way out
+    traces: {}                                                    # reaches the Internet
+  services:
+    api:
+      networks: [api-port]
+      dns: 127.0.0.1                                              # no outside name either
+      ports: ["127.0.0.1:8081:8080"]
+    worker:
+      networks: [traces]
+      environment:
+        OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
+  ```
+
+`packages/contracts/src/compose-networks.test.ts` fails in CI for a network or a service that is not
+in its table, and `scripts/smoke-compose.sh` tries the connections, allowed and refused.
+
 ## What a partner may send
 
 On `main` since #398. Every file of a partner (its SFTP account, a server or a mailbox polled for

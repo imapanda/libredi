@@ -44,8 +44,10 @@ in `LIBREDI_HOSTS` (default `localhost 127.0.0.1`) and replies 421 to any other 
 so a web page cannot reach it through DNS rebinding.
 
 Compose networks enforce the architecture: the `translator` shares a network with the `worker`
-only, so it cannot reach PostgreSQL; `postgres`, `worker` and `translator` have no Internet
-access; only `connectors` can reach partners. `scripts/smoke-compose.sh` checks this.
+only, so it cannot reach PostgreSQL; only `connectors` can open connections to the Internet, and
+`proxy-tls` for its certificates ([networks](operations.md#networks)).
+`packages/contracts/src/compose-networks.test.ts` has the table of who is on what, and
+`scripts/smoke-compose.sh` tries the connections.
 
 The proxy listens on plain HTTP on `127.0.0.1`. The Compose profile `tls` (`COMPOSE_PROFILES=tls`) adds
 a second proxy with HTTPS and a certificate from Let's Encrypt; it is off by default and publishes
@@ -182,8 +184,9 @@ is never a pass and never a silent fall back. Without `TRANSLATOR_URL`, fixtures
 process of `@libredi/mapping/pool` (one worker, 1 s per fixture, 128 MiB, started when a mapping
 needs it), so a mapping that loops or fills its heap fails its fixture and the api keeps answering.
 Either way, the fixtures of a mapping have a minute together: those left after it fail.
-`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `work` network and
-share an archive volume with the translator. All of it is in memory until the M3 schema lands.
+`compose.yaml` does not set `TRANSLATOR_URL` yet: the api would have to join the `translate`
+network and share an archive volume with the translator. All of it is in memory until the M3 schema
+lands.
 `POST /environments/test/samples/validate` (operator role) checks a sample EDIFACT file (base64,
 1 MiB at most) with `@libredi/edifact`: its envelopes, and its messages against the registries of
 the folder `LIBREDI_REGISTRY_DIR` with the partner overrides named from `LIBREDI_OVERRIDES_DIR`
