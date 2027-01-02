@@ -194,13 +194,19 @@ describe("scripts/verify-backup.sh", () => {
     expect(readFileSync(join(world, "restored"), "utf8")).toBe("the dump that was signed\n");
   });
 
-  it("fails on an archive whose database refers to none of its objects", () => {
+  // A file is archived before the api takes it: so is the first one, which it can refuse.
+  it("passes an archive whose database refers to none of its objects, and says it", () => {
     backup();
     const run = verify([], { STUB_REFERENCED: "0" });
-    expect(run.status).toBe(1);
-    expect(run.err).toContain("has 3 objects of the archive, and its database refers to none");
+    expect(run.status).toBe(0);
+    expect(run.err).toContain(
+      "WARNING: the backup has 3 objects of the archive, and its database refers to none",
+    );
+    expect(run.out).toContain("with an archive that its database knows nothing of");
     backup({ counted: 0 });
-    expect(verify([], { STUB_REFERENCED: "0", STUB_HAS: "0" }).status).toBe(0);
+    const none = verify([], { STUB_REFERENCED: "0", STUB_HAS: "0" });
+    expect(none.status).toBe(0);
+    expect(none.err).not.toContain("WARNING");
   });
 
   it("fails on the users of the SFTP gateway without its host keys, which partners pin", () => {

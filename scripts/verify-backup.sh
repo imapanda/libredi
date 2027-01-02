@@ -346,10 +346,16 @@ if [ -n "$archived" ]; then
   # More is well: what was archived between the count and the copy.
   [ "$objects" -ge "${counted:-0}" ] ||
     fail "backup.txt counts $counted objects of the archive, and the backup has $objects: it was not copied whole"
-  [ "$objects" -eq 0 ] || [ "$referenced" -gt 0 ] ||
-    fail "the backup has $objects objects of the archive, and its database refers to none: is it the database of this archive, or one that was emptied?"
   archive_line="$objects objects, every one intact, and all $referenced the database refers to"
   verdict="the backup restores, and its archive matches its database"
+  # Right before the first message, whose file is archived before the api takes it, and once the retention
+  # has removed every one; wrong when the database was emptied, or is another one's. Nothing here tells
+  # which: it is said, and a person knows.
+  if [ "$objects" -gt 0 ] && [ "$referenced" -eq 0 ]; then
+    archive_line="$objects objects, every one intact, and the database refers to NONE of them"
+    verdict="the backup restores, with an archive that its database knows nothing of"
+    echo "verify-backup: WARNING: the backup has $objects objects of the archive, and its database refers to none of them. This is expected on an installation that has recorded no message yet, or has removed them all; otherwise, the database was emptied, or is not the one of this archive" >&2
+  fi
 elif [ "$referenced" -eq 0 ]; then
   archive_line="none in this backup, and the database refers to none"
   verdict="the backup restores, and it has no archive to check"
