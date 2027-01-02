@@ -389,9 +389,10 @@ describe("sending an acknowledgement again (#684)", () => {
     expect(again.statusCode).toBe(409);
     expect(again.json().detail).toContain("it is under way, or the partner has it");
     const { items: entries } = await audit.list({ limit: 10 });
-    expect(entries.map((entry) => [entry.action, entry.outcome, entry.targetId])).toEqual([
-      ["message.resend-acknowledgement", "refused", ORIGINAL],
-      ["message.resend-acknowledgement", "success", ORIGINAL],
+    const recorded = { action: "message.resend-acknowledgement", targetId: ORIGINAL };
+    expect(entries).toMatchObject([
+      { ...recorded, outcome: "refused", details: { refusal: "not-failed" } },
+      { ...recorded, outcome: "success", details: { sha256: contrl.sha256 } },
     ]);
   });
 
