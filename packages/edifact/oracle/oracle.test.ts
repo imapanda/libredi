@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { interchangeData, parseInterchanges, validate } from "../src/index.ts";
 import { readSample, samples } from "../src/testing/corpus.ts";
+import { type Fault, type Generated, generated } from "./generated.ts";
 import {
   builtInterchanges,
   compareFile,
@@ -16,6 +18,45 @@ const seen = (overrides: Partial<Parameters<typeof staediFindings>[0]> = {}) => 
   errors: [],
   fatal: null,
   ...overrides,
+});
+
+describe("the interchanges written at random", () => {
+  const some = Array.from({ length: 500 }, (_, i) => generated(i + 1));
+
+  it("are read by the engine as they were written, with the fault they were given and no other", () => {
+    const codes: Record<Fault, string> = {
+      "count of UNT": "UNT_COUNT_MISMATCH",
+      "reference of UNT": "UNT_REFERENCE_MISMATCH",
+      "no UNT": "MISSING_ENVELOPE_SEGMENT",
+      "count of UNE": "UNE_COUNT_MISMATCH",
+      "reference of UNE": "UNE_REFERENCE_MISMATCH",
+      "no UNE": "MISSING_ENVELOPE_SEGMENT",
+      "count of UNZ": "UNZ_COUNT_MISMATCH",
+      "reference of UNZ": "UNZ_REFERENCE_MISMATCH",
+      "no UNZ": "MISSING_ENVELOPE_SEGMENT",
+    };
+    for (const { name, bytes, segments, fault } of some) {
+      const issues = validate(bytes).issues.map((issue) => issue.code);
+      expect(issues, name).toEqual(fault === null ? [] : [codes[fault]]);
+      const read = parseInterchanges(bytes).interchanges.flatMap((one) =>
+        normalSegments(interchangeData(one).segments),
+      );
+      expect(read, name).toEqual(normalSegments(segments));
+    }
+    // Every fault is there, and files without one.
+    expect(new Set(some.map(({ fault }) => fault)).size).toBe(Object.keys(codes).length + 1);
+  });
+
+  it("are the same for the same seed, and compared by their verdict", () => {
+    expect(generated(7)).toEqual(generated(7));
+    const { bytes } = some.find(({ fault }) => fault === "no UNT") as Generated;
+    const file = "/work/generated/generated-1.edi";
+    const refused = [{ code: "MANDATORY_SEGMENT_MISSING", tag: "UNZ" }];
+    expect(compareFile(seen({ file, errors: refused }), bytes).differences).toEqual([]);
+    expect(compareFile(seen({ file }), bytes).differences).toEqual([
+      expect.stringMatching(/^libredi-only: MISSING_ENVELOPE_SEGMENT@/),
+    ]);
+  });
 });
 
 describe("the StAEDI oracle's comparison", () => {

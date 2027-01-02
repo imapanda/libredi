@@ -551,6 +551,26 @@ describe("a CONTRL as partners write them", () => {
     expect(reading.stopped?.message).toContain("UNT");
   });
 
+  it("is whole as partners write it: zeros before a count, groups, line breaks, orders beside it", () => {
+    const head = "UNB+UNOB:3+THEM:14+US:14+301015:0900+C1'\n";
+    const body = `UNH+1+CONTRL:D:3:UN'\n${UCI}+7'\nFTX+AAI+++SEE YOU'\nUNT+0004+1'\n`;
+    for (const text of [
+      `${head}${body}UNZ+01+C1'\n`,
+      `${head}${ung("G1")}${body}UNE+1+G1'UNZ+1+C1'`,
+      `${head}${body}${order(2)}UNZ+2+C1'`,
+      `${head}UNZ+0+C1'${head}${body}UNZ+1+C1'`,
+    ]) {
+      const { complete, acknowledgements } = readContrl(bytesOf(text));
+      expect([complete, acknowledgements.length], text).toEqual([true, 1]);
+    }
+    // No CONTRL at all is nothing wrong with one.
+    expect(readContrl(bytesOf(""))).toEqual({
+      acknowledgements: [],
+      complete: true,
+      stopped: null,
+    });
+  });
+
   it("is not whole when its envelopes say that something is missing, or out of its place", () => {
     const head = "UNB+UNOA:3+THEM:14+US:14+301015:0900+C1'";
     const body = `UNH+1+CONTRL:D:3:UN'${UCI}+7'${UCM(1)}+7'`;
@@ -560,6 +580,24 @@ describe("a CONTRL as partners write them", () => {
       ["the reference of UNT", `${head}${body}UNT+4+2'UNZ+1+C1'`, 0, "UNT"],
       ["the count of UNZ", `${head}${body}UNT+4+1'UNZ+2+C1'`, 1, "UNZ"],
       ["no UNZ", `${head}${body}UNT+4+1'`, 1, null],
+      // Nobody can tell whether lines were lost.
+      ["a UNT without a count", `${head}${body}UNT++1'UNZ+1+C1'`, 0, "UNT"],
+      ["a UNT whose count is no number", `${head}${body}UNT+X+1'UNZ+1+C1'`, 0, "UNT"],
+      ["a UNT without a reference", `${head}${body}UNT+4'UNZ+1+C1'`, 0, "UNT"],
+      ["a UNZ without a count", `${head}${body}UNT+4+1'UNZ++C1'`, 1, "UNZ"],
+      ["a UNZ without a reference", `${head}${body}UNT+4+1'UNZ+1'`, 1, "UNZ"],
+      [
+        "a CONTRL outside the groups, which UNZ does not count",
+        `${head}${body}UNT+4+1'${ung("G1")}${body}UNT+4+1'UNE+1+G1'UNZ+1+C1'`,
+        2,
+        "UNG",
+      ],
+      [
+        "a message without a type",
+        `${head}${body.replace("+CONTRL:D:3:UN", "")}UNT+4+1'UNZ+1+C1'`,
+        0,
+        "UNH",
+      ],
       ["a segment after UNT", `${head}${body}UNT+4+1'${UCM(2)}+4+12'UNZ+1+C1'`, 1, "UCM"],
     ] as const) {
       const { complete, stopped, acknowledgements } = readContrl(bytesOf(text));

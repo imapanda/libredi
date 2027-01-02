@@ -1,11 +1,12 @@
 #!/bin/sh
 # Compares Libredi's EDIFACT engine with StAEDI (https://github.com/xlate/staedi, Apache-2.0), an
 # independent reader in Java, on the sample corpus, the fixtures of the reference flows and the
-# interchanges Libredi builds back from the corpus (#53). StAEDI runs in a pinned JDK image, without
+# interchanges Libredi builds back from the corpus (#53), and on 2,000 written at random. StAEDI runs in a pinned JDK image, without
 # network; its jar comes from Maven Central and is checked against its SHA-256. A difference that
 # packages/edifact/oracle/known-differences.json does not explain fails.
 #
 #   scripts/staedi-oracle.sh
+#   LIBREDI_ORACLE_SEED=<seed> scripts/staedi-oracle.sh   # the random files of an earlier run
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -31,13 +32,17 @@ if ! checked "$jar"; then
 fi
 
 node packages/edifact/oracle/oracle.ts build "$work/built"
+# Other files every night. The seed of a run that fails gives the same ones again.
+seed=${LIBREDI_ORACLE_SEED:-$(date +%y%m%d)0000}
+echo "Files written at random: LIBREDI_ORACLE_SEED=$seed" >&2
+node packages/edifact/oracle/oracle.ts generate "$work/generated" 2000 "$seed"
 
 # The repository and the work folder are mounted at the same paths, so that the paths StAEDI
 # prints are the ones the comparison reads.
 docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint java \
   --env JAVA_TOOL_OPTIONS=-Duser.home=/tmp \
   --volume "$PWD:$PWD:ro" --volume "$work:$work" --volume "$cache:$cache:ro" --workdir "$PWD" \
-  "$image" -cp "$jar" tools/staedi-oracle/Oracle.java samples/edifact examples/flows "$work/built" \
+  "$image" -cp "$jar" tools/staedi-oracle/Oracle.java samples/edifact examples/flows "$work/built" "$work/generated" \
   >"$work/staedi.jsonl"
 
 node packages/edifact/oracle/oracle.ts compare "$work/staedi.jsonl"

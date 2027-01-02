@@ -178,7 +178,7 @@ const { interchanges, issues } = parseInterchanges(bytes); // the whole file, ke
 | `TOO_MANY_RECORDS` | The file has more than 1,000,000 messages and runs of segments between messages; or, for `validate` with `summary` and `acknowledge`, more than 100,000 interchanges and messages together. |
 | `TOO_MANY_ISSUES` | `validate`: the file has more than 1,000,000 issues. |
 | `TOO_MANY_ACKNOWLEDGEMENTS` | `readContrl`: the file has more than 100,000 `UCI`, `UCF`, `UCM`, `UCS` and `UCD` segments together. |
-| `ACKNOWLEDGEMENT_NOT_WHOLE` | `readContrl`: the envelopes of the file say that a part of it is missing or out of its place: no `UNT` or `UNZ`, a wrong count or reference, a segment outside the messages. |
+| `ACKNOWLEDGEMENT_NOT_WHOLE` | `readContrl`: the envelopes of the file say that a part of it is missing or out of its place: no `UNT` or `UNZ`, a count or a reference that is wrong or not there, a segment outside the messages, a message without a type. |
 | `RESPONSE_OF_NOTHING` | `readContrl`: a CONTRL message, or a segment of one, does not say what it answers: no `UCI` is above it, or no `UCM` for a `UCS` or a `UCD`. |
 
 ### Limits
@@ -587,11 +587,12 @@ rejected) and, when that level is at fault, its first error:
 - **A file that cannot be read to its end** rejects the interchange it stopped in, for the UNZ that
   it lacks; if every interchange before it was whole, it is a new one, which is rejected without a
   record of what it was (`notAnswered: "no_address"`).
-- **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or not
-  at all, as the worker does. Every interchange answered is rejected, whatever its own validation
-  says: `UCI` action 4, with the interchange's own first error if it has one, and below it only
-  the groups and the messages at fault, each with its own error. A message without fault is not accepted: a
-  rejected interchange rejects all of its messages, and the partner sends it again whole.
+- **Rejected with the file** (`rejected: true`, #540): for a receiver that takes a file whole or
+  not at all, as the worker does. Every interchange answered is rejected, whatever its own
+  validation says: `UCI` action 4, with the interchange's own first error if it has one, and below
+  it only the groups and the messages at fault, each with its own error. A message without fault is
+  not accepted: a rejected interchange rejects all of its messages, and the partner sends it again
+  whole.
 - **UNB 0031 is honoured**: a CONTRL is written for an interchange whose UNB asks for one (its ninth
   element is `1`). With `2`, of syntax 4, the sender only wants to know that it arrived: a `UCI` with
   action 8, or the rejection when there is one. Otherwise `contrl()` gives null and `notAnswered` is
@@ -627,9 +628,11 @@ messages it names, each with its action and its error, and an `outcome`:
 - `unknown`: an action is none of 4, 7 and 8. It could be a rejection.
 
 A file that is cut gives the acknowledgements that are whole, and `complete` is false; so it is when
-the envelopes say that something is missing (a CONTRL without its UNT, or with a wrong count in it,
-a file without its UNZ), and when a part does not say what it answers. Do not apply such a file
-without a person: what is missing could reject what the rest accepts.
+the envelopes say that something is missing, or cannot tell (no UNT or UNZ, a count or a reference
+that is wrong or not there), and when a part does not say what it answers. Do not apply such a file
+without a person: what is missing could reject what the rest accepts. A cut between two whole
+interchanges cannot be seen. Segments that no CONTRL has are passed over, and a file without a CONTRL
+is `complete`, with no acknowledgement.
 
 `correlate(acknowledgements, sent)` finds the interchange that each one answers, by its reference and
 its parties (`UNKNOWN_INTERCHANGE`, `PARTIES_DIFFER`), once: a second answer is a
@@ -805,18 +808,22 @@ part of the checks of a pull request) has [StAEDI](https://github.com/xlate/stae
 - the sample corpus, valid and invalid;
 - the fixtures of the reference flows (`examples/flows/*/fixtures/*.edi`);
 - what the engine **writes**: the interchange `buildInterchange` makes back from each valid sample
-  but CONTRL (`oracle/oracle.ts build`, as the document tests do).
+  but CONTRL (`oracle/oracle.ts build`, as the document tests do);
+- 2,000 interchanges written at random, others every night (`oracle/generated.ts`): any service
+  characters, versions 1 to 4, UNOA to UNOC, groups, and one fault of the envelope in a third of
+  them. `LIBREDI_ORACLE_SEED` gives the files of an earlier run again.
 
 StAEDI is given no message schema (they would come from the UN directories, which the repository
 does not hold, [ADR 7](../../docs/adr/0007-standards-licensing.md)), so it judges the file and the
 envelopes: the service string, the characters, a file cut short, the values of UNB, and the counts
 and references of UNT, UNE and UNZ. `oracle/oracle.ts compare` puts both verdicts in the same words
 (`count@UNT`, `character@NAD`, `end-of-file`...) and, when both read the whole file, compares every
-segment and element (trailing empty components and elements aside). It reads each file in the
-encoding its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
+segment and element (trailing empty components and elements aside). Of the files written at random
+it compares the verdict, accepted or refused, and the segments. It reads each file in the encoding
+its UNB names (UNOC as ISO 8859-1, UNOW as UTF-8), as a receiver would configure it.
 
-When this was written, 59 of the 65 files agreed in full; the 6 others are the UNOW files, and
-each difference is listed with its reason in
+On 2027-01-02, 66 of the 72 other files agreed in full, and all of 10,000 written at random; the 6
+are the UNOW files, and each difference is listed with its reason in
 [`oracle/known-differences.json`](oracle/known-differences.json): all three are limits of StAEDI
 (no UNOW in its syntax 4 control schema, no character outside the Basic Multilingual Plane, and
 malformed UTF-8 replaced without a word). A difference that is not listed,

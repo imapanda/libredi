@@ -1,7 +1,7 @@
 import { CharacterChecker, type CharacterSet, encodeText, findUnencodable } from "./charset.ts";
 import { EnvelopeChecker } from "./envelope.ts";
 import { ParseError, ParseErrorCode, TokenizeError } from "./errors.ts";
-import { type IssueCode, makeIssue } from "./issues.ts";
+import { type IssueCode, type IssueDraft, makeIssue } from "./issues.ts";
 import { MAX_KEPT_TEXT, MAX_PARTS, MAX_RESPONSES } from "./limits.ts";
 import { type ParseOptions, parseMessages } from "./parser.ts";
 import type { Separators } from "./separators.ts";
@@ -626,10 +626,12 @@ export interface ContrlReading {
   /**
    * The whole file was read, and all of it understood. False when it is damaged: what comes before
    * the damage is here, and after a message that is not whole (it has no UNT, or a UNT that counts
-   * more segments), what follows it. False when the envelopes say that something is missing: no UNZ,
-   * a wrong count or reference, a segment outside the messages. False too when a part of a CONTRL is
-   * about nothing: it has no UCI, or a UCM comes before it, or a UCS before any UCM. What is missing
-   * or not understood could be a rejection.
+   * more segments), what follows it. False when the envelopes say that something is missing, or
+   * cannot tell: no UNZ, a count or a reference that is wrong or not there, a segment outside the
+   * messages, a message without a type. False too when a part of a CONTRL is about nothing: it has
+   * no UCI, or a UCM comes before it, or a UCS before any UCM. What is missing or not understood
+   * could be a rejection. Segments that no CONTRL has are passed over, and a file without a CONTRL is
+   * complete.
    */
   readonly complete: boolean;
   /** What is wrong, first of all, and where; null when `complete`. */
@@ -653,13 +655,10 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
       // Every message is read, whatever was wrong with one before it.
       const isWhole = whole.item(item);
       stopped ??= whole.found;
-      if (
-        isWhole &&
-        item.kind === "message" &&
-        item.unh.excerpt(2, 1, MAX_KEPT_TEXT) === "CONTRL"
-      ) {
-        const orphan = reader.read(item);
-        stopped ??= orphan;
+      if (isWhole && item.kind === "message") {
+        const type = item.unh.excerpt(2, 1, MAX_KEPT_TEXT) ?? "";
+        const wrong = type === "CONTRL" ? reader.read(item) : type === "" ? noType(item) : null;
+        stopped ??= wrong;
       }
     }
   } catch (error) {
@@ -673,10 +672,26 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
   return { acknowledgements: reader.found, complete: stopped === null, stopped };
 }
 
+/** It could be a CONTRL as well as anything else. */
+function noType({ unh, interchange }: Message): ParseError {
+  return new ParseError(
+    ParseErrorCode.NotWhole,
+    "The message that starts here has no type: it could be a CONTRL, and what it says is not read",
+    {
+      offset: unh.start,
+      ...interchange.locate(unh.start),
+      segment: unh.number,
+      tag: unh.tag,
+    },
+  );
+}
+
 /** The issues of an envelope that say that a part of the file is missing, or not where it was. */
 const NOT_WHOLE: ReadonlySet<IssueCode> = new Set<IssueCode>([
   "MISSING_ENVELOPE_SEGMENT",
   "UNEXPECTED_SEGMENT",
+  // UNZ then counts the groups, and not the messages outside them.
+  "GROUPS_AND_MESSAGES_MIXED",
   "UNT_COUNT_MISMATCH",
   "UNT_REFERENCE_MISMATCH",
   "UNE_COUNT_MISMATCH",
@@ -684,6 +699,16 @@ const NOT_WHOLE: ReadonlySet<IssueCode> = new Set<IssueCode>([
   "UNZ_COUNT_MISMATCH",
   "UNZ_REFERENCE_MISMATCH",
 ]);
+
+/** ... or that nobody can tell, since a closing segment lacks its count or its reference. */
+const NOT_COUNTED: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_MANDATORY_ELEMENT",
+  "INVALID_DATA_TYPE",
+]);
+const CLOSING: ReadonlySet<string | null> = new Set(["UNT", "UNE", "UNZ"]);
+
+const isNotWhole = ({ code, tag }: IssueDraft): boolean =>
+  NOT_WHOLE.has(code) || (NOT_COUNTED.has(code) && CLOSING.has(tag));
 
 /**
  * Whether the file is whole, by its envelopes: one cut between two segments reads well to its end,
@@ -696,8 +721,9 @@ class Wholeness {
   #wrongUnt = false;
   readonly #envelopes = new EnvelopeChecker({
     add: (draft, locate) => {
-      this.#wrongUnt ||= draft.code.startsWith("UNT_");
-      if (this.found === null && NOT_WHOLE.has(draft.code)) {
+      const notWhole = isNotWhole(draft);
+      this.#wrongUnt ||= notWhole && draft.tag === "UNT";
+      if (this.found === null && notWhole) {
         const { offset, segment, tag } = draft;
         const detail = `${makeIssue(draft, locate).message} What the CONTRL says may not be all that it had to say`;
         const at = { offset, ...locate(offset), segment, tag };

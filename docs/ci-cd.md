@@ -387,8 +387,8 @@ pushed**.
 
 [`staedi-oracle.yml`](../.github/workflows/staedi-oracle.yml) has
 [StAEDI](https://github.com/xlate/staedi) (Apache-2.0), an independent EDIFACT reader in Java, read
-the sample corpus, the fixtures of the reference flows and the interchanges the engine builds, and
-compares what it sees with the engine ([#53](https://github.com/imapanda/libredi/issues/53); the
+the sample corpus, the fixtures of the reference flows, the interchanges the engine builds and 2,000
+written at random, others every night, and compares what it sees with the engine ([#53](https://github.com/imapanda/libredi/issues/53); the
 README of [`packages/edifact`](../packages/edifact/README.md#staedi-as-an-oracle) has the results
 and the differences accepted with their reasons).
 
