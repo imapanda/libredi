@@ -1,0 +1,192 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical receiving advice to the supplier's RECADV (EDIFACT D.96A)
+description: >-
+  Writes the receiving advice that a fictitious supplier reads: the receipt number and dates, the
+  despatch advice and the order it answers, the parties, then every line in one hierarchy level,
+  with the quantities despatched, received and accepted, the variances and their reason, the SSCC
+  of the units and the batch. RECADV D.96A has no free text, so an advice with notes is refused
+  rather than sent without them. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: RECADV
+    version: D.96A
+  canonical:
+    documentType: receivingAdvice
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    original: "9"
+    replacement: "5"
+    cancellation: "1"
+  referenceQualifiers:
+    despatchAdvice: AAK
+    order: "ON"
+  varianceQualifiers:
+    missing: "119"
+    excess: "121"
+    damaged: "124"
+    notAnnounced: "121"
+  discrepancyCodes:
+    excess: AC
+    damaged: AF
+    notAnnounced: AE
+    late: AG
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"632"' }
+      e2:
+        expression: >-
+          $exists(notes) or $exists(lines.notes)
+            ? $error("receiving advice " & documentNumber & " has notes, and RECADV D.96A has no segment for them")
+            : documentNumber
+      e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        receivedDate
+          ? {"e1": {"c1": "50", "c2": $replace($substring(receivedDate, 0, 10), "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  SG1:
+    forEach: references
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1:
+                expression: >-
+                  $lookup($lookups.referenceQualifiers, type)
+                  ?? $error("no reference qualifier agreed for " & type)
+              c2: { expression: value }
+  SG4:
+    forEach: >-
+      [
+        {"qualifier": "BY", "party": parties.buyer},
+        {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "SF", "party": parties.shipFrom},
+        {"qualifier": "DP", "party": parties.shipTo}
+      ][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1: { expression: party.gln }
+              c3: { expression: 'party.gln ? "9"' }
+  SG16:
+    forEach: '{"lines": lines}'
+    note: One hierarchy level with every line; the SSCC of the units stand on the lines.
+    fields:
+      CPS:
+        fields:
+          e1: { expression: '"1"' }
+      SG22:
+        forEach: lines
+        fields:
+          LIN:
+            fields:
+              e1: { expression: $string(lineNumber) }
+              e3:
+                fields:
+                  c1: { expression: product.gtin }
+                  c2: { expression: 'product.gtin ? "EN"' }
+          PIA:
+            expression: 'product.supplierItemId ? [{"e1": "1", "e2": {"c1": product.supplierItemId, "c2": "SA"}}]'
+          QTY:
+            expression: >-
+              [
+                despatchedQuantity
+                  ? {"e1": {"c1": "12", "c2": despatchedQuantity.value, "c3": despatchedQuantity.unit}},
+                {"e1": {"c1": "48", "c2": receivedQuantity.value, "c3": receivedQuantity.unit}},
+                acceptedQuantity
+                  ? {"e1": {"c1": "194", "c2": acceptedQuantity.value, "c3": acceptedQuantity.unit}}
+              ]
+          QVR:
+            expression: >-
+              $exists(discrepancies) ? ($line := lineNumber; $unit := receivedQuantity.unit;
+              [discrepancies.(
+                $qualifier := $lookup($lookups.varianceQualifiers, reason);
+                $code := $lookup($lookups.discrepancyCodes, reason);
+                $not($exists($qualifier) or $exists($code))
+                  ? $error("line " & $line & ": no code agreed for the reason " & reason)
+                  : quantity.unit != $unit
+                    ? $error("line " & $line & ": QVR gives no unit, so a variance must be in " & $unit & ", not " & quantity.unit)
+                    : $exists(quantity) or $exists($code)
+                      ? {
+                          "e1": quantity ? {"c1": quantity.value, "c2": $qualifier},
+                          "e2": $code
+                        }
+                      : $error("line " & $line & ": the reason " & reason & " needs its quantity")
+              )])
+            note: >-
+              The quantity qualifier says which way the difference goes (119 short, 121 over, 124
+              damaged), and 4221 the reason where D.96A has a code for it.
+          SG26:
+            expression: >-
+              $exists(sscc) or $exists(batchNumber)
+                ? [
+                    sscc.{"GIN": {"e1": "BJ", "e2": {"c1": $}}},
+                    batchNumber ? {"GIN": {"e1": "BX", "e2": {"c1": batchNumber}}}
+                  ]
+  CNT:
+    expression: '[{"e1": {"c1": "2", "c2": $string($count(lines))}}]'
+    note: Control total 2, the number of lines.
+fixtures:
+  - name: a damaged line and a late one
+    input:
+      documentType: receivingAdvice
+      schemaVersion: 1
+      documentNumber: REC-0102
+      issueDate: "2030-10-21T15:30:00+02:00"
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references:
+        - { type: order, value: PO-0001 }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010" }
+          receivedQuantity: { value: "48", unit: PCE }
+          acceptedQuantity: { value: "42", unit: PCE }
+          discrepancies: [{ reason: damaged, quantity: { value: "6", unit: PCE } }]
+          sscc: ["395200000000000012"]
+          batchNumber: LOT-0001
+        - lineNumber: 2
+          product: { gtin: "9520000010027" }
+          receivedQuantity: { value: "24", unit: PCE }
+          discrepancies: [{ reason: late }]
+    expected:
+      BGM: { e1: { c1: "632" }, e2: REC-0102, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301021", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: "ON", c2: PO-0001 } }
+      SG4:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG16:
+        - CPS: { e1: "1" }
+          SG22:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              QTY:
+                - { e1: { c1: "48", c2: "48", c3: PCE } }
+                - { e1: { c1: "194", c2: "42", c3: PCE } }
+              QVR: [{ e1: { c1: "6", c2: "124" }, e2: AF }]
+              SG26:
+                - GIN: { e1: BJ, e2: { c1: "395200000000000012" } }
+                - GIN: { e1: BX, e2: { c1: LOT-0001 } }
+            - LIN: { e1: "2", e3: { c1: "9520000010027", c2: EN } }
+              QTY: [{ e1: { c1: "48", c2: "24", c3: PCE } }]
+              QVR: [{ e2: AG }]
+      CNT:
+        - { e1: { c1: "2", c2: "2" } }
