@@ -101,8 +101,8 @@ schemas of a version live in `contracts/canonical/v<N>/` and their `$id` contain
 ## TypeScript types
 
 The types, and the validators of the check, are generated from the schemas into
-[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts). The types are imported as
-`@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
+[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts). The types are
+imported as `@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
 
 ```ts
 import type { Order } from "@libredi/contracts/canonical/v1";

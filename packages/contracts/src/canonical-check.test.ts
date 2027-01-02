@@ -150,6 +150,30 @@ describe("the check of a canonical document (#638)", () => {
     expect(check({ ...invoice, ["y".repeat(10_000)]: 1 })?.path).toBe(`["${"y".repeat(32)}..."]`);
   });
 
+  it("never cuts a character in two, which a database refuses to store (review)", () => {
+    // 31 letters, then a character of two units: the cut falls in its middle.
+    const text = `${"x".repeat(31)}${"😀".repeat(20)}`;
+    const problems = [
+      check({ ...invoice, issueDate: text }),
+      check({ ...invoice, [text]: 1 }),
+      check({ ...invoice, parties: { buyer: { gln: text }, supplier: {} } }),
+      checker.check(text, 1, invoice),
+    ];
+    for (const problem of problems) {
+      expect(problem).not.toBeNull();
+      expect(JSON.stringify(problem)).not.toMatch(/\\ud83d/i);
+    }
+  });
+
+  it("keeps nothing of a document it refused, at any depth (review)", () => {
+    const name = "a name of the partner";
+    check({ ...invoice, parties: { ...(invoice["parties"] as Json), buyer: { [name]: 1 } } });
+    check({ ...invoice, lines: [{ ...lines[0], product: { [name]: 1 } }] });
+    const held = (generated.parts as { errors?: unknown }[]).map(({ errors }) => errors ?? null);
+    expect(held.length).toBeGreaterThan(5);
+    expect(held.every((errors) => errors === null)).toBe(true);
+  });
+
   it("refuses packages nested by the thousand in words, without overflowing", () => {
     let nested: Json = { type: "pallet" };
     for (let i = 0; i < 200_000; i++) nested = { packages: [nested] };
@@ -205,7 +229,9 @@ describe("the cost of the check", () => {
     for (const type of Object.keys(canonicalSchemas.documents)) {
       expect(new CanonicalChecker().check(type, 1, {})?.rule, type).toBe("required");
     }
-    expect(Object.keys(generated).sort()).toEqual(Object.keys(canonicalSchemas.documents).sort());
+    expect(Object.keys(generated.validators).sort()).toEqual(
+      Object.keys(canonicalSchemas.documents).sort(),
+    );
   });
 
   it("stops at the first problem, where the document is", () => {

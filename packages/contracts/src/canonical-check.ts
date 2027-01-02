@@ -51,7 +51,14 @@ interface Validator {
   errors?: readonly ValidationError[] | null;
 }
 
-const validators = new Map(Object.entries(generated) as [documentType: string, Validator][]);
+const validators = new Map(
+  Object.entries(generated.validators) as [documentType: string, Validator][],
+);
+
+/** Takes from the validators what they hold of the last document they refused: names of its own. */
+function forget(): void {
+  for (const validate of generated.parts as readonly Validator[]) validate.errors = null;
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -63,8 +70,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const MOST_QUOTED = 32;
 const MOST_PATH = 200;
 
+/** A text cut, never in the middle of a character, which a database would refuse to store. */
 const cut = (text: string, most: number): string =>
-  text.length > most ? `${text.slice(0, most)}...` : text;
+  text.length > most ? `${text.slice(0, most).replace(/[\ud800-\udbff]$/, "")}...` : text;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
@@ -185,19 +193,21 @@ export class CanonicalChecker {
     const id = String(canonicalSchemas.documents[documentType]?.["$id"]);
     const schema = id.slice(id.indexOf("contracts/"));
     let error: ValidationError;
+    let valid = false;
     try {
-      if (validate(document)) return null;
+      valid = validate(document);
+      if (valid) return null;
       // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches; of
       // a condition (`if`), it only says that the condition applied.
       const errors = validate.errors ?? [];
       error = (errors.findLast(({ keyword }) => keyword !== "if") ?? errors[0]) as ValidationError;
     } catch (thrown) {
       // Packages hold packages: a document nested by the thousand overflows the stack.
-      if (!(thrown instanceof RangeError)) throw thrown;
+      if (!(thrown instanceof RangeError && /call stack/i.test(thrown.message))) throw thrown;
       return { schema, path: "", rule: "depth", message: "it is nested too deeply to be checked" };
     } finally {
-      // The validator is kept: what it holds of this document is not.
-      validate.errors = null;
+      // The process serves other partners after this one.
+      if (!valid) forget();
     }
     const at = pathOf(error.instancePath);
     const named = error.params["missingProperty"] ?? error.params["additionalProperty"];

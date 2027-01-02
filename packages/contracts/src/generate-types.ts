@@ -153,11 +153,15 @@ export function generateCanonicalValidators(): Promise<string> {
   // Ajv asks for its helpers with `require`, which a module does not have.
   const code = toCode(ajv, ids)
     .replace('"use strict";\n', "")
+    // One object by document type, below, instead of an export for each.
+    .replace(/^export const \w+ = \w+;$/gm, "")
     .replaceAll('require("ajv/dist/runtime/ucs2length").default', "ucs2length")
     .replaceAll('require("ajv-formats/dist/formats").fullFormats', "fullFormats");
   if (code.includes("require(")) {
     throw new Error("the validators need a helper of Ajv that is not known here");
   }
+  const exported = [...toCode(ajv, ids).matchAll(/^export const (\w+) = (validate\w+);$/gm)];
+  const parts = new Set([...code.matchAll(/^function (validate\w+)\(/gm)].map(([, name]) => name));
   return Promise.resolve(`// @ts-nocheck: written by Ajv, whose types are in ../canonical-check.ts.
 ${banner("The validators of the canonical documents, version 1, by document type.", "contracts/canonical/v1/*.schema.json")}
 import lengthModule from "ajv/dist/runtime/ucs2length.js";
@@ -166,7 +170,13 @@ import { fullFormats } from "ajv-formats/dist/formats.js";
 // Node.js gives the exports of a CommonJS module as its default, a bundler the default of them.
 const ucs2length = lengthModule.default ?? lengthModule;
 
-${code.trimEnd()}
+${code.trim()}
+
+/** The validator of each document type. */
+export const validators = { ${exported.map(([, type, name]) => `${type}: ${name}`).join(", ")} };
+
+/** Every function of this file that validates a part of a document, and keeps its last errors. */
+export const parts = [${[...parts].join(", ")}];
 `);
 }
 
