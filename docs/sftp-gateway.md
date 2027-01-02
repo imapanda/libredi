@@ -73,7 +73,8 @@ database once by hand, with the password of `.env`:
 ```sh
 docker compose exec -T postgres psql --username=libredi --dbname=libredi \
   --set=password="$SFTPGO_DB_PASSWORD" <<'SQL'
-create role sftpgo login password :'password';
+create role sftpgo login connection limit 19 password :'password';
+alter role sftpgo set idle_in_transaction_session_timeout = '10min';
 create database sftpgo owner sftpgo;
 revoke all on database sftpgo from public;
 SQL

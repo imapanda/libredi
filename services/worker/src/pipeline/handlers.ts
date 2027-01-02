@@ -72,6 +72,7 @@ import {
   type InboundFlow,
   MappingFailed,
   MappingInputUnreadable,
+  type MessageRead,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -422,9 +423,14 @@ interface Survey {
   readonly contrl: number | null;
   /** The first interchange that holds a message of another type; null when none was read. */
   readonly business: number | null;
+  /** The first message of another type than CONTRL (UNH); null when none was read. */
+  readonly firstMessage: MessageRead | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
+
+/** Whether a code of a UNH could be one of a flow: any text of 35 characters, such as `2.8e`. */
+const couldBe = (code: string): boolean => code.length <= 35 && !code.includes("\u0000");
 
 /**
  * Reads the start of a file, its interchanges, groups and messages counted together (UNB, UNG and
@@ -437,6 +443,7 @@ function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
   let contrl: number | null = null;
   let business: number | null = null;
+  let firstMessage: MessageRead | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -448,19 +455,23 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
-        else business ??= index;
+        const text = (component: number) => item.unh.text(2, component) ?? "";
+        if (text(1) === "CONTRL") contrl ??= index;
+        else {
+          business ??= index;
+          firstMessage ??= { type: text(1), version: `${text(2)}${text(3)}`, association: text(5) };
+        }
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
         }
       }
-      if (parts > most) return { tooMany: true, contrl, business, senders };
+      if (parts > most) return { tooMany: true, contrl, business, firstMessage, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
-  return { tooMany: false, contrl, business, senders };
+  return { tooMany: false, contrl, business, firstMessage, senders };
 }
 
 /**
@@ -800,6 +811,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
+  /** The message with the flow that reads its file: see {@link MessageStore.route}. */
+  async function routed(
+    client: SqlClient,
+    message: StoredMessage,
+    first: MessageRead | null,
+  ): Promise<StoredMessage> {
+    // A replay keeps its flow, and is not locked before its original (see answeredBefore). An ERP
+    // file holds no UNH, and one whose codes are longer than any a flow has is for none.
+    if (message.replayOf !== undefined || first === null || !Object.values(first).every(couldBe)) {
+      return message;
+    }
+    return { ...message, flowId: await store.route(client, message.id, first) };
+  }
+
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
@@ -813,7 +838,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (start.tooMany) return tooManyMessages(client, message);
       return receiveContrl(job, client, start);
     }
-    const flow = await flowOf(client, message);
+    const flow = await flowOf(client, await routed(client, message, start.firstMessage));
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const answered = await answeredBefore(client, message, flow);
