@@ -101,6 +101,8 @@ export interface WorkerMessage {
   readonly since?: Date;
   readonly sent?: SentInterchangeRecord;
   readonly partner?: string;
+  /** The code of the error of a failed message, when what gives the message reads it (sentTo). */
+  readonly errorCode?: string;
   /** For a replay (a message of its own, migration 0008): the message it repeats. */
   readonly replayOf?: string;
   /** For a replay: the mapping versions chosen, to run instead of those of the flow. */
@@ -329,9 +331,9 @@ export class PgMessageStore {
   }
 
   /**
-   * The delivered outbound messages sent to `partner` in an environment whose interchange has one
-   * of `references` (what a CONTRL of that partner names), in one query (#426), with the
-   * interchange they sent.
+   * The outbound messages sent to `partner` in an environment whose interchange has one of
+   * `references` (what a CONTRL of that partner names), in one query (#426), with the interchange
+   * they sent, whatever their state (#607), which is locked until the transaction ends.
    */
   async sentTo(
     client: SqlClient,
@@ -344,6 +346,8 @@ export class PgMessageStore {
         id: string;
         flow_id: string | null;
         partner_id: string | null;
+        state: MessageState;
+        error_code: string | null;
         file_sha256: string;
         file_name: string | null;
         since: Date;
@@ -352,7 +356,7 @@ export class PgMessageStore {
         recipient_id: string;
         recipient_qualifier: string;
         control_reference: string;
-      }>("SELECT * FROM api.worker_awaiting_acknowledgement_of($1, $2, $3)", [
+      }>("SELECT * FROM api.worker_sent_interchanges($1, $2, $3)", [
         environment,
         bigintId(partner, "partner"),
         [...new Set(references)],
@@ -362,7 +366,8 @@ export class PgMessageStore {
       id: row.id,
       environment,
       flowId: row.flow_id === null ? "" : String(row.flow_id),
-      state: "delivered",
+      state: row.state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
       fileSha256: row.file_sha256,
       since: new Date(row.since),
       ...(row.file_name === null ? {} : { fileName: row.file_name }),
@@ -393,6 +398,25 @@ export class PgMessageStore {
       )
     ).rows;
     return row?.flow ?? "";
+  }
+
+  /**
+   * For a replay: how the other messages of the same file left `received` (the messages it repeats
+   * and their other replays), with the code of those that failed there (#606). Of two replays read
+   * at the same moment, the second waits for the first.
+   */
+  async earlierReadings(
+    client: SqlClient,
+    id: string,
+  ): Promise<{ to: MessageState; errorCode?: string }[]> {
+    const { rows } = await client.query<{ to_state: MessageState; error_code: string | null }>(
+      "SELECT * FROM api.worker_earlier_readings($1)",
+      [id],
+    );
+    return rows.map((row) => ({
+      to: row.to_state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
+    }));
   }
 
   /** The identifiers of a partner (value and qualifier, empty when the scheme has none). */

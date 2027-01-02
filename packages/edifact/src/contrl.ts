@@ -20,7 +20,8 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  * CONTRL interchange that accepts, rejects or partly rejects what was received. The layout is the
  * one of the sample corpus (samples/edifact, the CONTRL samples):
  *
- *     UNB   sender and recipient swapped, its own reference, date and time
+ *     UNB   sender and recipient swapped, its own reference, date and time, and the test
+ *           indicator (0035) when the interchange answered has it
  *     UNH   CONTRL:D:3:UN (syntax 3) or CONTRL:4:2:UN (syntax 4)
  *     UCI   reference, sender and recipient of the interchange answered, action [error, tag, position]
  *     UCM   one per message: reference, identifier, action [error, tag, position]
@@ -68,6 +69,11 @@ export interface ContrlOptions {
   readonly syntaxVersion?: "3" | "4";
   /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
   readonly always?: boolean;
+  /**
+   * Mark the CONTRL as a test (UNB 0035 = 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange marked as a test always is one. Default false.
+   */
+  readonly test?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
   /**
@@ -333,6 +339,8 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
+          // 0035 is the eleventh element of UNB, and the reference the fifth: five empty between.
+          ...(options.test === true || summary.testIndicator ? ["", "", "", "", "", "1"] : []),
         ],
       },
       ...body,
@@ -457,7 +465,11 @@ export interface InterchangeAcknowledgement extends ErrorReport {
   readonly action: string;
   readonly status: AcknowledgementStatus;
   readonly messages: readonly MessageAcknowledgement[];
-  /** Accepted whole, in part, or rejected: from the action of the UCI and of its UCMs. */
+  /**
+   * Accepted whole, in part, or rejected: from the action of the UCI and of its UCMs. An interchange
+   * only received (8) whose UCMs reject a message is rejected in part. `unknown` when the action of
+   * the UCI, or of a UCM that decides, is not 4, 7 or 8.
+   */
   readonly outcome: AcknowledgementOutcome | "received" | "unknown";
 }
 
@@ -500,7 +512,10 @@ function errorOf(segment: Segment, first: number): ErrorReport {
 export interface ContrlReading {
   /** The acknowledgements found, in file order. */
   readonly acknowledgements: readonly InterchangeAcknowledgement[];
-  /** The whole file was read. False when it is damaged: what comes before the damage is here. */
+  /**
+   * The whole file was read. False when it is damaged: what comes before the damage is here. False
+   * too when a CONTRL message says something of no interchange (it has no UCI, or a UCM before it).
+   */
   readonly complete: boolean;
 }
 
@@ -522,7 +537,7 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
   try {
     for (const message of parseMessages(bytes, options)) {
       if (message.unh.text(2, 1) === "CONTRL") {
-        readMessage(message, found);
+        if (!readMessage(message, found)) complete = false;
       }
     }
   } catch (error) {
@@ -534,8 +549,11 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
   return { acknowledgements: found, complete };
 }
 
-function readMessage(message: Message, found: InterchangeAcknowledgement[]): void {
+/** False when a part of the message is under no UCI. */
+function readMessage(message: Message, found: InterchangeAcknowledgement[]): boolean {
   let current: Open | null = null;
+  const before = found.length;
+  let orphan = false;
   const closeMessage = (): void => {
     const last = current?.messages.at(-1);
     if (current !== null && last !== undefined && current.segmentErrors.length > 0) {
@@ -578,7 +596,9 @@ function readMessage(message: Message, found: InterchangeAcknowledgement[]): voi
         break;
       }
       case "UCM": {
-        if (current !== null) {
+        if (current === null) {
+          orphan = true;
+        } else {
           closeMessage();
           const action = segment.text(3) ?? "";
           current.messages.push({
@@ -622,21 +642,20 @@ function readMessage(message: Message, found: InterchangeAcknowledgement[]): voi
     }
   }
   closeInterchange();
+  return !orphan && found.length > before;
 }
 
 function withOutcome(
   head: InterchangeAcknowledgement,
   messages: MessageAcknowledgement[],
 ): InterchangeAcknowledgement {
-  let outcome: InterchangeAcknowledgement["outcome"];
-  if (head.status === "rejected") {
-    outcome = "rejected";
-  } else if (head.status === "accepted") {
-    outcome = messages.some((message) => message.status === "rejected")
-      ? "partially_rejected"
-      : "accepted";
-  } else {
-    outcome = head.status;
+  let outcome: InterchangeAcknowledgement["outcome"] = head.status;
+  // A rejected or an unknown interchange is that, whatever is said of its messages.
+  if (head.status === "accepted" || head.status === "received") {
+    const any = (status: AcknowledgementStatus) =>
+      messages.some((message) => message.status === status);
+    if (any("rejected")) outcome = "partially_rejected";
+    else if (any("unknown")) outcome = "unknown";
   }
   return { ...head, messages, outcome };
 }
