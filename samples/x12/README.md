@@ -4,10 +4,10 @@ Fictitious ANSI X12 interchanges to develop and test [`packages/x12`](../../pack
 against. Valid samples cover the delimiters, line breaks and encodings of an interchange and the
 nesting of its envelope; invalid samples have one defect each, one for every code of the
 [X12 validation errors](../../docs/x12-validation-errors.md) but `SEGMENT_TOO_LARGE`, which needs a
-segment of a megabyte.
+segment of 256 KiB.
 
 **Nothing here is real, and only the layout of the envelope is X12.** The standard is copyrighted,
-and its segments, elements and codes may not be redistributed
+and passing on its segments, elements and codes needs a licence that Libredi does not have
 ([ADR 7](../../docs/adr/0007-standards-licensing.md)).
 
 ## Rules

@@ -3,6 +3,21 @@ import type { IssueSink } from "./envelope.ts";
 import { describeByte } from "./errors.ts";
 import { holdsDelimiter, type Segment } from "./segments.ts";
 
+/** Whether no component separator follows before the value's element, or its repetition, ends. */
+function isSimple({ interchange, end }: Segment, from: number): boolean {
+  const { source, delimiters } = interchange;
+  for (let at = from; at < end - 1; at++) {
+    const byte = source[at];
+    if (byte === delimiters.component) {
+      return false;
+    }
+    if (byte === delimiters.element || byte === delimiters.repetition) {
+      return true;
+    }
+  }
+  return true;
+}
+
 /**
  * Reports the values of a segment that hold a control character, or bytes that are not text in the
  * encoding of the interchange: one issue for each value, at its first bad character. One pass over the
@@ -52,7 +67,7 @@ export function checkCharacters(segment: Segment, sink: IssueSink): void {
           segment: segment.number,
           tag: segment.tag,
           element,
-          component: whole ? null : component,
+          component: whole || (component === 1 && isSimple(segment, at)) ? null : component,
           repetition: repetition === 1 ? null : repetition,
           expected: `${encoding} text without control characters`,
           found: describeByte(byte),

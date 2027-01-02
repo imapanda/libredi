@@ -17,6 +17,13 @@
 *.registry.json
 d[0-9][0-9][a-c].zip
 
+# Nor are X12 schemas, but the invented example of the contract (ADR 7)
+*.x12-schema.yaml
+*.x12-schema.yml
+*.x12-schema.json
+*.sef
+!/contracts/x12-schema/examples/fictitious-orders.x12-schema.yaml
+
 # Editors and OS
 .idea/
 .vscode/

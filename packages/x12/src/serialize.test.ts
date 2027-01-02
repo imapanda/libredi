@@ -86,6 +86,12 @@ describe("serializeData", () => {
     ["no segment at all", { segments: [] }, "MISSING_ISA", 0],
     ["a fragment without ISA", { segments: [{ tag: "GS" }] }, "MISSING_ISA", 0],
     ["a second ISA", data([ISA]), "INVALID_TAG", 2],
+    [
+      "a segment after IEA",
+      data([{ tag: "IEA", elements: ["0", "1"] }, { tag: "QLN" }]),
+      "INVALID_TAG",
+      3,
+    ],
     ["a tag of four characters", data([{ tag: "QLNX" }]), "INVALID_TAG", 2],
     ["a tag in small letters", data([{ tag: "qln" }]), "INVALID_TAG", 2],
     ["a tag that starts with a digit", data([{ tag: "1QL" }]), "INVALID_TAG", 2],

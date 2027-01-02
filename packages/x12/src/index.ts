@@ -1,5 +1,17 @@
+export {
+  type AcknowledgeOptions,
+  type AcknowledgeResult,
+  type AnswerOptions,
+  acknowledge,
+  acknowledgeInterchange,
+  type GroupAcknowledgement,
+  type InterchangeAcknowledgement,
+  type NotAnswered,
+  type Outcome,
+} from "./acknowledge.ts";
 export { DEFAULT_DELIMITERS, type Delimiters } from "./delimiters.ts";
 export type { Encoding } from "./encoding.ts";
+export type { IsaAgreement } from "./envelope-data.ts";
 export {
   type ReadErrorPosition,
   X12ReadError,
@@ -19,6 +31,7 @@ export {
   type ValidationLayer,
 } from "./issues.ts";
 export type { LineColumn } from "./line-index.ts";
+export type { AcknowledgementDocument, SchemaDocument, X12Schema } from "./schema.ts";
 export {
   type Component,
   type Element,
@@ -40,6 +53,12 @@ export {
   serializeData,
   type ValueData,
 } from "./serialize.ts";
+export type {
+  ErrorRecord,
+  GroupSummary,
+  InterchangeSummary,
+  TransactionSetSummary,
+} from "./summary.ts";
 export {
   readTransactionSets,
   type TransactionSet,

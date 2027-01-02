@@ -1,6 +1,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  type AcknowledgementDocument,
+  type AcknowledgeOptions,
+  acknowledge,
   readInterchanges,
   readSegments,
   readTransactionSets,
@@ -11,6 +14,10 @@ import {
   X12ReadError,
   X12WriteError,
 } from "./index.ts";
+import { loadSchema, X12SchemaError } from "./load-schema.ts";
+import type { X12Schema } from "./schema.ts";
+import { CODES_BY_LEVEL } from "./summary.ts";
+import { fictitious, fictitiousDocument } from "./testing/fictitious-schema.ts";
 import { bytesOf, isa } from "./testing/helpers.ts";
 import { readSample, samples } from "./testing/samples.ts";
 
@@ -60,6 +67,12 @@ const PIECES = [
   "TA1*",
   "~ST*Q50*0001~",
   "~SE*2*0001~",
+  "QHD*PO1*20301015~",
+  "QPT*BUYER*A~",
+  "QPT*PAYER**B~",
+  "QLN*1*2*EACH*A:B:C*5~",
+  "QTX*A^B~",
+  "QTL*1~",
   `${isa()}~`,
   `${isa({ element: "|", repetition: "Q", component: ">" })}\n`,
   "é",
@@ -107,6 +120,75 @@ const noise: fc.Arbitrary<Uint8Array> = fc.oneof(
 
 const anything = fc.oneof({ weight: 5, arbitrary: nearlyRight }, { weight: 1, arbitrary: noise });
 const encoding = fc.constantFrom("utf-8" as const, "iso-8859-1" as const);
+const schemas = fc.constantFrom<readonly X12Schema[]>([], [fictitious]);
+
+const layout = fictitious.document.acknowledgement as AcknowledgementDocument;
+const answers: Omit<AcknowledgeOptions, "controlNumber"> = {
+  layout,
+  agreement: {
+    authorization: { qualifier: "Q0" },
+    password: { qualifier: "Q0" },
+    acknowledgementRequest: "Q",
+  },
+  notChecked: "accept",
+  now: new Date("2030-10-16T09:05:59Z"),
+};
+
+const JUNK: readonly unknown[] = [null, -1, "", "constructor", "__proto__", [], {}, [1], "QTX"];
+
+/** Another value of the same kind, so that the document has a chance to be a schema still. */
+function similar(value: unknown, n: number): unknown {
+  if (typeof value === "number") {
+    return 1 + (n % 12);
+  }
+  if (typeof value === "boolean") {
+    return !value;
+  }
+  if (typeof value === "string") {
+    return ["QTX", "QPT", "QLN", "note", "size", "count", "text", "integer", "toString"][n % 9];
+  }
+  if (Array.isArray(value)) {
+    const at = n % (value.length + 1);
+    return n % 2 === 0 ? value.toSpliced(at, 1) : value.toSpliced(at, 0, ...value.slice(0, 1));
+  }
+  return value;
+}
+
+/** The invented schema with values changed, taken out or put where they do not belong. */
+const bentDocument: fc.Arbitrary<unknown> = fc
+  .array(
+    fc.record({
+      path: fc.array(fc.nat(), { minLength: 1, maxLength: 10 }),
+      how: fc.constantFrom("similar", "similar", "similar", "similar", "remove", "junk"),
+      n: fc.nat(),
+    }),
+    { minLength: 1, maxLength: 3 },
+  )
+  .map((edits) => {
+    const document: unknown = fictitiousDocument();
+    for (const { path, how, n } of edits) {
+      let holder = document as Record<string, unknown>;
+      for (const [depth, step] of path.entries()) {
+        const keys = Object.keys(holder);
+        const key = keys[step % keys.length];
+        if (key === undefined) {
+          break;
+        }
+        const next = holder[key];
+        if (depth < path.length - 1 && typeof next === "object" && next !== null) {
+          holder = next as Record<string, unknown>;
+          continue;
+        }
+        if (how === "remove") {
+          delete holder[key];
+        } else {
+          holder[key] = how === "junk" ? structuredClone(JUNK[n % JUNK.length]) : similar(next, n);
+        }
+        break;
+      }
+    }
+    return document;
+  });
 
 /** What a loop over a stream gives, and the error that ended it; any other error is a bug. */
 function drain<T>(stream: Iterable<T>): { items: T[]; error: X12ReadError | null } {
@@ -223,10 +305,16 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
 
   property(
     "the validator never throws, says the same twice, and keeps its counts",
-    [anything, encoding, fc.constantFrom(0, 1, 3)],
-    (bytes: Uint8Array, chosen: "utf-8" | "iso-8859-1", maxIssues: number) => {
-      const report = validate(bytes, { encoding: chosen });
-      expect(validate(bytes, { encoding: chosen })).toEqual(report);
+    [anything, encoding, fc.constantFrom(0, 1, 3), schemas],
+    (
+      bytes: Uint8Array,
+      chosen: "utf-8" | "iso-8859-1",
+      maxIssues: number,
+      used: readonly X12Schema[],
+    ) => {
+      const options = { encoding: chosen, schemas: used };
+      const report = validate(bytes, options);
+      expect(validate(bytes, options)).toEqual(report);
       expect(report.issueCount).toBe(report.issues.length);
       expect(report.errorCount + report.warningCount).toBe(report.issueCount);
       expect(report.valid).toBe(report.issues.every((issue) => issue.severity === "warning"));
@@ -237,8 +325,112 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
         // biome-ignore lint/suspicious/noControlCharactersInRegex: what a message must not hold
         expect(issue.message + issue.hint).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
       }
-      const some: ValidationReport = validate(bytes, { encoding: chosen, maxIssues });
+      const some: ValidationReport = validate(bytes, { ...options, maxIssues });
       expect(some).toEqual({ ...report, issues: report.issues.slice(0, maxIssues) });
+      // A schema adds what it has to say, and takes nothing away of what the envelopes say.
+      const envelopes = validate(bytes, { encoding: chosen }).issues;
+      expect(report.issues).toEqual(expect.arrayContaining([...envelopes]));
+    },
+  );
+
+  property(
+    "an answer is a valid file, and says what the validation found",
+    [anything, encoding, schemas, fc.boolean()],
+    (
+      bytes: Uint8Array,
+      chosen: "utf-8" | "iso-8859-1",
+      used: readonly X12Schema[],
+      rejected: boolean,
+    ) => {
+      let number = 0;
+      const { report, interchanges } = acknowledge(bytes, {
+        ...answers,
+        encoding: chosen,
+        schemas: used,
+        rejected,
+        controlNumber: () => String(++number),
+      });
+      const counted = interchanges.reduce(
+        (sum, { summary }) =>
+          sum +
+          summary.errorCount +
+          summary.groups.reduce(
+            (own, group) =>
+              own +
+              group.errorCount +
+              group.transactionSets.reduce((errors, set) => errors + set.errorCount, 0),
+            0,
+          ),
+        0,
+      );
+      for (const { summary } of interchanges) {
+        for (const group of summary.groups) {
+          expect([...CODES_BY_LEVEL.group]).toEqual(
+            expect.arrayContaining([...summary.errors, ...group.errors]),
+          );
+          for (const set of group.transactionSets) {
+            expect([...CODES_BY_LEVEL.transactionSet]).toEqual(
+              expect.arrayContaining([...set.errors]),
+            );
+            for (const { level, code } of set.details) {
+              expect(CODES_BY_LEVEL[level].has(code), `${level} ${code}`).toBe(true);
+            }
+          }
+        }
+      }
+      // Only what is wrong before the first ISA, or between two interchanges, is in no summary.
+      expect(report.errorCount - counted).toBeGreaterThanOrEqual(0);
+      expect(report.errorCount - counted).toBeLessThanOrEqual(report.stoppedBy === null ? 0 : 1);
+      for (const one of interchanges) {
+        expect(one.bytes === null).toBe(one.notAnswered !== null);
+        expect(one.groups.some((group) => group.notAnswered === null)).toBe(one.bytes !== null);
+        for (const group of one.groups) {
+          expect(group.outcome === "accepted").toBe(
+            !rejected &&
+              one.summary.errorCount === 0 &&
+              group.summary.errorCount === 0 &&
+              group.accepted.every((accepted) => accepted),
+          );
+        }
+        if (one.bytes === null) {
+          continue;
+        }
+        expect(validate(one.bytes, { encoding: chosen }).issues).toEqual([]);
+        const named = [...readSegments(one.bytes, { encoding: chosen })].filter(
+          (segment) => segment.tag === "QRG",
+        );
+        expect(named).toHaveLength(one.groups.filter((group) => group.notAnswered === null).length);
+      }
+    },
+  );
+
+  property(
+    "a schema is refused with its faults, or can be used",
+    [bentDocument, nearlyRight],
+    (document: unknown, bytes: Uint8Array) => {
+      let schema: X12Schema;
+      try {
+        schema = loadSchema(document);
+      } catch (error) {
+        expect(error).toBeInstanceOf(X12SchemaError);
+        expect((error as X12SchemaError).problems.length).toBeGreaterThan(0);
+        return;
+      }
+      const given = schema.document.acknowledgement;
+      if (given === undefined) {
+        validate(bytes, { schemas: [schema] });
+        return;
+      }
+      let number = 0;
+      const { interchanges } = acknowledge(bytes, {
+        ...answers,
+        layout: given,
+        schemas: [schema],
+        controlNumber: () => String(++number),
+      });
+      for (const one of interchanges) {
+        expect(one.bytes === null).toBe(one.notAnswered !== null);
+      }
     },
   );
 

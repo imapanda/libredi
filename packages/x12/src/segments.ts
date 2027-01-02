@@ -26,7 +26,7 @@ import { type LineColumn, LineIndex } from "./line-index.ts";
 export interface ReadOptions {
   /** How values are read as text. Default `utf-8`. */
   readonly encoding?: Encoding;
-  /** Most bytes of one segment, its terminator included. Default 1 MiB. */
+  /** Most bytes of one segment, its terminator included. Default 256 KiB. */
   readonly maxSegmentBytes?: number;
 }
 
@@ -84,6 +84,8 @@ export interface InterchangeHeader {
   /** As written: YYMMDD and HHMM. */
   readonly date: string;
   readonly time: string;
+  /** The repetition separator, or the letter that stands in its place in older versions. */
+  readonly repetition: string;
   readonly version: string;
   /** As written, with its leading zeros. */
   readonly controlNumber: string;
@@ -105,7 +107,7 @@ export interface Interchange {
   locate(offset: number): LineColumn;
 }
 
-export const DEFAULT_MAX_SEGMENT_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_SEGMENT_BYTES = 256 * 1024;
 /** Offsets are kept as signed 32-bit integers. */
 const MAX_INPUT_LENGTH = 0x7fff_ffff;
 
@@ -334,6 +336,7 @@ export class InterchangeNode implements Interchange {
       receiver: text(8),
       date: text(9),
       time: text(10),
+      repetition: text(11),
       version: text(12),
       controlNumber: text(13),
       acknowledgementRequest: text(14),
@@ -484,12 +487,27 @@ class Reader {
         1,
       );
     }
+    if (this.#interchange === null) {
+      throw this.#stop(
+        X12ReadErrorCode.MissingIsa,
+        `The file does not start with an ISA segment, but with ${describeByte(bytes[at] as number)}`,
+        at,
+        1,
+      );
+    }
+    // Padding can be at the end of the file only. What comes after it is at fault, unless that is
+    // the ISA that had to come: then the padding is.
+    const next = this.#paddingEnd();
+    const beforeIsa = bytes[next] === 0x49 && bytes[next + 1] === 0x53 && bytes[next + 2] === 0x41;
+    const fault = beforeIsa ? at : next;
     throw this.#stop(
       X12ReadErrorCode.MissingIsa,
-      this.#interchange === null
-        ? `The file does not start with an ISA segment, but with ${describeByte(bytes[at] as number)}`
-        : `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[this.#paddingEnd()] as number)}, where only the ISA segment of another interchange can be`,
-      this.#interchange === null ? at : this.#paddingEnd(),
+      `After the IEA segment of interchange ${this.#interchange.index + 1} the file goes on with ${describeByte(bytes[fault] as number)}, where only ${
+        beforeIsa
+          ? "line breaks can stand before the next ISA segment"
+          : "the ISA segment of another interchange can be"
+      }`,
+      fault,
       1,
     );
   }
