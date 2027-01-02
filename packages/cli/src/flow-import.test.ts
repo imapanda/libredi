@@ -138,6 +138,32 @@ describe("the test indicator of a flow file (#604)", () => {
   });
 });
 
+describe("the partner's rules of a flow file (#711)", () => {
+  it("go into the settings of the flow as documents, in their order", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "libredi-overrides-"));
+    try {
+      await cp(
+        fileURLToPath(new URL("../../../examples/flows/orders-to-csv/", import.meta.url)),
+        folder,
+        { recursive: true },
+      );
+      const path = join(folder, "flow.yaml");
+      const directory = { agency: "UN", version: "D", release: "96A" };
+      const documents = [
+        { schemaVersion: 1, name: "The partner", directory, severity: { UNKNOWN_CODE: "off" } },
+        { schemaVersion: 1, directory, dataElements: { "1004": { maxLength: 12 } } },
+      ];
+      await writeFile(join(folder, "a.json"), JSON.stringify(documents[0]));
+      await writeFile(join(folder, "b.json"), JSON.stringify(documents[1]));
+      expect((await readFlowImport(path)).settings).not.toHaveProperty("overrides");
+      await appendFile(path, "overrides: [a.json, b.json]\n");
+      expect((await readFlowImport(path)).settings["overrides"]).toEqual(documents);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the expected parties of a flow file", () => {
   it("go into the settings of the flow, by environment, once the file is checked", async () => {
     const folder = await mkdtemp(join(tmpdir(), "libredi-parties-"));

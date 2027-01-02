@@ -11,7 +11,9 @@ import {
   ParseError,
   parseMessages,
   partyError,
+  type RegistryView,
   readContrl,
+  readingRegistry,
   readMessage,
   type SentInterchange,
   SerializeError,
@@ -213,6 +215,48 @@ function mixed(start: Survey): { code: string; message: string } | undefined {
 const isAcknowledgement = (interchange: InterchangeSummary): boolean =>
   interchange.messages.length > 0 &&
   interchange.messages.every((message) => message.identifier[0] === "CONTRL");
+
+/** What the messages of a flow are checked against: the directories, as the partner changes them. */
+const rulesOf = (flow: Flow) => ({
+  registries: [...flow.registries],
+  overrides: [...(flow.overrides ?? [])],
+});
+
+/** The registries the messages of a flow are read into trees and built from trees with. */
+const readingRegistries = (flow: Flow): RegistryView[] =>
+  flow.registries.map((registry) => readingRegistry(registry, flow.overrides ?? []));
+
+/**
+ * The error of a file that is valid with the partner's rules, and of which the tree of the directory
+ * has no place for a part: a rule that only lowers a severity hides what would be lost. Undefined
+ * for a file that is read whole, as any is without such rules, which are then not looked for.
+ */
+function unreadMessage(
+  bytes: Uint8Array,
+  flow: InboundFlow,
+): { code: string; message: string } | undefined {
+  if ((flow.overrides ?? []).length === 0) return undefined;
+  const { type, version, release, agency } = flow.message;
+  const registries = readingRegistries(flow);
+  try {
+    for (const unit of parseMessages(bytes)) {
+      const id = [1, 2, 3, 4].map((c) => unit.unh.text(2, c) ?? "");
+      // Of another type: refused for that, after.
+      if (id.join() !== [type, version, release, agency].join()) return undefined;
+      readMessage(unit, registries);
+    }
+  } catch (error) {
+    if (!(error instanceof DocumentError)) {
+      if (cannotBeRead(error)) return undefined;
+      throw error;
+    }
+    return {
+      code: "MESSAGE_NOT_READ",
+      message: `The file is valid with the partner's rules, but a message of it has what the directory gives no place to: ${error.message}. Change the rules of the flow (settings.overrides) to allow it, rather than to hide the error.`,
+    };
+  }
+  return undefined;
+}
 
 /** The id of a row of api.mapping_versions. */
 const VERSION_ID = /^[1-9][0-9]{0,18}$/;
@@ -710,7 +754,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     repeated?: ReadonlySet<number>,
   ) {
     if (flow.acknowledgements === undefined) return;
-    const validation = { registries: [...flow.registries] };
+    const validation = rulesOf(flow);
     // A message of another type than the flow reads is refused with 17, no agreement.
     const { type, version, release, agency } = flow.message;
     const refusedMessage = ({ identifier: id }: { identifier: readonly string[] }) =>
@@ -884,7 +928,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "refused";
     }
     // The summary of each interchange gives its sender (UNB).
-    const report = validate(bytes, { registries: [...flow.registries], summary: true });
+    const report = validate(bytes, { ...rulesOf(flow), summary: true });
     // Before anything else reads the file, even a file that cannot be read whole: that it comes
     // from the partner of its endpoint. Every interchange whose UNB names a sender is checked, so
     // that a damaged file from another sender gets no acknowledgement either.
@@ -928,7 +972,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
       report.valid && flow.parties !== undefined
         ? checkParties(parseMessages(bytes), flow.parties)
         : [];
-    if (report.valid && partyProblems.length === 0) {
+    // Before the claim too: a file that is not read whole is not received (#711), and its partner
+    // sends the same interchange again, corrected.
+    const notRead = report.valid ? unreadMessage(bytes, flow) : undefined;
+    if (report.valid && notRead === undefined && partyProblems.length === 0) {
       const repeated = await repeatsAnInterchange(client, message, flow, report.interchanges);
       if (repeated !== null) return { repeated };
     }
@@ -938,6 +985,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: validationError(errors, report.errorCount),
       });
+      return "failed";
+    }
+    if (notRead !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error: notRead });
       return "failed";
     }
     const documents: string[] = [];
@@ -958,7 +1009,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           });
           return "failed";
         }
-        const tree = json(readMessage(unit, [...flow.registries]));
+        const tree = json(readMessage(unit, readingRegistries(flow)));
         const sha256 = await archive.put(tree);
         documents.push(sha256);
         records.push({
@@ -1133,14 +1184,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
             reference: String(i + 1),
             document: document as Record<string, unknown>,
           })),
-          [...flow.registries],
+          readingRegistries(flow),
         ),
       );
     // First with a provisional reference: an interchange that cannot leave spends no number, so
     // the numbers the partner receives have no gap.
     try {
       const provisional = write("PROVISIONAL");
-      const report = validate(provisional, { registries: [...flow.registries] });
+      const report = validate(provisional, rulesOf(flow));
       if (!report.valid) {
         const errors = report.issues.filter((issue) => issue.severity === "error");
         const { code, message: text, issueCount } = validationError(errors, report.errorCount);
@@ -1250,7 +1301,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * result that comes later finds its file marked, and changes nothing.
    *
    * An answer given twice changes nothing either. Undefined, or why the answer cannot be applied:
-   * it is the contrary of the one the message has. A person then decides, with the partner: the files of two answers can arrive in another order than they were written.
+   * it is the contrary of the one the message has. A person then decides, with the partner: the
+   * files of two answers can arrive in another order than they were written.
    */
   async function applyAnswer(
     client: SqlClient,

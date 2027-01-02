@@ -98,6 +98,9 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
         ? { outputName: flow.outputName }
         : {}),
       ...(file.parties === undefined ? {} : { parties: file.parties }),
+      ...(flow.overrides.length === 0
+        ? {}
+        : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
   };

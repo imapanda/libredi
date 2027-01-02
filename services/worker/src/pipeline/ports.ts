@@ -1,5 +1,6 @@
 import type {
   EnvelopeSettings,
+  OverridesView,
   PartyExpectation,
   RegistryView,
   SentInterchange,
@@ -282,6 +283,11 @@ export interface InboundFlow {
     readonly agency: string;
   };
   readonly registries: readonly RegistryView[];
+  /**
+   * What the partner changes in them (contracts/overrides), applied in order: to check what it
+   * sends, in the CONTRL that answers it, and in the trees its messages are read into (#711).
+   */
+  readonly overrides?: readonly OverridesView[];
   /** Applied one after the other, each with its version for the record of the transition. */
   readonly mappings: readonly FlowMapping[];
   readonly format: ErpFormat;
@@ -322,6 +328,8 @@ export interface OutboundFlow {
     readonly associationCode?: string;
   };
   readonly registries: readonly RegistryView[];
+  /** As {@link InboundFlow.overrides}, for the messages built for the partner. */
+  readonly overrides?: readonly OverridesView[];
   /** The ERP mappings first, the partner's mapping last. */
   readonly mappings: readonly FlowMapping[];
   /** The ERP format it reads: CSV or fixed width. */
