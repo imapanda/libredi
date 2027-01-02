@@ -28,6 +28,28 @@
 	}
 }
 
+# The AS2 gateway (as2.caddy, added by compose.as2.yaml): `import as2 <name> <port>`. A message is not
+# sent to another replica once one has begun to read it, and its answer, the receipt, may take minutes.
+(as2) {
+	reverse_proxy {
+		dynamic a {
+			name {args[0]}
+			port {args[1]}
+			refresh 5s
+		}
+		lb_policy round_robin
+		lb_try_duration 3s
+		lb_try_interval 250ms
+		fail_duration 10s
+		max_fails 3
+		header_up X-Forwarded-For {client_ip}
+		transport http {
+			dial_timeout 3s
+			keepalive off
+		}
+	}
+}
+
 # Headers of every answer, the proxy's own errors included.
 (security-headers) {
 	header {
@@ -111,6 +133,9 @@
 			}
 			import upstream mcp
 		}
+
+		# The routes an overlay of Compose adds: compose.as2.yaml mounts one there. None by default.
+		import /etc/caddy/routes.d/*.caddy
 
 		# worker, translator and connectors are internal: they are not routed.
 		# Everything else is the console, whose own server answers unknown paths with its page and

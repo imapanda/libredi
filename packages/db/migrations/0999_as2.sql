@@ -126,19 +126,14 @@ BEGIN
 END
 $$;
 
-DO $$
-DECLARE
-  f text;
-BEGIN
-  FOREACH f IN ARRAY ARRAY[
-    'add_as2_certificate(text, text, text, text, text, text, text, timestamptz, timestamptz, text)',
-    'promote_as2_certificate(text, bigint)']
-  LOOP
-    EXECUTE format('REVOKE ALL ON FUNCTION api.%s FROM PUBLIC', f);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION api.%s TO libredi_api', f);
-  END LOOP;
-END
-$$;
+REVOKE ALL ON FUNCTION
+  api.add_as2_certificate(text, text, text, text, text, text, text, timestamptz, timestamptz, text),
+  api.promote_as2_certificate(text, bigint)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  api.add_as2_certificate(text, text, text, text, text, text, text, timestamptz, timestamptz, text),
+  api.promote_as2_certificate(text, bigint)
+  TO libredi_api;
 
 -- What the connectors give the gateway.
 
@@ -212,23 +207,27 @@ AS $$
   SELECT EXISTS (SELECT FROM changed)
 $$;
 
-DO $$
-DECLARE
-  f text;
-BEGIN
-  FOREACH f IN ARRAY ARRAY['as2_revision()', 'as2_endpoints()', 'as2_certificates()',
-    'as2_keys_to_rewrap(text)', 'rewrap_as2_key(bigint, text, text)']
-  LOOP
-    EXECUTE format('REVOKE ALL ON FUNCTION connectors.%s FROM PUBLIC', f);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION connectors.%s TO libredi_connectors', f);
-  END LOOP;
-END
-$$;
+REVOKE ALL ON FUNCTION
+  connectors.as2_revision(),
+  connectors.as2_endpoints(),
+  connectors.as2_certificates(),
+  connectors.as2_keys_to_rewrap(text),
+  connectors.rewrap_as2_key(bigint, text, text)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION
+  connectors.as2_revision(),
+  connectors.as2_endpoints(),
+  connectors.as2_certificates(),
+  connectors.as2_keys_to_rewrap(text),
+  connectors.rewrap_as2_key(bigint, text, text)
+  TO libredi_connectors;
 
 -- What the partner answered to a file delivered over AS2, as the connectors report it: its
 -- Message-ID, its disposition and its MIC. Null for every other transport.
-ALTER TABLE api.output_files ADD COLUMN receipt jsonb
-  CHECK (jsonb_typeof(receipt) = 'object' AND length(receipt::text) <= 4096);
+ALTER TABLE api.output_files ADD COLUMN receipt jsonb;
+-- NOT VALID: the rows before this one have none, and need not be read to know it.
+ALTER TABLE api.output_files ADD CONSTRAINT output_files_receipt_check
+  CHECK (jsonb_typeof(receipt) = 'object' AND length(receipt::text) <= 4096) NOT VALID;
 
 -- Keeps the receipt of a file of the current output; the first one stays. Nothing for a file that is
 -- not one of its files, such as a CONTRL sent back.

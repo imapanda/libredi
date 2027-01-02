@@ -1,0 +1,20 @@
+# The routes of the AS2 gateway, which compose.as2.yaml adds to both proxies (docs/as2-gateway.md).
+# They are imported among the routes of the allowed host names (routes.caddy), so that the limit of
+# requests per client address, the headers and the errors are the same as everywhere else. The gateway
+# bounds what it reads itself; the sizes here only refuse earlier.
+
+# What partners receive for an asynchronous receipt: only the replica that sends waits for one.
+handle /as2/receipts {
+	request_body {
+		max_size 1MiB
+	}
+	import as2 as2-gateway 10081
+}
+
+# Messages: any replica takes them.
+handle /as2 {
+	request_body {
+		max_size {$LIBREDI_AS2_MAX_BODY:70MiB}
+	}
+	import as2 as2-messages 10080
+}
