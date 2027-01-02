@@ -7,7 +7,7 @@ import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
-import { type CsvFormat, readCsv } from "@libredi/erp-formats";
+import { readFiles } from "@libredi/erp-formats";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -196,7 +196,7 @@ describe("the reference flows", () => {
           for (const [file, input] of Object.entries(fixture.input as Record<string, string>)) {
             files[file] = await readFile(resolve(flow.folder, input));
           }
-          const documents = readCsv(flow.format as CsvFormat, files);
+          const documents = readFiles(flow.format, files);
           expect(documents.length, fixture.name).toBeGreaterThan(0);
           for (const read of documents) {
             const document = await partner.run(read);
