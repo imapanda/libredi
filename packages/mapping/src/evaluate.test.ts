@@ -629,6 +629,34 @@ describe("compileMapping", () => {
       });
     });
 
+    it("lets a grouping have thousands of groups, which are not one inside the other (#724)", async () => {
+      const x = Array.from({ length: 5_000 }, (_, i) => ({ k: `k${i}`, v: i, w: { u: i } }));
+      const limits = { ...DEFAULT_LIMITS, timeoutMs: 20_000 };
+      for (const [expression, first] of [
+        ["x{k: v}", 7],
+        ["x{k: true}", true],
+        ['x{k: {"a": w.u, "b": [v, $sum([w.u, 1])]}}', { a: 7, b: [7, 8] }],
+        ["x@$i{$i.k: $i.w.u}", 7],
+        ["(x){k: $string(v) & w.u}", "77"],
+      ] as const) {
+        const output = await compileMapping({ fields: { a: { expression } } }, limits).run({ x });
+        const groups = output["a"] as Record<string, unknown>;
+        expect(Object.keys(groups), expression).toHaveLength(5_000);
+        expect(groups["k7"], expression).toEqual(first);
+      }
+    });
+
+    it("still stops a recursion, in the value of a group and after a grouping", async () => {
+      const deep = "($f := function($n){ $n = 0 ? 0 : 1 + $f($n - 1) }; $f(100000))";
+      const x = Array.from({ length: 10 }, (_, i) => ({ k: `k${i}` }));
+      for (const expression of [`x{k: ${deep}}`, `($g := x{k: 1}; ${deep})`]) {
+        await expect(
+          compileMapping({ fields: { a: { expression } } }).run({ x }),
+          expression,
+        ).rejects.toMatchObject({ code: "TOO_DEEP", limit: "maxDepth" });
+      }
+    });
+
     it("stops a runaway expression after the time limit", async () => {
       const mapping = { fields: { a: { expression: "($f := function($n){ $f($n) }; $f(1))" } } };
       const started = Date.now();

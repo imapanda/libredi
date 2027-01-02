@@ -12,5 +12,15 @@ export {
   type FieldNode,
   type Mapping,
 } from "./evaluate.ts";
+export type { MappingErrorReason } from "./explain.ts";
 export { UNAVAILABLE_FUNCTIONS } from "./expression.ts";
 export { DEFAULT_LIMITS, type Limits } from "./limits.ts";
+export {
+  type Finding,
+  LINT_RULES,
+  type LintedMapping,
+  type LintRule,
+  lintMapping,
+} from "./lint.ts";
+export type { Schema } from "./shape.ts";
+export { type Unread, unreadBy } from "./unread.ts";

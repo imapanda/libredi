@@ -56,6 +56,9 @@ export const DEFAULT_LIMITS: ApiLimits = {
   downloadTimeoutMs: 180_000,
 };
 
+/** The most that a mapping may take as JSON, in bytes, whichever format it is sent in. */
+export const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
+
 /** Routes that run fixtures in the translator, a few seconds each, with retries. */
 export const SLOW_ROUTE_TIMEOUT_MS = 120_000;
 

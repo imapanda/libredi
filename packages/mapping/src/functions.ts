@@ -14,7 +14,10 @@ import { isFunction, longerThan, type Scale } from "./weigh.ts";
 
 /** What a function of JSONata is called on: more than jsonata.d.ts says. */
 export interface Focus {
-  readonly environment: { readonly base: { lookup(name: string): unknown } };
+  readonly environment: {
+    /** That of the whole evaluation. `depth` is how many of its steps have begun and not ended. */
+    readonly base: { lookup(name: string): unknown; readonly depth: number };
+  };
   createSequence(...items: unknown[]): unknown[];
 }
 
@@ -289,6 +292,13 @@ export function linearDistinct(scaleOf: (focus: Focus) => Scale) {
       kept.push(value);
     }
     return kept;
+  };
+}
+
+/** `$merge()` as JSONata gives it, weighed as it is built. */
+export function weighedMerge(scaleOf: (focus: Focus) => Scale) {
+  return function (this: Focus, objects: Record<string, unknown>[] | undefined): unknown {
+    return objects === undefined ? undefined : scaleOf(this).merge(objects);
   };
 }
 

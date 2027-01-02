@@ -1,9 +1,11 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { build } from "esbuild";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   MappingChecker,
   type MappingCheckerOptions,
@@ -95,6 +97,33 @@ describe("MappingChecker", { timeout: 60_000 }, () => {
     ).resolves.toHaveLength(20);
   });
 
+  it("gives no mapping larger than a JSON body may be, whatever its aliases stand for", async () => {
+    const checker = checkerWith();
+    const file = (times: number) =>
+      `a: &a ${"x".repeat(700_000)}\nb: [${Array.from({ length: times }, () => "*a").join(", ")}]\n`;
+    expect(await checker.readYaml(file(6))).toMatchObject({ b: { length: 6 } });
+    await expect(checker.readYaml(file(7))).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/more than 5 MiB once its aliases are written out/) as string,
+    });
+  });
+
+  it("closes when nothing else keeps the process of the api alive", async () => {
+    const script = `
+      const { MappingChecker } = await import(${JSON.stringify(new URL("./document-checker.ts", import.meta.url).href)});
+      const checker = new MappingChecker();
+      await checker.readYaml("a: 1");
+      await checker.close();
+      console.log("closed");`;
+    // Node.js ends with the status 13 when it would wait for a promise that nothing resolves.
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--input-type=module",
+      "--eval",
+      script,
+    ]);
+    expect(stdout).toBe("closed\n");
+  });
+
   it("refuses more documents than may wait, and those left when it closes", async () => {
     const checker = new MappingChecker({ maxPending: 1 });
     const first = checker.readYaml(QUADRATIC).catch((error: unknown) => error);
@@ -120,6 +149,24 @@ describe("MappingChecker", { timeout: 60_000 }, () => {
     );
     return checkerWith({ ...options, processUrl: pathToFileURL(script) });
   }
+
+  it("has nothing to reach from its process: no file, no process, nothing of the environment", async () => {
+    vi.stubEnv("LIBREDI_ADMIN_TOKEN", "not-for-the-process");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const tried = async (expression: string) => (await answering(expression)).readYaml("a: 1");
+    const code = (attempt: string) =>
+      tried(
+        `(() => { try { ${attempt}; return "reached"; } catch (error) { return error.code; } })()`,
+      );
+    const node = "process.getBuiltinModule";
+    const denied = "ERR_ACCESS_DENIED";
+    expect(await code(`${node}("node:fs").readFileSync("/proc/${process.pid}/environ")`)).toBe(
+      denied,
+    );
+    expect(await code(`${node}("node:fs").readdirSync("/")`)).toBe(denied);
+    expect(await code(`${node}("node:child_process").execFileSync("true")`)).toBe(denied);
+    expect(await tried("process.env")).toEqual({});
+  });
 
   it("keeps its process for the next document, and stops it after a while without one", async () => {
     const checker = await answering("process.pid", { idleMs: 300 });
