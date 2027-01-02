@@ -501,7 +501,7 @@ Once the server has accepted the mail, an error that follows, such as a `QUIT` t
 The job is marked in the queue just before the end of the mail. So after a crash (a power cut, a
 process killed), or a database out of reach for longer than the lease of the job (30 s), the next
 claim of the job does not send the mail again either: the message fails as `UNCONFIRMED`, even if the
-mail server had just taken it.
+mail server had just taken it, or had not been sent the end of it yet.
 
 A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
 `REJECTED` for the rest.
@@ -663,7 +663,8 @@ service restarted; this check then reads the key the server presents and alerts 
     the connectors take and give back jobs again once it answers;
   - a replica that stops waits for it a second for a claim under way and five to give its jobs
     back, past the grace period of the deliveries (8 s), then leaves them to their leases: the
-    log line `jobs stopped` counts them (`left`);
+    log line `jobs stopped` counts them (`left`). During those five seconds, a mail that waits for
+    the last answer of its server has three to end (`completing` counts those that did not);
   - a delivery whose lease could not be renewed for its whole length (30 s) is cancelled, since
     another replica may have the job by then, and runs again. One that was sent and waits for
     its completion is not: it is completed with its claim once PostgreSQL answers. Nor is a mail

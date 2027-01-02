@@ -599,8 +599,11 @@ func (c *Consumer) heartbeat(ctx context.Context, r *run, done <-chan struct{}, 
 			}
 			sent := time.Now()
 			c.mu.Lock()
-			settled := r.succeeded || r.committed
+			settled, abandoned := r.succeeded || r.committed, r.abandoned
 			c.mu.Unlock()
+			if abandoned {
+				return // given back by Stop, its handler still ending: renewed, it would wait a lease
+			}
 			limit := max(c.o.Lease/3, time.Second) // as any statement: one that is lost leaves time for the next
 			if !settled {
 				if !sent.Before(ends) {

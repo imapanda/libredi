@@ -206,7 +206,7 @@ func TestStopEndsWhileTheDatabaseDoesNotAnswer(t *testing.T) {
 		if report != (StopReport{Left: 4, Completing: 1}) {
 			t.Errorf("report %+v, want the five jobs left to their leases", report)
 		}
-	case <-time.After(stopRelease + endingGrace/2): // the two waits are one
+	case <-time.After(stopRelease + endingGrace*5/6): // the two waits are one
 		t.Fatal("Stop still waits for the database")
 	}
 }

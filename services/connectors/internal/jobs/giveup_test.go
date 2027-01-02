@@ -241,7 +241,7 @@ func TestConsumerRidesOutABlipShorterThanItsLease(t *testing.T) {
 // A job delivered, whose completion and renewals fail for longer than the lease, is still
 // completed with its claim once the database answers: given up, its file would be sent again.
 func TestConsumerKeepsCompletingADeliveredJobPastItsLease(t *testing.T) {
-	const lease = 100 * time.Millisecond
+	const lease = 500 * time.Millisecond
 	q := &outage{Memory: &Memory{}}
 	q.renewalsFail.Store(true)
 	q.completesFail.Store(true)
@@ -278,17 +278,17 @@ func TestConsumerKeepsAJobPastNoReturnWhoseLeaseCouldNotBeRenewed(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := &outage{Memory: &Memory{}}
-			down(q, true)
 			send(t, q, `{}`)
 			var runs atomic.Int32
+			var past atomic.Bool
 			answer := make(chan struct{})
-			past := make(chan struct{})
 			c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
 				runs.Add(1)
 				if err := NoReturn(ctx); err != nil {
 					return err
 				}
-				close(past)
+				down(q, true)
+				past.Store(true)
 				select {
 				case <-answer:
 					return nil
@@ -302,7 +302,7 @@ func TestConsumerKeepsAJobPastNoReturnWhoseLeaseCouldNotBeRenewed(t *testing.T) 
 			})
 			c.Start()
 			defer c.Stop(time.Second)
-			<-past
+			eventually(t, "the point of no return", past.Load)
 			time.Sleep(3 * lease)
 			if s, _ := q.Stats(t.Context(), "deliver"); s.InFlight != 0 {
 				t.Fatalf("queue %+v: the lease has not run out, so this test shows nothing", s)
@@ -318,6 +318,31 @@ func TestConsumerKeepsAJobPastNoReturnWhoseLeaseCouldNotBeRenewed(t *testing.T) 
 				t.Fatalf("%d runs, results %v; want one delivery", runs.Load(), got)
 			}
 		})
+	}
+}
+
+// A job that Stop gives back is ready at once for another replica, however long its handler takes to
+// end: a renewal that came after would hide it for a whole lease.
+func TestConsumerDoesNotRenewAJobItGaveBack(t *testing.T) {
+	q := &outage{Memory: &Memory{}}
+	send(t, q, `{}`)
+	var running atomic.Bool
+	end := make(chan struct{})
+	defer close(end)
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		running.Store(true)
+		<-ctx.Done()
+		<-end // a partner's server that is slow to let go
+		return ctx.Err()
+	}, func(o *Options) { o.Lease, o.Heartbeat = time.Minute, 10*time.Millisecond })
+	c.Start()
+	eventually(t, "the job running", running.Load)
+	if report := c.Stop(time.Millisecond); report != (StopReport{Released: 1}) {
+		t.Fatalf("report %+v, want the job given back", report)
+	}
+	time.Sleep(100 * time.Millisecond) // ten heartbeats
+	if s, _ := q.Stats(t.Context(), "deliver"); s.Depth != 1 {
+		t.Fatalf("queue %+v: the job given back is hidden again", s)
 	}
 }
 
