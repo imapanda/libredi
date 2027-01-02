@@ -163,7 +163,11 @@ export function ExpressionEditor({
           autoComplete="off"
           rows={Math.min(12, Math.max(2, value.split("\n").length + 1))}
           aria-invalid={problem === null ? "false" : "true"}
-          aria-describedby={complete === undefined ? `${id}-status` : `${id}-status ${id}-keys`}
+          aria-describedby={[
+            `${id}-status`,
+            ...(problem === null && findings.length > 0 ? [`${id}-findings`] : []),
+            ...(complete === undefined ? [] : [`${id}-keys`]),
+          ].join(" ")}
           onChange={(event) => {
             onChange(event.target.value);
             ask(event.target.value, event.target.selectionStart, false);
@@ -225,17 +229,25 @@ export function ExpressionEditor({
                 message: problem.message,
               })}
       </p>
-      {problem === null && <FindingLines value={value} findings={findings} />}
+      {problem === null && <FindingLines id={`${id}-findings`} value={value} findings={findings} />}
     </div>
   );
 }
 
 /** What the lint found in an expression, each with where it is. */
-function FindingLines({ value, findings }: { value: string; findings: readonly Finding[] }) {
+function FindingLines({
+  id,
+  value,
+  findings,
+}: {
+  id: string;
+  value: string;
+  findings: readonly Finding[];
+}) {
   const mt = useMappingsText();
   if (findings.length === 0) return null;
   return (
-    <ul className="findings" aria-label={mt("mappings.findings.label")}>
+    <ul id={id} className="findings" aria-label={mt("mappings.findings.label")}>
       {findings.map(({ rule, message, position }) => {
         const where = position === null ? undefined : lineAndColumn(value, position - 1);
         return (

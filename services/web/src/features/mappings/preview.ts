@@ -19,8 +19,8 @@ export type PreviewResult =
 
 export interface PreviewRunner {
   run(mapping: Mapping, input: unknown): Promise<PreviewResult>;
-  /** What is probably wrong in the mapping; nothing when it cannot be told in time. */
-  lint(mapping: Mapping): Promise<readonly Finding[]>;
+  /** What is probably wrong in the mapping; undefined when it cannot be told in time. */
+  lint(mapping: Mapping): Promise<readonly Finding[] | undefined>;
   close(): void;
 }
 
@@ -77,7 +77,12 @@ const HARD_LIMIT_MS = 3000;
 /** What a worker that was stopped leaves without an answer. */
 type Stopped = { readonly stopped: string };
 
-function workerRunner(): PreviewRunner {
+type Asked =
+  | { readonly type: "run"; readonly mapping: Mapping; readonly input: unknown }
+  | { readonly type: "lint"; readonly mapping: Mapping };
+
+/** One worker, which answers in the order it is asked, and is replaced when it takes too long. */
+function lane() {
   let worker: Worker | undefined;
   let next = 0;
   const pending = new Map<number, (answer: PreviewAnswer | Stopped) => void>();
@@ -85,51 +90,55 @@ function workerRunner(): PreviewRunner {
     const created = new Worker(new URL("./preview.worker.ts", import.meta.url), { type: "module" });
     created.addEventListener("message", (event: MessageEvent<PreviewAnswer>) => {
       pending.get(event.data.id)?.(event.data);
-      pending.delete(event.data.id);
     });
     return created;
   };
-  const ask = (
-    request:
-      | { readonly type: "run"; readonly mapping: Mapping; readonly input: unknown }
-      | { readonly type: "lint"; readonly mapping: Mapping },
-  ): Promise<PreviewAnswer | Stopped> => {
-    worker ??= start();
-    const id = next++;
-    const current = worker;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (!pending.has(id)) return;
-        pending.delete(id);
-        current.terminate();
-        if (worker === current) worker = undefined;
-        for (const [other, answer] of pending) {
-          answer({ stopped: "The preview was stopped." });
-          pending.delete(other);
-        }
-        resolve({ stopped: `The document took longer than ${HARD_LIMIT_MS} ms.` });
-      }, HARD_LIMIT_MS);
-      pending.set(id, (answer) => {
-        clearTimeout(timer);
-        resolve(answer);
-      });
-      current.postMessage({ ...request, id } satisfies PreviewRequest);
-    });
+  const stop = (why: string) => {
+    worker?.terminate();
+    worker = undefined;
+    for (const answer of [...pending.values()]) answer({ stopped: why });
   };
   return {
+    ask: (asked: Asked): Promise<PreviewAnswer | Stopped> => {
+      worker ??= start();
+      const id = next++;
+      const current = worker;
+      return new Promise((resolve) => {
+        const settle = (answer: PreviewAnswer | Stopped) => {
+          clearTimeout(timer);
+          pending.delete(id);
+          resolve(answer);
+        };
+        const timer = setTimeout(() => {
+          settle({ stopped: `The document took longer than ${HARD_LIMIT_MS} ms.` });
+          stop("The preview was stopped.");
+        }, HARD_LIMIT_MS);
+        pending.set(id, settle);
+        current.postMessage({ ...asked, id } satisfies PreviewRequest);
+      });
+    },
+    close: () => stop("The preview is closed."),
+  };
+}
+
+function workerRunner(): PreviewRunner {
+  // Two workers: a lint that takes its time never stops the preview someone is looking at.
+  const runs = lane();
+  const lints = lane();
+  return {
     async run(mapping, input) {
-      const answer = await ask({ type: "run", mapping, input });
+      const answer = await runs.ask({ type: "run", mapping, input });
       if ("result" in answer) return answer.result;
       const message = "stopped" in answer ? answer.stopped : "The preview gave no result.";
       return { ok: false, error: { code: "TIMEOUT", message, field: null, position: null } };
     },
     async lint(mapping) {
-      const answer = await ask({ type: "lint", mapping });
-      return "findings" in answer ? answer.findings : [];
+      const answer = await lints.ask({ type: "lint", mapping });
+      return "findings" in answer ? answer.findings : undefined;
     },
     close() {
-      worker?.terminate();
-      worker = undefined;
+      runs.close();
+      lints.close();
     },
   };
 }

@@ -43,8 +43,10 @@ export const mappingsEn = {
   "mappings.confidence.medium": "Medium",
   "mappings.confidence.low": "Low",
   "mappings.edit": "Edit {field}",
-  "mappings.findings.count":
-    "Probable mistakes found: {count}. They stop nothing: each is under the field it is about.",
+  "mappings.findings.count": "Probable mistakes: {count}.",
+  "mappings.findings.hint":
+    "They stop nothing. Those of a field are under it, and the others just below.",
+  "mappings.findings.labelOf": "Probable mistakes of {field}",
   "mappings.findings.label": "Probable mistakes",
   "mappings.findings.at": "Line {line}, column {column}:",
   "mappings.editor.title": "Field {field}",

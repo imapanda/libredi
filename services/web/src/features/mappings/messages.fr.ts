@@ -36,8 +36,10 @@ export const mappingsFr: MappingsMessages = {
   "mappings.confidence.medium": "Moyenne",
   "mappings.confidence.low": "Faible",
   "mappings.edit": "Modifier {field}",
-  "mappings.findings.count":
-    "Erreurs probables trouvées\u00A0: {count}. Elles n’empêchent rien\u00A0: chacune est sous le champ qu’elle concerne.",
+  "mappings.findings.count": "Erreurs probables\u00A0: {count}.",
+  "mappings.findings.hint":
+    "Elles n’empêchent rien. Celles d’un champ sont sous lui, les autres juste au-dessous.",
+  "mappings.findings.labelOf": "Erreurs probables de {field}",
   "mappings.findings.label": "Erreurs probables",
   "mappings.findings.at": "Ligne {line}, colonne {column}\u00A0:",
   "mappings.editor.title": "Champ {field}",

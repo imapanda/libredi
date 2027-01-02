@@ -74,19 +74,24 @@ export function MappingEditorPage({
   const row = rows.find((candidate) => candidate.key === selected);
   const [found, setFound] = useState<readonly Finding[]>([]);
   useEffect(() => {
-    if (mapping === undefined) return;
+    // One that does not follow the contract is not read: what is wrong with it is said already.
+    if (mapping === undefined || problems.length > 0) return;
     let current = true;
     // After a pause longer than that of the preview, which answers what was just typed.
     const timer = setTimeout(() => {
-      void runner.lint(mapping).then((findings) => {
-        if (current) setFound(findings);
-      });
+      runner.lint(mapping).then(
+        (findings) => {
+          if (current && findings !== undefined) setFound(findings);
+        },
+        // It is a help: without it, the editor is as it was.
+        () => {},
+      );
     }, LINT_AFTER_MS);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [mapping, runner]);
+  }, [mapping, problems, runner]);
   // What was found in an expression says nothing of the one that replaced it.
   const findings = useMemo(() => {
     const expressions = new Map(rows.map((one) => [one.key, one.expression ?? one.forEach]));
@@ -131,6 +136,7 @@ export function MappingEditorPage({
     if (!mayDiscard()) return;
     setSelected(undefined);
     setUnfinished(new Map());
+    setFound([]);
     setOpen({ name, document: parsed.document, changed: false });
   };
   const change = (next: (document: Document) => Document) =>
@@ -234,7 +240,11 @@ export function MappingEditorPage({
               <p>{mt("mappings.findings.count", { count: findings.length })}</p>
             )}
           </div>
-          <FindingList findings={findings.filter(({ field }) => field === null)} />
+          {findings.length > 0 && <p className="hint">{mt("mappings.findings.hint")}</p>}
+          <FindingList
+            label={mt("mappings.findings.label")}
+            findings={findings.filter(({ field }) => field === null)}
+          />
           <div className="mapping-columns">
             <div>
               <FieldTable

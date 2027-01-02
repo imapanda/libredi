@@ -16,7 +16,7 @@ import { fakeApi } from "../../test-api.ts";
 import { findingsOf } from "./lint.ts";
 import { MappingEditorPage } from "./MappingEditorPage.tsx";
 import { mappingsFr } from "./messages.fr.ts";
-import { runInPlace } from "./preview.ts";
+import { type PreviewRunner, runInPlace } from "./preview.ts";
 import type { MappingFile, MappingStore } from "./store.ts";
 
 const example = readFileSync(
@@ -38,7 +38,7 @@ function fakeStore(file?: MappingFile) {
 function renderPage(
   store: MappingStore = fakeStore().store,
   language: "en" | "fr" = "en",
-  lint = findingsOf,
+  lint: PreviewRunner["lint"] = findingsOf,
 ) {
   const user = userEvent.setup();
   render(
@@ -219,7 +219,7 @@ describe("the probable mistakes of a mapping (#856)", () => {
     await user.click(screen.getByRole("button", { name: "Open the example" }));
     await waitFor(() => expect(lint).toHaveBeenCalledOnce());
     await expect(lint.mock.results[0]?.value).resolves.toEqual([]);
-    expect(screen.queryByText(/^Probable mistakes found/)).toBeNull();
+    expect(screen.queryByText(/^Probable mistakes: /)).toBeNull();
   });
 
   it("shows each under its field and at its place, and drops it once it is changed", async () => {
@@ -228,7 +228,7 @@ describe("the probable mistakes of a mapping (#856)", () => {
       .replace("product.gtin", "product.gtni");
     const user = renderPage(fakeStore({ name: "m.mapping.yaml", text }).store);
     await user.click(await screen.findByRole("button", { name: "Open a mapping file" }));
-    expect(await screen.findByText(/^Probable mistakes found: 2\./)).toBeTruthy();
+    expect(await screen.findByText("Probable mistakes: 2.")).toBeTruthy();
     const QUANTITY = /There is no valeu .*Did you mean value\?/;
     expect(list("rows.quantity").getByText(QUANTITY)).toBeTruthy();
     expect(list("rows.gtin").getByText(/Did you mean gtin\?/)).toBeTruthy();
@@ -244,15 +244,33 @@ describe("the probable mistakes of a mapping (#856)", () => {
     await user.clear(editor.getByRole("textbox", { name: "JSONata expression" }));
     await user.type(editor.getByRole("textbox", { name: "JSONata expression" }), "quantity.value");
     expect(screen.queryByText(QUANTITY)).toBeNull();
-    expect(await screen.findByText(/^Probable mistakes found: 1\./)).toBeTruthy();
+    expect(await screen.findByText("Probable mistakes: 1.")).toBeTruthy();
   }, 20_000);
 
   it("says of a mapping as a whole what is about no field", async () => {
     const text = example.replace("lookups:\n", "lookups:\n  unread:\n    A: B\n");
     const user = renderPage(fakeStore({ name: "m.mapping.yaml", text }).store);
     await user.click(await screen.findByRole("button", { name: "Open a mapping file" }));
-    await screen.findByText(/^Probable mistakes found: 1\./);
+    await screen.findByText("Probable mistakes: 1.");
     expect(screen.getByRole("list", { name: "Probable mistakes" }).textContent).toContain("unread");
+    // Nothing of it stays with another mapping, nor is a wrong document read.
+    await user.click(screen.getByRole("button", { name: "Open the example" }));
+    expect(screen.queryByText("Probable mistakes: 1.")).toBeNull();
+  });
+
+  it("keeps the editor as it was when it fails, and does not read a wrong document", async () => {
+    const lint = vi.fn(async () => {
+      throw new TypeError("a bug of the lint");
+    });
+    const wrong = example.replace("lookups:\n", "lookups: text\nwas:\n");
+    const user = renderPage(fakeStore({ name: "m.mapping.yaml", text: wrong }).store, "en", lint);
+    await openExample(user);
+    await waitFor(() => expect(lint).toHaveBeenCalledOnce());
+    await user.click(screen.getByRole("button", { name: "Open a mapping file" }));
+    await screen.findByText("File: m.mapping.yaml");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(lint).toHaveBeenCalledOnce();
+    expect(screen.queryByText(/^Probable mistakes: /)).toBeNull();
   });
 });
 

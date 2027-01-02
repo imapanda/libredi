@@ -45,10 +45,13 @@ export function FieldTable({
   const mt = useMappingsText();
   const filterId = FILTER_ID;
   const [onlyLow, setOnlyLow] = useState(false);
-  const byField = useMemo(
-    () => Map.groupBy(findings, ({ field }) => field ?? undefined),
-    [findings],
-  );
+  const byField = useMemo(() => {
+    const map = new Map<string | null, Finding[]>();
+    for (const finding of findings) {
+      map.set(finding.field, [...(map.get(finding.field) ?? []), finding]);
+    }
+    return map;
+  }, [findings]);
   const shown = onlyLow ? rows.filter((row) => row.confidence === "low") : rows;
   return (
     <section aria-labelledby={`${filterId}-title`}>
@@ -103,7 +106,10 @@ export function FieldTable({
                   ) : (
                     mt("mappings.kind.group")
                   )}
-                  <FindingList findings={byField.get(row.key) ?? []} />
+                  <FindingList
+                    label={mt("mappings.findings.labelOf", { field: row.key })}
+                    findings={byField.get(row.key) ?? []}
+                  />
                 </td>
                 <td>
                   {row.confidence === undefined ? (
@@ -136,11 +142,10 @@ export function FieldTable({
 }
 
 /** What the lint found, in its own words, which are English. */
-export function FindingList({ findings }: { findings: readonly Finding[] }) {
-  const mt = useMappingsText();
+export function FindingList({ label, findings }: { label: string; findings: readonly Finding[] }) {
   if (findings.length === 0) return null;
   return (
-    <ul className="findings" aria-label={mt("mappings.findings.label")}>
+    <ul className="findings" aria-label={label}>
       {findings.map(({ rule, field, message, position }) => (
         <li key={`${rule}-${field}-${position}-${message}`} lang="en">
           {message}
