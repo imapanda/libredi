@@ -83,7 +83,7 @@ describe("replaying several messages from the list", () => {
         environment: "test",
         key: expect.stringMatching(/^bulk-[0-9a-f-]{36}$/),
         body: {
-          deliverAgain: true,
+          deliverAgain: [delivered],
           messageIds: [delivered, failed],
           mappings: [{ mappingId: "7", version: 2 }],
           reason: "mapping fixed",
@@ -149,7 +149,7 @@ describe("replaying several messages from the list", () => {
     await screen.findByText(/Replayed: 1\..*Refused: 0\./);
     expect(api.bulkReplays.map(({ body }) => body)).toEqual([
       { messageIds: [failed] },
-      { messageIds: [failed], deliverAgain: true },
+      { messageIds: [failed], deliverAgain: [failed] },
     ]);
   });
 

@@ -103,7 +103,7 @@ describe("a flow stored with a test indicator by an earlier version (#604)", () 
       settings: { envelope: { ...outboundEnvelope, test: true }, fileNames: "per-message" },
     });
     await service.updateFlow("test", flow.id, { name: "Renamed" });
-    const { flow: promoted } = await service.promoteFlow("test", flow.id);
+    const { flow: promoted } = await promote(service, flow.id);
     expect(promoted).toMatchObject({ name: "Renamed", environment: "production" });
     expect(promoted.settings).toEqual({ envelope: outboundEnvelope, fileNames: "per-message" });
   });
@@ -730,7 +730,7 @@ export function describeConfigurationService(
           service.updateFlow("test", flow.id, { settings: { overrides: value } }),
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
-      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
+      expect((await promote(service, flow.id)).flow.settings).toEqual({ overrides });
     });
 
     it("refuses a way to name files that the worker does not know (#608)", async () => {

@@ -842,7 +842,7 @@ export function registerMessageRoutes(
               details: {
                 versions,
                 reason: reason ?? null,
-                ...(deliverAgain === true ? { deliverAgain: true } : {}),
+                ...(deliverAgain === undefined ? {} : { deliverAgain }),
                 messageIds: ids,
                 ...details,
               },
@@ -863,7 +863,7 @@ export function registerMessageRoutes(
               id,
               mappings,
               reason,
-              deliverAgain,
+              deliverAgain: deliverAgain?.includes(id),
               idempotencyKey: `${key}:${id}`,
             });
             items.push({
