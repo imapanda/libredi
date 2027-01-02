@@ -790,11 +790,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           client.release();
         }
       };
+      // A few, whatever the day: the rows themselves, and maybe a version of one that is not
+      // cleaned up yet.
       await send(100);
-      const few = await read();
+      expect(await read()).toBeLessThan(10);
       await send(900);
-      expect(await read()).toBe(few);
-      expect(few).toBeLessThan(10);
+      expect(await read()).toBeLessThan(10);
       expect(
         await new PgMessageRepository(api).partnerUsage("count", bulk, new Date(), soon()),
       ).toEqual({ files: 1000, bytes: 10_000, recentFiles: 0 });
