@@ -40,6 +40,7 @@ export const INVARIANTS = [
   "delivered-means-arrived",
   "one-message-per-file",
   "settles",
+  "recovers",
   "processed-once",
   "erp-gets-each-order",
   "partner-gets-each-interchange",
@@ -60,6 +61,12 @@ const OF_CONNECTIONS = /Connection terminated|the connection is closed/;
 /** What `@libredi/queue` says of a job that outlasted its lease or its time. */
 const OF_LEASES = /^(JobTimeoutError|JobTooLongError|LeaseLostError)\b/;
 
+/**
+ * How long a message takes with no fault, or the lease of a worker that died: 60 s, a retry, and the
+ * lease of the connectors.
+ */
+const RECOVERS_WITHIN_MS = 120_000;
+
 /** The states where something is still to be done by a job. */
 const IN_PROGRESS = new Set(["received", "parsed", "validated", "mapped"]);
 
@@ -69,6 +76,8 @@ export class Invariants {
   readonly #workload: Workload;
   /** When each message was recorded, in ms of the run. */
   readonly #recorded = new Map<string, number>();
+  /** The messages with a delivery that was given up: a person sends it again, when they can. */
+  readonly #givenUp = new Set<string>();
   /** The files the worker handed to the connectors. */
   readonly #handed = new Set<string>();
 
@@ -106,6 +115,7 @@ export class Invariants {
         touched.add(change.key);
         const before = change.before as MessageRow | undefined;
         if (before === undefined) this.#recorded.set(change.key, this.#simulation.now);
+        this.#checkTime(before, change.after as MessageRow);
         this.#checkMoves(before?.state, change.after as MessageRow, moves);
       }
       if (change.table.startsWith("pgmq.q_")) {
@@ -113,6 +123,10 @@ export class Invariants {
         // A job read or put off is still there: only one that came or went counts.
         const moved = change.after === undefined || change.before === undefined;
         if (moved && job.messageId !== undefined) touched.add(job.messageId);
+        if (change.table === jobsOf(deadLetterQueue(DELIVER_QUEUE)).name) {
+          const { message } = (change.after ?? change.before) as { message: { message: Job } };
+          this.#givenUp.add(message.message.messageId ?? "");
+        }
         const sent = change.before === undefined && session.startsWith("worker-");
         if (sent && change.table === jobsOf(DELIVER_QUEUE).name) this.#checkHandedOnce(job);
       }
@@ -122,6 +136,27 @@ export class Invariants {
       this.#violate("lifecycle", `message ${move.messageId} moved from ${move.from} to ${move.to}`);
     }
     for (const id of touched) this.#checkOrphan(id);
+  }
+
+  /**
+   * A message goes on by itself: it ends two minutes after its receipt at most; or after the last
+   * fault, and as long again as it had waited by then, since each retry waits twice as long as the
+   * one before. A job waits as long as the clock of the database went back.
+   */
+  #checkTime(before: MessageRow | undefined, message: MessageRow): void {
+    const started = before === undefined || IN_PROGRESS.has(before.state);
+    if (!started || IN_PROGRESS.has(message.state) || this.#givenUp.has(message.id)) return;
+    const { now, disturbedUntil, faults } = this.#simulation;
+    const recorded = this.#recorded.get(message.id) ?? now;
+    const disturbed = Math.max(0, Math.min(now, disturbedUntil) - recorded);
+    const back = faults.struck
+      .filter(({ kind }) => kind === "database-clock")
+      .reduce((sum, { ms }) => sum + Math.abs(ms), 0);
+    const waited = now - recorded - disturbed;
+    if (waited <= RECOVERS_WITHIN_MS + disturbed + back) return;
+    const after = disturbed > 0 ? "the last fault" : "its receipt";
+    const text = `message ${message.id} is ${message.state} ${Math.round(waited / 1000)} s after ${after}`;
+    this.#violate("recovers", text);
   }
 
   /** The worker hands each file to the connectors once. A person may send a dead letter again. */

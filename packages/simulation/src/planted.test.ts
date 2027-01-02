@@ -121,6 +121,19 @@ const BUGS: Record<Invariant, Bug> = {
         return result;
       }),
   },
+  recovers: {
+    bug: "a job is hidden for an hour once it is read, so that one left by a worker that dies waits",
+    plant: (world) =>
+      planted(world, /FROM pgmq\.read/, async (usual, tx, [queue]) => {
+        const result = await usual();
+        for (const { msg_id } of result.rows) {
+          const of = jobsOf(String(queue));
+          const job = tx.get(of, String(msg_id)) as JobRow;
+          tx.put(of, String(msg_id), { ...job, visibleAt: job.visibleAt + 3_600_000 });
+        }
+        return result;
+      }),
+  },
   "processed-once": {
     bug: "an interchange received already is not recognised in another file",
     plant: (world) =>

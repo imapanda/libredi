@@ -69,6 +69,7 @@ what a paused process still does.
 | `delivered-means-arrived` | A message is `delivered` only once all its files are at their destination | each commit |
 | `no-unexpected-error` | Every error a service meets comes from a fault of the run, or from two transactions that met: no other is hidden by a retry or a restart | each error |
 | `settles` | Everything comes to an end: no file left, no job left | end |
+| `recovers` | A message goes on by itself: it ends within two minutes of its receipt; or, after a fault, within two minutes and as long again as it had waited by then, as each retry waits twice as long as the one before | each commit |
 | `one-message-per-file` | Each file given to Libredi is one message, whatever its sender was answered, and none replaces another; one more, a duplicate, only when a sweep could not learn that the hook had recorded it | end |
 | `processed-once` | Of the copies of a file, and of an interchange, one is processed and the others are its duplicates; each ends as it must, and a damaged file fails for its damage | end |
 | `erp-gets-each-order` | The ERP gets each order of a valid file under one name, and nothing of the others | end |
@@ -113,6 +114,8 @@ that name.
   which gives the delivery up at once ([#808](https://github.com/imapanda/libredi/issues/808)).
 - **Messages are few and small**: seven files at most in a run. It says nothing of speed, memory or
   volume.
+- **A clock of the database that goes back hides the jobs** sent before it did, for as long as it
+  went back: pgmq compares times of that clock. `recovers` allows for it.
 - **The faults are those of the list.** A disk that loses what it said it wrote, a network that
   hides a dead peer for hours or a restored backup are not among them.
 

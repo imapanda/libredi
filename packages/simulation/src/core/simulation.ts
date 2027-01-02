@@ -127,6 +127,9 @@ const OF_A_REFUSAL: readonly FaultKind[] = ["refused", "outage"];
 /** The faults that strike the process that calls. */
 const OF_THE_CALLER = new Set<FaultKind>(["crash", "crash-after", "pause", "stop", "clock"]);
 
+/** The faults that go on for a while. */
+const LASTING = new Set<FaultKind>(["slow", "pause", "outage"]);
+
 /** How long after a fault its consequences may go on: the retries of a push, a lease, a restart. */
 const AFTERMATH_MS = 60_000;
 
@@ -152,6 +155,7 @@ export class Simulation {
   readonly #clocks = new Map<string, number>();
   /** Until when each of the other sides refuses everything. */
   readonly #outages = new Map<string, number>();
+  #disturbedUntil = 0;
   readonly #random: () => number;
   /** The errors the faults of the run gave to the code under test. */
   readonly #injected = new Set<string>();
@@ -178,6 +182,11 @@ export class Simulation {
     const error = new HarnessError("no process is running this code");
     this.break(error);
     throw error;
+  }
+
+  /** When the last fault so far ended, or will, in ms of the run; 0 before any. */
+  get disturbedUntil(): number {
+    return this.#disturbedUntil;
   }
 
   count(what: string, by = 1): void {
@@ -320,6 +329,8 @@ export class Simulation {
     if (fault !== undefined) {
       // What a fault puts off happens later, and has consequences of its own.
       this.#quietFrom = Math.max(this.#quietFrom, this.now + Math.max(0, fault.ms) + AFTERMATH_MS);
+      const lasts = LASTING.has(fault.kind) ? fault.ms : 0;
+      this.#disturbedUntil = Math.max(this.#disturbedUntil, this.now + lasts);
     }
     if (fault?.kind === "crash") {
       this.after(0, () => caller.kill());
