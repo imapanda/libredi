@@ -62,6 +62,9 @@ const SOME_ID = "00000000-0000-7000-8000-000000000000";
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** An electronic invoice has the name its writer gives: its flow's `outputName` is not read. */
+const namesItsFiles = (format: unknown) => isObject(format) && format["format"] === "einvoice";
+
 /**
  * Why the files an inbound flow writes for the ERP could never be delivered, as a sentence that
  * names the setting and the rule, or undefined when they can: the names of the files of its CSV or
@@ -79,7 +82,7 @@ export function flowFileNamesProblem(
         names.push([`settings.format.files[${index}].name`, file["name"]]);
       }
     }
-  } else if (typeof outputName === "string") {
+  } else if (typeof outputName === "string" && !namesItsFiles(format)) {
     names.push(["settings.outputName", outputName]); // without one, the worker's own, output.json
   }
   for (const [where, name] of names) {

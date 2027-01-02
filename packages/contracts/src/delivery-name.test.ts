@@ -93,6 +93,10 @@ describe("the files of an inbound flow (#637)", () => {
     ["an outputName that is not a text, which the worker leaves out", { outputName: null }],
     ["an outputName the format does not use", { ...csv("orders.csv"), outputName: "a:b" }],
     ["settings of another shape, for other checks", { format: "csv" }],
+    [
+      "an outputName that an e-invoice does not read",
+      { format: { format: "einvoice" }, outputName: "a:b" },
+    ],
     ["files of another shape", { format: { format: "csv", files: [null, { name: 4 }] } }],
   ])("are taken: %s", (_label, settings) => {
     expect(flowFileNamesProblem(settings)).toBeUndefined();
