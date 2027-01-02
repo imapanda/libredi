@@ -13,7 +13,7 @@ on a copy of the machine.
 
 ### Upgrade notes
 
-Migrations 0022 to 0037 run at the start, all in one transaction (#773). If one fails, none is applied,
+Migrations 0022 to 0038 run at the start, all in one transaction (#773). If one fails, none is applied,
 and rc.1 can be started again on the same database. Once they are applied, going back is a restore of the
 backup that the upgrade takes ([rolling back](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#rolling-back)). The services are stopped meanwhile:
 an upgrade one service at a time is not supported.
@@ -65,6 +65,8 @@ an upgrade one service at a time is not supported.
 7. **If a partner sends more than 120 files a minute, or 20,000 files or 10 GiB a day**, raise its limits
    in `.env` first (`LIBREDI_PARTNER_FILES_PER_MINUTE` and the others), or a part of its files waits (#398)
    ([limits](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/operations.md#what-a-partner-may-send)).
+   An ERP file now holds 10,000 documents at most, as a partner's file does (`TOO_MANY_DOCUMENTS`): have the
+   ERP write several (#817).
 8. **If programs of yours call the api**, these changes stop one written for rc.1:
    - `POST /messages` needs `partnerId` (#480), and a replay needs an `Idempotency-Key`: 400 without;
    - in production, only an administrator's token sends a file as a partner (`POST /messages`, or
@@ -155,6 +157,10 @@ sh install.sh --upgrade --version v1.0.0-rc.2 --dir ~/libredi \
    ([upgrades](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/upgrades.md#mapping-documents-as-written-migration-0033)).
 4. **The alert settings** can now be saved in the console (#576). Until you save those of an environment,
    its entry in `config/alerts/alerts.json` still applies; once saved, they replace it.
+   If Prometheus reads your installation, take the new rules of `infra/observability`; in dashboards of your
+   own, the counters of the files of the connectors have a label `environment` more, and
+   `libredi_message_oldest_in_progress_seconds` a label `state` (#823)
+   ([monitoring](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/monitoring.md)).
 5. Run `scripts/check-go-live.sh`, and send a test file through a test flow.
 
 ### Known limitations
@@ -203,6 +209,11 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** the rules a partner changes in a directory apply to its real traffic (#836)
 * **db:** an upgrade is applied whole or not at all, with the services stopped (#773)
 * **db:** lint the migrations for what would hurt an installation with data (#770)
+* **mapping:** receiving advices and order changes, each with its canonical document and its flows both ways (#740)
+* **mcp:** a tool for every operation an assistant may use, and the api refuses its changes of production (#722)
+* **ops:** an alert for each way a partner's files can stop, one message per incident, and none on a normal day (#823)
+* **ops:** an installation runs only signed images, by digest, and what builds them is pinned (#763)
+* **worker:** a record of each acknowledgement, both ways, and a person told when ours does not reach the partner (#753)
 
 #### Bug fixes
 
@@ -245,11 +256,13 @@ Two changes need a hand, above: **connectors**, a DKIM or DMARC pass is required
 * **worker:** acknowledgements apply in any order, each interchange is answered once, and file names are unique (#798)
 * **worker:** only the test environment marks what it sends as a test, and a file name no one can receive is refused first (#800)
 * **erp-formats:** guard csv values after every separator, and refuse line breaks in fixed width (#741)
+* **archive:** an acknowledged file survives a power cut, and a failing disk is never a missing file (#751)
 * **edifact:** bound what one file can make the engine hold and compute (#814)
 * **infra:** the proxy passes over a stopped replica, and leaves none out for requests its clients did not finish (#901)
 
 #### Performance
 
+* process a file of 10,000 messages in bounded jobs and memory, and read erp files in linear time (#817)
 * **ops:** restore.sh links the archive objects into place in one pass, and the backup key pair is made without Compose (#525)
 * read archived files into buffers of their size, and measure the stored flows and the translator alone (#561)
 
