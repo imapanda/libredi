@@ -2,9 +2,9 @@
 # then the restore drill (e2e/restore-drill.sh): back up, destroy every volume, restore, compare.
 # A second job, on a stack of its own, puts a partner in place through the MCP server alone
 # (e2e/assistant.sh).
-# Not required to merge: it builds every image and runs the whole chain, about twelve minutes, so
-# it runs on a pull request only when the backup scripts or the drill change (the minutes of the CI
-# are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
+# Not required to merge: it builds every image and runs the whole chain, about fifteen minutes, so
+# it runs on a pull request only when the suite itself, the backup scripts or the drill change (the
+# minutes of the CI are limited). Its report goes to the summary of the job. See docs/ci-cd.md.
 name: E2E
 
 on:
@@ -22,7 +22,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/e2e.yml"
-      - "e2e/restore-drill.sh"
+      - "e2e/**"
+      - "scripts/e2e-compose.sh"
       - "scripts/backup.sh"
       - "scripts/restore.sh"
       - "scripts/verify-backup.sh"
@@ -71,6 +72,7 @@ jobs:
             echo "## End to end"
             echo
             if grep -q '^OK: #115' e2e.log; then echo "#114 and #115 pass."; else echo "**The run failed**: see the log below and the job's output."; fi
+            if grep -q '^OK: the accounts match' e2e.log; then echo "The scenarios of the first production setup pass, and their accounts match."; fi
             if grep -q '^OK: #109' e2e.log; then echo "Three connectors replicas took each file once (#109)."; fi
             if grep -q '^OK: restore drill' e2e.log; then echo "The restore drill passes."; fi
             echo
