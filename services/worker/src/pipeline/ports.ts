@@ -292,6 +292,11 @@ export interface OutboundFlow {
    * partners whose interchanges go to one folder would write the same names (#608).
    */
   readonly fileNames?: "per-message";
+  /**
+   * Whether production applies a CONTRL marked as a test (UNB 0035) to what this flow sent (#919):
+   * for a partner that leaves the indicator on. By default it fails there: it answers a test.
+   */
+  readonly acceptTests?: boolean;
   /** The parties each message it writes must name (NAD), for this environment. */
   readonly parties?: readonly PartyExpectation[];
 }

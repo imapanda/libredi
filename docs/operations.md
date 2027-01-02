@@ -616,10 +616,13 @@ segment and what to do (#335); the codes and what to do are in
    format, envelope and endpoints) is the flow as it is when the replay runs. A message that is not
    a replay runs the versions its flow chains when each step runs.
 
-A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
-version missing, no ERP format or destination endpoint, a draft in production. The message says
-which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow.
+A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow or a disabled
+one, a mapping version missing, no ERP format or destination endpoint, a draft in production, a
+partner's rule that is not valid. The message says which. Fix the flow (import it again in test,
+then promote it), then replay the message: retrying the job would find the same flow. When it is
+the directory of the messages that is not installed, nothing is wrong with the flow: build it
+([install](install.md)), restart the worker, which reads the directories when it starts, then
+replay.
 
 ## Interchanges received again
 

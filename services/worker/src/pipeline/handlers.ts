@@ -191,6 +191,9 @@ function claimKey(text: string, most: number): string {
   return `#${BigInt(`0x${hash}`).toString(36).toUpperCase().slice(0, 13)}`;
 }
 
+/** The key of an interchange that names no recipient: no identifier, whose first character is not #. */
+const NO_RECIPIENT = "#";
+
 /** At most 20 characters of a value of a file, to quote it in an error among other words. */
 const quoted = (text: string): string => (text.length > 20 ? `${text.slice(0, 20)}\u2026` : text);
 
@@ -827,27 +830,33 @@ export function createPipeline(dependencies: PipelineDependencies) {
           id[0] === type && id[1] === version && id[2] === release && id[3] === agency,
       ),
     );
-    const keys = interchanges.map((interchange) => ({
+    // A partner's rules can let two kinds through that are not claimed (#921). One without a message
+    // holds nothing to process: claimed, it would make a duplicate of the order that comes next under
+    // its reference. One without a reference cannot be told from the next one.
+    const holding = interchanges.filter(
+      ({ messages, reference }) => messages.length > 0 && Boolean(reference),
+    );
+    if (!read || holding.length === 0) return null;
+    const keys = holding.map((interchange) => ({
       sender: claimKey(interchange.sender?.[0] ?? "", 35),
       senderQualifier: claimKey(interchange.sender?.[1] ?? "", QUALIFIER),
-      recipient: claimKey(interchange.recipient?.[0] ?? "", 35),
+      // Those rules can also let one go without a recipient: it is the partner's all the same.
+      recipient: claimKey(interchange.recipient?.[0] || NO_RECIPIENT, 35),
       recipientQualifier: claimKey(interchange.recipient?.[1] ?? "", QUALIFIER),
       reference: claimKey(interchange.reference ?? "", 14),
     }));
-    // A file that validated names its sender, its recipient and its reference: one that a partner's
-    // rules let go without them has no key to claim, and goes on unclaimed.
-    //
-    // The sender is this partner's alone: one that another partner could own too, through an
+    // The sender is this partner's alone: one without a sender was refused before, and one that another partner could own too, through an
     // identifier recorded without a qualifier, was refused before (SENDER_AMBIGUOUS). So its
     // references are claimed whatever the qualifier of the identifier that let it in (#847).
-    const claimable = keys.every((key) => key.sender && key.recipient && key.reference);
-    if (!read || !claimable) return null;
-    const repeated = await store.claimInterchanges(client, message.id, keys);
+    const repeated = (await store.claimInterchanges(client, message.id, keys)).map((repeat) => ({
+      ...repeat,
+      position: (holding[repeat.position - 1]?.index ?? 0) + 1,
+    }));
     const [first] = repeated;
     if (first === undefined) return null;
     const positions = new Set(repeated.map((repeat) => repeat.position));
     const duplicate =
-      repeated.length === interchanges.length &&
+      repeated.length === holding.length &&
       repeated.every((repeat) => repeat.originalMessageId !== message.id);
     if (duplicate) {
       await moved(client, message.id, "received", "duplicate", {
@@ -916,6 +925,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
         error: validationError(unreadable, unreadable.length),
       });
       return "failed";
+    }
+    // The rules of a partner can let an interchange go without what the envelope must have, but not
+    // without a sender: nothing would say that it is the partner's (#921).
+    const anonymous = report.interchanges.find((interchange) => interchange.sender === null);
+    if (report.valid && anonymous !== undefined) {
+      await moved(client, message.id, "received", "failed", {
+        component,
+        error: {
+          code: "SENDER_NOT_PARTNER",
+          message: `Interchange ${anonymous.index + 1} of the file names no sender (UNB), so nothing says that it comes from the partner: the file is not processed, and gets no acknowledgement.`,
+        },
+      });
+      return "refused";
     }
     // A test is not an order: in production it goes no further, unless the flow takes them (#848).
     const test = report.interchanges.find((interchange) => interchange.testIndicator);
@@ -1004,8 +1026,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     if (documents.length === 0) {
-      // The validation refuses an interchange without messages (EMPTY_INTERCHANGE, #573): a guard,
-      // as the map step takes at least one document.
+      // The validation refuses an interchange without messages (EMPTY_INTERCHANGE, #573), unless the
+      // partner's rules let it: the map step takes at least one document.
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "EMPTY_INTERCHANGE", message: "The file holds no message." },
@@ -1302,6 +1324,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     return undefined;
   }
 
+  /** Whether the flow of each message takes a CONTRL marked as a test: none does by default. */
+  async function takesTests(client: SqlClient, sent: readonly StoredMessage[]): Promise<boolean> {
+    for (const flowId of new Set(sent.map((message) => message.flowId))) {
+      try {
+        if ((await flows.get(flowId, { client }))?.acceptTests !== true) return false;
+      } catch (error) {
+        // A flow that cannot run any more says nothing of its partner: the CONTRL waits for it.
+        if (!(error instanceof FlowNotConfigured)) throw error;
+        return false;
+      }
+    }
+    return sent.length > 0;
+  }
+
   /**
    * A CONTRL from a partner: matched with the interchanges sent to that partner (by reference and
    * parties), once its sender is known to be one of the partner's identifiers. An accepted one
@@ -1325,7 +1361,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     }
     // Read whole or not at all, as any file (#651): cut in the middle, it may still name an
     // interchange it accepts, and no longer the message of it that it rejects.
-    const damage = validate(bytes).issues.filter(
+    const report = validate(bytes, { summary: true });
+    const damage = report.issues.filter(
       (issue) =>
         issue.severity === "error" && (issue.layer === "tokenizer" || issue.layer === "envelope"),
     );
@@ -1430,6 +1467,22 @@ export function createPipeline(dependencies: PipelineDependencies) {
     );
     const bySent = new Map(awaiting.map((message) => [message.sent as SentInterchange, message]));
     const { correlations } = correlate(reading.acknowledgements, [...bySent.keys()]);
+    const test = report.interchanges.find((interchange) => interchange.testIndicator);
+    if (test !== undefined && !isTest(contrlMessage)) {
+      const answered = correlations.flatMap(({ sent }) =>
+        sent === null ? [] : [bySent.get(sent) as StoredMessage],
+      );
+      if (!(await takesTests(client, answered))) {
+        await moved(client, contrlMessage.id, "parsed", "failed", {
+          component,
+          error: {
+            code: "TEST_IN_PRODUCTION",
+            message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production, which sends none: the CONTRL is not applied. It most likely answers an interchange of the test environment, which can have the number of one of production: ask the partner to send the CONTRLs of its tests there. If it leaves the indicator on by mistake, set acceptTests in the settings of the flow that sends to it, and replay the CONTRL.`,
+          },
+        });
+        return;
+      }
+    }
     const problems: string[] = [];
     for (const correlation of correlations) {
       const { acknowledgement } = correlation;

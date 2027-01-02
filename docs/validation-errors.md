@@ -460,7 +460,7 @@ partner says which of them it uses.
 ## Refused before the checks
 
 The worker gives these codes to a file it refuses before it processes it. The message fails at
-`received` and nothing reads its documents.
+`received` or `parsed`, and nothing of the file is mapped.
 
 ### `SENDER_NOT_PARTNER`
 
@@ -471,7 +471,8 @@ its identification and qualifier) must be one of that partner's identifiers, in 
 the message. An identifier recorded without a qualifier takes any. The worker refuses the file when
 an interchange's sender is not one of them, when the partner has no identifiers, and when the file
 came from no partner. It sends no acknowledgement (CONTRL) for the file, and the audit log records
-the refusal (`message.sender-refused`).
+the refusal (`message.sender-refused`). An interchange that names no sender is refused too, even
+where the partner's rules let it through.
 
 Message: The sender of interchange 2 of the file (UNB) is not one of the identifiers of the partner
 it came from: the file is not processed, and gets no acknowledgement.
@@ -521,6 +522,12 @@ go-live, ask for it to be taken off, and for the file again: its CONTRL already 
 Meanwhile, `acceptTests: true` in the settings of the flow takes its files as real ones: set it in
 test, and promote the flow. Replay the message only if no new copy of it came, and tell the partner
 not to send one: a replay and a copy are two orders for the ERP.
+
+**A CONTRL marked as a test** fails the same way in production, and changes nothing. Production
+sends no test, so it answers an interchange of the test environment, whose control reference one of
+production can have too. Ask the partner to send the CONTRLs of its tests to the test environment.
+For a partner that marks all it sends, `acceptTests: true` in the settings of the flow that sends
+to it takes them; then replay the CONTRL.
 
 ### `MESSAGE_NOT_READ`
 
