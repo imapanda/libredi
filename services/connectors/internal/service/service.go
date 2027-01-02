@@ -465,7 +465,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			})
 		}
 		if e.Push != nil {
-			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: s.archive,
+			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
 				Retry: retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}} // the job retries too
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
@@ -520,7 +520,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			}
 		})
 	case KindSMTP:
-		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, s.archive)
+		snd, err := email.NewSender(e.SMTP.SMTPConfig, getenv, deliveries{s.archive})
 		if err != nil {
 			return err
 		}
@@ -616,29 +616,37 @@ func (s *Service) every(ctx context.Context, leases lease.Leaser, key, owner str
 	})
 }
 
-// open reads an archived file as it comes: a delivery never holds it whole. A file the archive
-// does not have will not come: its error is permanent.
+// open reads an archived file as it comes: a delivery never holds it whole.
 func (s *Service) open(ctx context.Context, ref string) (io.ReadCloser, error) {
-	r, err := s.archive.Get(ctx, archive.Ref(ref))
-	if errors.Is(err, archive.ErrNotFound) {
-		return nil, retry.Permanent(err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return corruptedIsPermanent{r}, nil
+	return deliveries{s.archive}.Get(ctx, archive.Ref(ref))
 }
 
-// corruptedIsPermanent marks the error of an archived file that no longer hashes to its
-// reference as permanent: reading it again would not change it.
-type corruptedIsPermanent struct{ io.ReadCloser }
+// deliveries is the archive as the deliveries read it: an error that reading again would not change
+// (a file the archive does not have, one that no longer hashes to its reference) is permanent, and
+// one of the archive itself is not.
+type deliveries struct{ archive.Archive }
 
-func (c corruptedIsPermanent) Read(p []byte) (int, error) {
-	n, err := c.ReadCloser.Read(p)
-	if errors.Is(err, archive.ErrCorrupted) {
-		err = retry.Permanent(err)
+func (d deliveries) Get(ctx context.Context, ref archive.Ref) (io.ReadCloser, error) {
+	r, err := d.Archive.Get(ctx, ref)
+	if err != nil {
+		return nil, lasting(err)
 	}
-	return n, err
+	return lastingErrors{r}, nil
+}
+
+type lastingErrors struct{ io.ReadCloser }
+
+func (l lastingErrors) Read(p []byte) (int, error) {
+	n, err := l.ReadCloser.Read(p)
+	return n, lasting(err)
+}
+
+// lasting marks an error of the archive as permanent when it is about the file.
+func lasting(err error) error {
+	if errors.Is(err, archive.ErrNotFound) || errors.Is(err, archive.ErrCorrupted) || errors.Is(err, archive.ErrInvalidRef) {
+		return retry.Permanent(err)
+	}
+	return err
 }
 
 // mail is the mail that delivers d through an smtp endpoint. The subject is the
@@ -661,11 +669,8 @@ func (s *Service) mail(ctx context.Context, e SMTPEndpoint, d Delivery) (email.M
 	if m.Subject == "" {
 		m.Subject = email.SubjectFromFileName(d.FileName)
 	}
-	r, err := s.archive.Get(ctx, archive.Ref(d.Ref))
+	r, err := s.open(ctx, d.Ref)
 	if err != nil {
-		if errors.Is(err, archive.ErrNotFound) {
-			return m, retry.Permanent(err)
-		}
 		return m, err
 	}
 	defer func() { _ = r.Close() }()
