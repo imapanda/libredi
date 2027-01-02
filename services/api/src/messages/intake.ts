@@ -43,6 +43,7 @@ import {
   fileTooLarge,
   type PartnerLimits,
 } from "./partner-limits.ts";
+import { PartnerTurns, type WhileWaiting } from "./turns.ts";
 import { uuidv7 } from "./uuid.ts";
 
 /** Largest file the intake accepts. EDI files are small; a larger file is most likely an error. */
@@ -62,6 +63,8 @@ export interface IntakeRequest {
    * the place of the request back meanwhile (admission.ts).
    */
   readonly whileReading?: (<T>(read: () => Promise<T>) => Promise<T>) | undefined;
+  /** Runs the wait for the partner's other files (turns.ts): without a place either. */
+  readonly whileWaiting?: WhileWaiting | undefined;
   /** W3C trace context of the request, carried by the job of the worker. */
   readonly traceparent?: string | undefined;
 }
@@ -75,6 +78,8 @@ export interface ArchivedIntakeRequest {
   readonly endpointId?: string | undefined;
   readonly partnerId?: string | undefined;
   readonly fileName?: string | undefined;
+  /** Runs the wait for the partner's other files (turns.ts), without a place (admission.ts). */
+  readonly whileWaiting?: WhileWaiting | undefined;
   readonly traceparent?: string | undefined;
 }
 
@@ -309,6 +314,7 @@ interface RecordedFile {
   readonly sha256: string;
   readonly size: number;
   readonly receivedAt: Date;
+  readonly whileWaiting?: WhileWaiting | undefined;
   /**
    * Run in the unit of work, right after the record: from then on, the record holds back any
    * removal of the bytes by retention (packages/db 0021), so they must be in the archive now.
@@ -330,6 +336,7 @@ export class IntakeService {
   readonly #usage: UsageMeter | undefined;
   readonly #limits: PartnerLimits;
   readonly #unit: IntakeUnitOfWork;
+  readonly #turns = new PartnerTurns();
   readonly #now: () => Date;
 
   constructor(dependencies: IntakeDependencies = {}) {
@@ -599,8 +606,21 @@ export class IntakeService {
     });
   }
 
-  /** Records the message of archived bytes, as an original or as a duplicate of one. */
-  async #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+  /**
+   * Records the message of archived bytes, as an original or as a duplicate of one: one file of a
+   * partner at a time, those that wait holding no connection to the database (#776) and no place.
+   */
+  #recordOnce(file: RecordedFile): Promise<IntakeResult> {
+    return file.limited === undefined
+      ? this.#recordNow(file)
+      : this.#turns.run(
+          `${file.environment}/${file.limited.partnerId}`,
+          () => this.#recordNow(file),
+          file.whileWaiting,
+        );
+  }
+
+  async #recordNow(file: RecordedFile): Promise<IntakeResult> {
     const id = uuidv7(this.#now().getTime());
     try {
       return await this.#unit.run((ports) => this.#claimAndRecord(ports, id, file));

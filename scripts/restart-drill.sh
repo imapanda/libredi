@@ -6,18 +6,24 @@
 # docs/operations.md, "Stopping and starting", and e2e/restart-drill.mts.
 #
 #   scripts/restart-drill.sh            (LIBREDI_DRILL_FILES=240 LIBREDI_DRILL_ROUNDS=2 by default)
+#
+# scripts/overload-drill.sh runs e2e/overload-drill.mts on the same database.
 set -eu
+
+drill="${1:-restart}"
 
 cd "$(dirname "$0")/.."
 
-name="libredi-restart-drill-$$"
-image="libredi-postgres:restart-drill"
+name="libredi-$drill-drill-$$"
+image="libredi-postgres:drill"
 password=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 
 cleanup() {
   docker rm --force --volumes "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 docker build --quiet --tag "$image" infra/postgres >/dev/null
 docker run --detach --name "$name" \
@@ -34,4 +40,4 @@ done
 port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
 
 LIBREDI_DRILL_DATABASE_URL="postgres://libredi:$password@127.0.0.1:$port/libredi" \
-  node e2e/restart-drill.mts
+  node "e2e/$drill-drill.mts"

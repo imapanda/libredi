@@ -267,10 +267,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
         ).rows[0]?.held,
       );
     // Each consumer, listener and the scheduler connect at start: wait until they all have.
-    for (let i = 0; i < 50 && (await held()) < 10; i++)
-      await new Promise((r) => setTimeout(r, 100));
-    expect(await held()).toBeGreaterThanOrEqual(10);
-    expect(await held()).toBeLessThanOrEqual(12);
+    // All of them, idle or not, and no more: the next replica counts what this one may take. The
+    // connection that counted them ends once they are open.
+    await vi.waitFor(async () => expect(await held()).toBe(12), 10_000);
   });
 
   it("takes an ORDERS from its intake to delivered, through the flow the api stores", async () => {

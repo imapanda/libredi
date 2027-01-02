@@ -795,13 +795,13 @@ The section [PostgreSQL](operations.md#postgresql) of operations has the queries
 ### LibrediPostgresConnectionsNearLimit
 
 - **Means**: more than 95 % of the connections are used: PostgreSQL refuses the next sessions
-  (`53300`). A worker replica that starts restarts in a loop, the api's pool cannot grow (500s at
-  intake), a connector cannot poll.
+  (`53300`). A worker replica that starts stops, and starts again until there is room; the api's
+  pool cannot grow (500s at intake), a connector cannot poll.
 - **Confirm**: as for `LibrediPostgresConnectionsHigh`; the worker's start-up line
-  `PostgreSQL has fewer connections free than this replica takes`.
+  `PostgreSQL has no room for this replica`: it then stops, and starts again, without taking any.
 - **Do**: at once, scale a service down (`docker compose up -d --scale worker=<n>`), or end
   connections that are not given back (`pg_terminate_backend`). Then size the budget
-  ([connections](operations.md#connections)).
+  ([the connections of PostgreSQL](scaling.md#the-connections-of-postgresql)).
 - **Resolved when**: under 95 %; `LibrediPostgresConnectionsHigh` may still fire.
 
 ### LibrediPostgresLongTransaction
