@@ -144,7 +144,7 @@ request.
   their leases. Each order must be one message and one CSV, and the replicas' own counters, added
   up, must count each file received once and delivered once: a file two replicas polled would be
   counted twice, though the api records it once. PostgreSQL's advisory locks are sampled meanwhile:
-  none held by two sessions, and the leases moved between replicas.
+  none held by two sessions. The replicas share the deliveries.
 - **The restore drill** (`E2E_DRILL`, on unless unticked by hand): an encrypted, signed backup,
   every volume destroyed, a restore, the same data row for row and the same archive byte for byte,
   then a new order and despatch through the restored stack ([backup](backup.md#the-restore-drill)).
