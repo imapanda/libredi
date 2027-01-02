@@ -66,7 +66,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `get_message_history` | Read what happened to a message | **`id`**, `part`, `start`, `limit` |
 | `read_message_file` | Read the file of a message | **`id`**, `sha256`, `start` |
 | `message_statistics` | Count messages | **`environment`**, `days` |
-| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `mappings`, `reason`, `dry_run` |
+| `replay_messages` | Replay messages in test | **`messageIds`**, **`idempotency_key`**, `environment`, `deliverAgain`, `flowId`, `mappings`, `reason`, `dry_run` |
 | `send_test_file` | Send a file as a partner, in test | **`partnerId`**, **`fileName`**, **`content`**, `environment`, `encoding`, `idempotency_key`, `dry_run` |
 | `list_incidents` | List what waits for a person | **`environment`**, `limit` |
 | `acknowledge_incident` | Say "I am on it" for an incident, in test | **`incident`**, `environment`, `note`, `dry_run` |
@@ -76,6 +76,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `list_partners` | List partners | **`environment`**, `text`, `start`, `limit` |
 | `create_partner` | Create a partner in test | **`name`**, `environment`, `identifiers`, `dry_run` |
 | `update_partner` | Change a partner in test | **`id`**, `environment`, `name`, `active`, `identifiers`, `dry_run` |
+| `get_partner_numbering` | Read how the interchanges to a partner are numbered | **`environment`**, **`id`** |
+| `set_partner_numbering` | Set how the interchanges to a partner are numbered, in test | **`id`**, **`prefix`**, **`width`**, `environment`, `next`, `dry_run` |
 | `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
 | `list_as2_certificates` | List AS2 certificates | **`environment`**, `as2Id`, `start`, `limit` |
 | `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
@@ -90,8 +92,8 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `run_mapping` | Run a mapping version in test | **`mappingId`**, **`version`**, **`input`**, `environment`, `idempotency_key`, `dry_run` |
 | `list_flows` | List flows | **`environment`**, `text`, `partnerId`, `start`, `limit` |
 | `get_flow` | Read a flow | **`environment`**, **`id`**, `start` |
-| `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
-| `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `validation`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
+| `create_flow` | Create a flow in test | **`partnerId`**, **`direction`**, **`messageType`**, **`messageVersion`**, **`name`**, **`mappings`**, `environment`, `associationCode`, `sourceEndpointId`, `destinationEndpointId`, `acknowledgement`, `settings`, `enabled`, `dry_run` |
+| `update_flow` | Change a flow in test | **`id`**, `environment`, `name`, `sourceEndpointId`, `destinationEndpointId`, `acknowledgement`, `settings`, `enabled`, `mappings`, `dry_run` |
 | `check_promotion` | Check whether a flow can be promoted | **`id`**, `environment` |
 | `validate_sample` | Validate a sample file in test | **`content`**, `environment`, `encoding`, `overrides`, `idempotency_key`, `dry_run` |
 | `ingest_specification` | Keep a partner's specification or sample privately, in test | **`name`**, **`content`**, `environment`, `kind`, `partnerId`, `encoding`, `dry_run` |

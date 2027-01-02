@@ -8,6 +8,7 @@ import type {
   NewAs2Certificate,
 } from "../configuration/as2.ts";
 import { EnvironmentMissing, isRowId } from "./configuration.ts";
+import { sharedPool } from "./transaction.ts";
 
 /*
  * The certificates of the AS2 gateway on api.as2_certificates (migration as2). The api's role writes
@@ -69,7 +70,7 @@ export class PgAs2CertificateRepository implements As2CertificateRepository {
   readonly #pool: pg.Pool;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
+    this.#pool = sharedPool(pool);
   }
 
   async list(environment: string): Promise<As2Certificate[]> {

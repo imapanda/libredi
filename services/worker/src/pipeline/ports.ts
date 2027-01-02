@@ -336,6 +336,11 @@ export interface InboundFlow {
     /** As {@link OutboundFlow.fileNames}, for the CONTRLs. */
     readonly fileNames?: "per-message";
   };
+  /**
+   * Whether production takes the interchanges marked as a test (UNB 0035) as real ones (#848): for a
+   * partner that leaves the indicator on. By default their files fail there. Test takes them all.
+   */
+  readonly acceptTests?: boolean;
   /** The parties each message must name (NAD), for this environment; no check without them. */
   readonly parties?: readonly PartyExpectation[];
 }

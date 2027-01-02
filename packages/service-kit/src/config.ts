@@ -16,3 +16,24 @@ export function readPort(env: NodeJS.ProcessEnv = process.env): number {
   }
   return port;
 }
+
+/**
+ * A whole number from the environment: `fallback` when the variable is unset or empty (Compose
+ * passes unset ones as empty). Anything else than a whole number from `least` to `most` throws, so
+ * that a wrong setting stops the service as it starts instead of running it without a limit.
+ */
+export function readWholeNumber(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  range: { readonly least?: number; readonly most: number },
+): number {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const least = range.least ?? 1;
+  const value = /^(0|[1-9]\d{0,14})$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!(value >= least && value <= range.most)) {
+    throw new Error(`${name} must be a whole number from ${least} to ${range.most}, got "${raw}"`);
+  }
+  return value;
+}

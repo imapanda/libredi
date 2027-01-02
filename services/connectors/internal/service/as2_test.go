@@ -354,6 +354,49 @@ func TestADeploymentSaysTheEnvironmentsOfItsAS2Endpoints(t *testing.T) {
 	}
 }
 
+// The gateway goes on with what it has when a partner fails one delivery: each of the others still learns
+// what became of it, rather than wait for a try of the partner.
+func TestADeliveryThatFailsOverAS2HoldsNoOther(t *testing.T) {
+	g, err := newTestAS2(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	s := &Service{log: silent, retryFor: DefaultRetryFor, now: func() time.Time { return now }}
+	s.as2 = &as2Endpoints{gateway: g, now: s.now, open: func(context.Context, string) (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("UNB+DESADV'")), nil
+	}}
+	g.Outbox = as2.Outbox{Folders: g.Folders}
+	job := func(message string) jobs.ClaimedJob {
+		return jobs.ClaimedJob{ID: message, EnqueuedAt: now.Add(-2 * DefaultRetryFor), Message: envelopeIn(t, "test", message,
+			map[string]any{"endpoint": "acme-as2", "fileName": "desadv.edi", "archiveSha256": strings.Repeat("a", 64)})}
+	}
+	bad, good := job("11111111-1111-4111-8111-111111111111"), job("22222222-2222-4222-8222-222222222222")
+	// The gateway takes each file and writes its outcome.
+	taken := func(job jobs.ClaimedJob, outcome string) {
+		t.Helper()
+		if err := s.handle(t.Context(), job, jobs.JobContext{}); !errors.Is(err, jobs.ErrBusy) {
+			t.Fatalf("handed over: %v", err)
+		}
+		files, err := filepath.Glob(filepath.Join(g.Folders.Exchange, "outbox", "12", "*|desadv.edi"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("the outbox holds %v, %v", files, err)
+		}
+		delivery, _, _ := strings.Cut(filepath.Base(files[0]), "|")
+		if err := errors.Join(os.Remove(files[0]), os.WriteFile(filepath.Join(g.Folders.Exchange, "outcomes", delivery+".json"), []byte(outcome), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken(bad, `{"outcome":"failed","step":"msg_send_fail"}`)
+	taken(good, `{"outcome":"delivered","step":"msg_sent_mdn_received_ok","messageId":"<m@libredi>","disposition":"automatic-action/MDN-sent-automatically; processed","mic":"abc=, sha-256"}`)
+	if err := s.handle(t.Context(), bad, jobs.JobContext{}); !errors.Is(err, as2.ErrNoReceipt) {
+		t.Fatalf("the one that failed: %v", err)
+	}
+	if err := s.handle(t.Context(), good, jobs.JobContext{}); err != nil {
+		t.Errorf("the other one: %v", err)
+	}
+}
+
 // newTestAS2 is a gateway whose database has one endpoint, of test.
 func newTestAS2(t *testing.T) (*as2.Gateway, error) {
 	root := t.TempDir()

@@ -13,6 +13,7 @@ import {
   InMemoryAs2CertificateRepository,
   MAX_AS2_CERTIFICATES,
 } from "./as2.ts";
+import { InMemoryConfigurationRepository } from "./repository.ts";
 import { ConfigurationService } from "./service.ts";
 import { type TestCertificate, testCertificate } from "./test-certificate.ts";
 
@@ -453,6 +454,23 @@ describe("the as2 endpoints", () => {
     await expect(
       configuration.updateEndpoint("test", endpoint.id, { settings: { url: "x" } }),
     ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("written before their settings were checked can be disabled, also by a form that sends the whole", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const configuration = new ConfigurationService({ repository });
+    const partner = await configuration.createPartner("test", { name: "Acme" });
+    const old = { partnerId: partner.id, name: "ACME AS2", settings: { url: "x" }, enabled: true };
+    const at = new Date();
+    await repository.saveEndpoint({
+      ...{ id: "900", environment: "test", kind: "as2", createdAt: at, updatedAt: at },
+      ...old,
+    });
+    const update = (input: object) => configuration.updateEndpoint("test", "900", input);
+    await expect(update(old)).rejects.toMatchObject({ statusCode: 400 });
+    expect(await update({ ...old, enabled: false })).toMatchObject({ enabled: false });
+    await expect(update({ settings: { url: "y" } })).rejects.toMatchObject({ statusCode: 400 });
+    expect(await update({ name: "acme-as2", settings })).toMatchObject({ settings });
   });
 
   it("do not share the identifier of a partner with another one", async () => {

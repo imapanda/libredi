@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { type AuditLog, audit } from "../audit/log.ts";
+import { type AuditFacts, type AuditLog, audited } from "../audit/log.ts";
 import { As2CertificateDetail, As2CertificateList, NewAs2Certificate } from "../schemas.ts";
 import type { ZodTypeProvider } from "../zod.ts";
 import type { As2Certificate, As2CertificateService } from "./as2.ts";
@@ -18,13 +18,21 @@ const view = ({ certificate: _pem, ...info }: As2Certificate) => ({
 const detail = (info: As2Certificate) => ({ ...view(info), certificate: info.certificate });
 
 /** What the audit log says of a change: which certificate, for whom, until when. */
-const details = (info: As2Certificate) => ({
-  as2Id: info.as2Id,
-  ours: info.ours,
-  state: info.state,
-  fingerprint: info.fingerprint,
-  notAfter: info.notAfter.toISOString(),
-});
+const facts =
+  (action: AuditFacts["action"]) =>
+  (info: As2Certificate): AuditFacts => ({
+    action,
+    environment: info.environment,
+    targetType: "as2-certificate",
+    targetId: info.id,
+    details: {
+      as2Id: info.as2Id,
+      ours: info.ours,
+      state: info.state,
+      fingerprint: info.fingerprint,
+      notAfter: info.notAfter.toISOString(),
+    },
+  });
 
 /**
  * The certificates of the AS2 gateway (#169): admins add, promote and remove them, anyone who may read
@@ -60,14 +68,12 @@ export function registerAs2CertificateRoutes(
       },
     },
     async (request, reply) => {
-      const added = await certificates.add(request.params.environment, request.body);
-      await audit(log, request, {
-        action: "as2-certificate.add",
-        environment: added.environment,
-        targetType: "as2-certificate",
-        targetId: added.id,
-        details: details(added),
-      });
+      const added = await audited(
+        log,
+        request,
+        () => certificates.add(request.params.environment, request.body),
+        facts("as2-certificate.add"),
+      );
       return reply.code(201).send(detail(added));
     },
   );
@@ -88,17 +94,15 @@ export function registerAs2CertificateRoutes(
       config: { access: "admin" },
       schema: { params: IdParams, response: { 200: As2CertificateDetail } },
     },
-    async (request) => {
-      const current = await certificates.promote(request.params.environment, request.params.id);
-      await audit(log, request, {
-        action: "as2-certificate.promote",
-        environment: current.environment,
-        targetType: "as2-certificate",
-        targetId: current.id,
-        details: details(current),
-      });
-      return detail(current);
-    },
+    async (request) =>
+      detail(
+        await audited(
+          log,
+          request,
+          () => certificates.promote(request.params.environment, request.params.id),
+          facts("as2-certificate.promote"),
+        ),
+      ),
   );
 
   api.delete(
@@ -108,14 +112,12 @@ export function registerAs2CertificateRoutes(
       schema: { params: IdParams, response: { 204: z.null() } },
     },
     async (request, reply) => {
-      const removed = await certificates.remove(request.params.environment, request.params.id);
-      await audit(log, request, {
-        action: "as2-certificate.delete",
-        environment: removed.environment,
-        targetType: "as2-certificate",
-        targetId: removed.id,
-        details: details(removed),
-      });
+      await audited(
+        log,
+        request,
+        () => certificates.remove(request.params.environment, request.params.id),
+        facts("as2-certificate.delete"),
+      );
       return reply.code(204).send(null);
     },
   );

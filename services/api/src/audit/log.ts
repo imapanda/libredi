@@ -9,6 +9,7 @@ export const AUDIT_ACTIONS = [
   "token.rotate",
   "partner.create",
   "partner.update",
+  "partner.numbering",
   "endpoint.create",
   "endpoint.update",
   "endpoint.test",
@@ -100,6 +101,11 @@ export class UnknownAuditCursor extends Error {
  */
 export interface AuditLog {
   record(entry: NewAuditEntry): Promise<AuditEntry>;
+  /**
+   * Runs a change and the recording of its entry: on a database, both are kept or neither is
+   * (#696). `work` may run several times, when another change is made at the same moment.
+   */
+  atomically<T>(work: () => Promise<T>): Promise<T>;
   /** Newest first. */
   list(query: AuditQuery): Promise<AuditPage>;
 }
@@ -161,11 +167,20 @@ export class MemoryAuditLog implements AuditLog {
     return saved;
   }
 
+  atomically<T>(work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+
   async list(query: AuditQuery): Promise<AuditPage> {
     let start = this.#entries.length - 1;
     if (query.cursor !== undefined) {
       const index = this.#entries.findIndex((entry) => entry.id === query.cursor);
-      if (index === -1) {
+      const seen = query.visibleEnvironments;
+      // An entry the reader does not see is no cursor of its: the answer does not tell it is there.
+      if (
+        index === -1 ||
+        (seen !== undefined && !visibleTo(this.#entries[index] as AuditEntry, seen))
+      ) {
         throw new UnknownAuditCursor("The cursor is not an entry of the audit log: start over.");
       }
       start = index - 1;
@@ -214,34 +229,74 @@ export function viaOf(request: FastifyRequest): AuditVia {
   return client === "console" || client === "mcp" ? client : "api";
 }
 
+/** What a route says of what it did: who asked is in the request. */
+export type AuditFacts = Omit<
+  NewAuditEntry,
+  "tokenId" | "tokenName" | "role" | "via" | "outcome" | "details"
+> & {
+  readonly via?: AuditVia;
+  readonly outcome?: AuditOutcome;
+  readonly details?: AuditDetails;
+};
+
+function entryOf(request: FastifyRequest, facts: AuditFacts): NewAuditEntry {
+  const token = request.token;
+  if (token === null) throw new Error("audited route without a token");
+  return {
+    tokenId: token.id,
+    tokenName: token.name,
+    role: token.role,
+    via: facts.via ?? viaOf(request),
+    outcome: facts.outcome ?? "success",
+    details: facts.details ?? {},
+    action: facts.action,
+    environment: facts.environment,
+    targetType: facts.targetType,
+    targetId: facts.targetId,
+  };
+}
+
+/** Records what the caller of `request` did, in the transaction of the change: it throws (#696). */
+export async function recordChange(
+  log: AuditLog,
+  request: FastifyRequest,
+  facts: AuditFacts,
+): Promise<void> {
+  await log.record(entryOf(request, facts));
+}
+
 /**
- * Records what the caller of `request` did. A failure to record is logged, not thrown: the action
- * itself is already done.
+ * Makes a change that the caller of `request` asked for, and records it: a change that cannot be
+ * recorded is not made, and the caller is told that it failed (#696). `factsOf` says what was done,
+ * undefined for a request that changed nothing.
+ */
+export function audited<T>(
+  log: AuditLog,
+  request: FastifyRequest,
+  change: () => Promise<T>,
+  factsOf: (result: T) => AuditFacts | undefined,
+): Promise<T> {
+  return log.atomically(async () => {
+    const result = await change();
+    const facts = factsOf(result);
+    if (facts !== undefined) await recordChange(log, request, facts);
+    return result;
+  });
+}
+
+/**
+ * Records what the caller of `request` did, tried or was refused, when nothing was changed or the
+ * change is kept whatever happens to its entry (a file received). A failure to record is logged,
+ * not thrown: the action itself is already done.
  */
 export async function audit(
   log: AuditLog,
   request: FastifyRequest,
-  entry: Omit<NewAuditEntry, "tokenId" | "tokenName" | "role" | "via" | "outcome" | "details"> & {
-    readonly via?: AuditVia;
-    readonly outcome?: AuditOutcome;
-    readonly details?: AuditDetails;
-  },
+  entry: AuditFacts,
 ): Promise<void> {
-  const token = request.token;
-  if (token === null) throw new Error("audited route without a token");
+  const facts = entryOf(request, entry);
   try {
-    await log.record({
-      tokenId: token.id,
-      tokenName: token.name,
-      role: token.role,
-      via: entry.via ?? viaOf(request),
-      outcome: entry.outcome ?? "success",
-      details: entry.details ?? {},
-      action: entry.action,
-      environment: entry.environment,
-      targetType: entry.targetType,
-      targetId: entry.targetId,
-    });
+    await log.record(facts);
   } catch (error) {
     // A database error can quote the row it refused: its text at debug only (#400, ADR 14).
     request.log.error({ action: entry.action, ...errorFields(error) }, "audit entry not recorded");

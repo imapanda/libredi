@@ -542,6 +542,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         "promote_as2_certificate",
         "put_endpoint_secret",
         "replay_message",
+        "set_interchange_numbering",
         "set_legal_hold",
       ]);
     });

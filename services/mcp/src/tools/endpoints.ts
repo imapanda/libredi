@@ -3,6 +3,7 @@ import {
   changesOf,
   environment,
   given,
+  ifThere,
   inParts,
   isConflict,
   itemId,
@@ -155,8 +156,8 @@ export function registerEndpointTools(tools: Toolbox): void {
       start: startInput,
     },
     run: async (input, api) => {
-      const { items } = await api.listEndpoints({ params: { environment: input.environment } });
-      const endpoint = items.find((known) => known.id === input.id);
+      const { environment, id } = input;
+      const endpoint = await ifThere(api.getEndpoint({ params: { environment, id } }));
       if (endpoint === undefined) {
         return result(
           `There is no endpoint ${input.id} in ${input.environment}: list_endpoints gives the ids.`,
