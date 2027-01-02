@@ -63,19 +63,40 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     return id;
   }
 
-  const interchange = (id: string, reference: string) =>
+  /** The interchange of a message, which asks for a CONTRL or not: made before it is delivered. */
+  const interchange = (id: string, reference: string, asks: boolean | null = true) =>
     owner.query(
       `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
-          recipient_id, control_reference)
-        SELECT id, 1, environment_id, direction, 'SENDER', 'RECIPIENT', $2 FROM api.messages
+          recipient_id, control_reference, acknowledgement_requested)
+        SELECT id, 1, environment_id, direction, 'SENDER', 'RECIPIENT', $2, $3 FROM api.messages
         WHERE id = $1`,
-      [id, reference],
+      [id, reference, asks],
     );
 
-  it("counts the messages of every environment in every state, and those that wait for a CONTRL", async () => {
+  /** An outbound message whose interchange asks for a CONTRL, delivered, then moved through `after`. */
+  async function sent(
+    reference: string,
+    asks: boolean | null,
+    after: string[] = [],
+    environment = "test",
+  ): Promise<string> {
+    const id = await message("outbound", ["parsed", "validated", "mapped"], environment);
+    await interchange(id, reference, asks);
+    let from = "mapped";
+    for (const to of ["delivered", ...after]) {
+      await owner.query(
+        "SELECT api.record_transition($1, $2, $3, 'worker', NULL, NULL, NULL, $4)",
+        [id, from, to, to === "failed" ? { code: "X" } : null],
+      );
+      from = to;
+    }
+    return id;
+  }
+
+  it("counts the messages of every environment in every step, and those that wait for a CONTRL", async () => {
     const empty = await new PgMessageFigures(api).read();
-    // Every environment and state, at zero: a gauge that empties says so.
-    expect(empty.states).toHaveLength(2 * 8);
+    // Every environment, the four steps and `failed`, at zero: a gauge that empties says so.
+    expect(empty.states).toHaveLength(2 * 5);
     expect(empty.states.every((figure) => figure.count === 0)).toBe(true);
     expect(empty.acknowledgements).toEqual(
       expect.arrayContaining([
@@ -90,28 +111,24 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     await message("inbound", ["parsed", "validated", "mapped", "failed"]);
     // Delivered to the ERP: no CONTRL is awaited for a message without an interchange.
     await message("inbound", ["parsed", "validated", "mapped", "delivered"]);
-    const sent = await message("outbound", ["parsed", "validated", "mapped", "delivered"]);
-    await interchange(sent, "1001");
-    // Acknowledged: waits for nothing.
-    const acknowledged = await message("outbound", [
-      "parsed",
-      "validated",
-      "mapped",
-      "delivered",
-      "acknowledged",
-    ]);
-    await interchange(acknowledged, "1002");
+    await sent("1001", true);
+    // Nothing is awaited once it came, or refused the message; nor by an interchange that did not ask
+    // for it (#653), nor by one recorded before the api knew.
+    await sent("1002", true, ["acknowledged"]);
+    await sent("1005", true, ["failed"]);
+    await sent("1003", false);
+    await sent("1004", null);
 
     const figures = await new PgMessageFigures(api).read();
     const count = (environment: string, state: string) =>
       figures.states.find((f) => f.environment === environment && f.state === state)?.count;
     expect(count("test", "received")).toBe(1);
-    expect(count("test", "failed")).toBe(2);
-    expect(count("test", "delivered")).toBe(2);
-    expect(count("test", "acknowledged")).toBe(1);
+    expect(count("test", "failed")).toBe(3);
     expect(count("production", "failed")).toBe(0);
-    // Two failed, neither replayed: both wait for a person.
-    expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
+    // What is done with is not counted: millions of messages, which the console and SQL can count.
+    expect(count("test", "delivered")).toBeUndefined();
+    // Three failed, the one its partner refused among them, none replayed: all wait for a person.
+    expect(figures.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(3);
     // One replayed: its replay carries it on, it no longer waits.
     const replay = uuidv7(Date.now());
     await owner.query(
@@ -120,7 +137,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       [replay, replayed],
     );
     const after = await new PgMessageFigures(api).read();
-    expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(1);
+    expect(after.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
     // The replay fails in turn: it waits for a person, its original still does not.
     let from = "received";
     for (const to of ["parsed", "failed"]) {
@@ -131,7 +148,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
       from = to;
     }
     const chain = await new PgMessageFigures(api).read();
-    expect(chain.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(2);
+    expect(chain.failedUnhandled.find((f) => f.environment === "test")?.count).toBe(3);
 
     // The message still `received`, a moment ago.
     const inStep = (environment: string, state: string) =>
@@ -173,27 +190,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     const parsed = await message("inbound", ["parsed"], "staging");
     await ago(parsed, "3 hours", "10 minutes");
     // Received five hours ago, delivered two hours ago: its CONTRL awaited for two hours.
-    const sent = await message(
-      "outbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await interchange(sent, "2001");
-    await ago(sent, "5 hours", "2 hours");
-    // Older, but awaits nothing: an outbound message without an interchange, and an inbound one.
-    const file = await message(
-      "outbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await ago(file, "9 hours", "8 hours");
-    const received = await message(
-      "inbound",
-      ["parsed", "validated", "mapped", "delivered"],
-      "staging",
-    );
-    await interchange(received, "2002");
-    await ago(received, "9 hours", "8 hours");
+    const delivered = await sent("2001", true, [], "staging");
+    const awaitedFor = (time: string) =>
+      owner.query(
+        `UPDATE api.interchanges SET acknowledgement_awaited_since = now() - $2::interval
+          WHERE message_id = $1`,
+        [delivered, time],
+      );
+    await ago(delivered, "5 hours", "2 hours");
+    await awaitedFor("2 hours");
 
     const figures = await new PgMessageFigures(api).read();
     const inStep = (state: string) =>
@@ -206,17 +211,137 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(awaited?.awaited).toBe(1);
     expect(awaited?.oldestSeconds).toBeGreaterThanOrEqual(7200);
     expect(awaited?.oldestSeconds).toBeLessThan(7300);
-    expect(
-      figures.states.find((f) => f.environment === "staging" && f.state === "delivered")?.count,
-    ).toBe(3);
     // Past the days the in-app alerts look back, a CONTRL that never came is no longer awaited.
-    await ago(sent, "10 days", "9 days 23 hours");
+    await awaitedFor("9 days 1 minute");
     const later = await new PgMessageFigures(api).read();
     expect(later.acknowledgements.find((f) => f.environment === "staging")).toEqual({
       environment: "staging",
       awaited: 0,
       oldestSeconds: 0,
     });
+  });
+
+  it("counts a message once, whatever its interchanges, and from its delivery", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('late', 'Late')");
+    const id = await message("outbound", ["parsed", "validated", "mapped"], "late");
+    await interchange(id, "3001");
+    await owner.query(
+      `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
+          recipient_id, control_reference, acknowledgement_requested)
+        SELECT id, 2, environment_id, direction, 'SENDER', 'RECIPIENT', '3002', true
+        FROM api.messages WHERE id = $1`,
+      [id],
+    );
+    await owner.query("SELECT api.record_transition($1, 'mapped', 'delivered', 'worker')", [id]);
+    // Received long ago, and delivered now: its partner has just got it.
+    await owner.query(
+      "UPDATE api.messages SET received_at = now() - interval '20 days' WHERE id = $1",
+      [id],
+    );
+    const { acknowledgements } = await new PgMessageFigures(api).read();
+    expect(acknowledgements.find((f) => f.environment === "late")).toMatchObject({ awaited: 1 });
+  });
+
+  it("no longer awaits an acknowledgement that a person dealt with", async () => {
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('asked', 'Asked')");
+    const awaited = async () =>
+      (await new PgMessageFigures(api).read()).acknowledgements.find(
+        (f) => f.environment === "asked",
+      )?.awaited;
+    const taken = await sent("4001", true, [], "asked");
+    const again = await sent("4002", true, [], "asked");
+    expect(await awaited()).toBe(2);
+
+    // Its alert acknowledged, as the console names it.
+    const { rows } = await api.query<{ since: Date }>(
+      "SELECT max(at) AS since FROM api.transitions WHERE message_id = $1",
+      [taken],
+    );
+    const incident = incidentId("missing-acknowledgement", {
+      id: taken,
+      environment: "test",
+      state: "delivered",
+      since: rows[0]?.since ?? new Date(0),
+    });
+    await api.query(
+      `INSERT INTO api.alert_acknowledgements (environment_id, incident, token_id)
+        SELECT id, $1, 'token-1' FROM api.environments WHERE key = 'asked'`,
+      [incident],
+    );
+    expect(await awaited()).toBe(1);
+
+    // Sent again: it waits no more, and its replay will once it is delivered in its turn.
+    await owner.query(
+      `INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, replay_of)
+        SELECT $1, environment_id, direction, file_sha256, 'received', id FROM api.messages WHERE id = $2`,
+      [uuidv7(Date.now()), again],
+    );
+    expect(await awaited()).toBe(0);
+  });
+
+  it("answers each question from the index made for it, never from a table that grows", async () => {
+    // Enough messages that are done with for PostgreSQL to choose as it does on a real installation,
+    // where a few rows would be read whole whatever the index.
+    await owner.query("INSERT INTO api.environments (key, name) VALUES ('bulk', 'Bulk')");
+    // Without the triggers, which take a message through its steps one by one.
+    await owner.query(
+      `BEGIN;
+      SET LOCAL session_replication_role = replica;
+      WITH made AS (
+        INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, received_at)
+        SELECT gen_random_uuid(), e.id, 'outbound', sha256(convert_to(n::text, 'UTF8')),
+          'acknowledged', now() - n * interval '30 seconds'
+        FROM api.environments e, generate_series(1, 20000) n
+        WHERE e.key = 'bulk'
+        RETURNING id, environment_id
+      )
+      INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
+        recipient_id, control_reference, acknowledgement_requested)
+      SELECT id, 1, environment_id, 'outbound', 'SENDER', 'RECIPIENT', right(id::text, 12), true
+      FROM made;
+      COMMIT`,
+    );
+    await owner.query("ANALYZE api.messages, api.interchanges, api.messages_in_progress");
+    const client = await api.connect();
+    const plans: { scanned: string[]; indexes: string[] }[] = [];
+    const explain = {
+      query: async (text: string, values?: unknown[]) => {
+        const { rows } = await client.query<{ "QUERY PLAN": unknown }>(
+          `EXPLAIN (FORMAT JSON) ${text}`,
+          values,
+        );
+        const plan = { scanned: [] as string[], indexes: [] as string[] };
+        JSON.stringify(rows[0]?.["QUERY PLAN"], (_, value: unknown) => {
+          const node = value as Record<string, string> | null;
+          if (node?.["Node Type"] === "Seq Scan") plan.scanned.push(node["Relation Name"] ?? "?");
+          if (typeof node?.["Index Name"] === "string") plan.indexes.push(node["Index Name"]);
+          return value;
+        });
+        plans.push(plan);
+        return client.query(text, values);
+      },
+    };
+    try {
+      await new PgMessageFigures(explain as unknown as pg.Pool).read();
+      // What a wrong question would show: the messages of an environment, all of them.
+      await explain.query(
+        "SELECT count(*) FROM api.messages WHERE environment_id = 1 AND state = 'failed'",
+      );
+    } finally {
+      client.release();
+    }
+    const whole = (plan: { scanned: string[] } | undefined) =>
+      plan?.scanned.filter((table) => table === "messages" || table === "interchanges");
+    const [steps, failed, unhandled, acknowledgements, , wrong] = plans;
+    expect(steps?.indexes).toContain("messages_pkey");
+    expect(failed?.indexes).toEqual(["messages_failed"]);
+    expect(unhandled?.indexes).toContain("messages_failed");
+    expect(acknowledgements?.indexes).toContain("interchanges_acknowledgement_awaited");
+    for (const plan of [steps, failed, unhandled, acknowledgements])
+      expect(whole(plan)).toEqual([]);
+    const read = [...(whole(wrong) ?? []), ...(wrong?.indexes ?? [])];
+    expect(read.length).toBeGreaterThan(0);
+    expect(read).not.toContain("messages_failed");
   });
 
   it("no longer counts a failed message once its alert is acknowledged, or after nine days (#668)", async () => {

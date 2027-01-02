@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -249,6 +250,17 @@ func TestFilesWaitWhileTheIntakeRefusesTheToken(t *testing.T) {
 			time.Sleep(100 * time.Millisecond) // five scans
 			if n := refused(); n != before {
 				t.Errorf("refusals still counted once the files are taken: %d, then %d", before, n)
+			}
+			// Each file taken says the message it became, to follow it from there (docs/observability.md).
+			// Its line is written before it leaves the folder.
+			eventually(t, "the folder empty", func() bool {
+				left, _ := filepath.Glob(filepath.Join(src, "invoice-*.csv"))
+				return len(left) == 0
+			})
+			cancel()
+			<-done
+			if n := len(regexp.MustCompile(`"msg":"file received","traceId":"[0-9a-f]{32}".*"messageId":"msg-1"`).FindAllString(logs.String(), -1)); n != 3 {
+				t.Errorf("%d lines name the message of a file, want 3:\n%s", n, logs.String())
 			}
 		})
 	}

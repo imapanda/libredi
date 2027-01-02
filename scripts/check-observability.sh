@@ -113,19 +113,19 @@ fi
 
 "$promtool" check rules "$rules"
 # The queries of the Grafana dashboards, as recording rules of a file of their own: promtool checks
-# their PromQL as it checks the rules. The variable $environment of the dashboards becomes `.+`,
-# and Grafana's intervals ($__rate_interval, $__interval) 5m. A query must be on one line.
+# their PromQL as it checks the rules. The variables of the dashboards ($environment, $endpoint)
+# become `.+`. A query must be on one line. What they read is checked by the tests of
+# packages/contracts (dashboards.test.ts).
 dashboards=$(mktemp)
 trap 'rm -f "$dashboards"' EXIT
-# shellcheck disable=SC2016 # $environment is the variable of the dashboards, not of the shell
+# shellcheck disable=SC2016 # the variables are those of the dashboards, not of the shell
 {
   echo "groups:"
   echo "  - name: dashboards"
   echo "    rules:"
   n=0
   sed -n 's/^[[:space:]]*"expr": "\(.*\)",\{0,1\}$/\1/p' "$root"/infra/observability/grafana/*.json |
-    sed -e 's/\\"/"/g' -e 's/\\\\/\\/g' -e 's/\$environment/.+/g' \
-      -e 's/\$__rate_interval/5m/g' -e 's/\$__interval/5m/g' |
+    sed -e 's/\\"/"/g' -e 's/\\\\/\\/g' -e 's/\$environment/.+/g' -e 's/\$endpoint/.+/g' |
     while IFS= read -r query; do
       n=$((n + 1))
       echo "      - record: libredi_dashboard_query_$n"

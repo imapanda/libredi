@@ -1,7 +1,13 @@
 import { createServer as createHttpServer } from "node:http";
 import rateLimit from "@fastify/rate-limit";
 import { openapi } from "@libredi/contracts/openapi";
-import { errorDetails, errorFields, type ReadinessCheck, sharedChecks } from "@libredi/service-kit";
+import {
+  errorDetails,
+  errorFields,
+  nameRoute,
+  type ReadinessCheck,
+  sharedChecks,
+} from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
   type FastifyReply,
@@ -182,6 +188,10 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
+  // The route of a request in the metrics is its pattern, as declared: never the path a client sends.
+  app.addHook("onRequest", async (request) => {
+    if (request.routeOptions.url !== undefined) nameRoute(request.raw, request.routeOptions.url);
+  });
   registerProblemHandlers(app);
   // No route: said at once. Left to the not-found handler, it would be said once the whole body is
   // received, whoever sends it.

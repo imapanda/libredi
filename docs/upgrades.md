@@ -277,6 +277,18 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
   list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
   (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
+- **Monitoring** (#823, #936, #653), with a Prometheus and a Grafana of yours or
+  `compose.monitoring.yaml`: an upgrade does not change `config/alertmanager/alertmanager.yml`, so
+  compare it with the new example, its routes and inhibitions above all
+  ([receivers](monitoring.md#receivers)). Import the dashboards again and delete *Libredi: messages
+  and queues*, which *is traffic flowing* and *what is stuck* replace. In queries of your own: the
+  metrics of an endpoint have the label `environment`, the routes of the api are patterns
+  (`/messages/:id`), the age of a queue is the wait of a job that is ready, and
+  `libredi_messages_in_state` no longer has the states `delivered`, `acknowledged` and `duplicate`.
+  Only an interchange sent after the upgrade can be told late by `LibrediAcknowledgementsOverdue`: if
+  that alert is on when you upgrade, it goes, and the partner has still not answered: the alerts of
+  the console, which read the file, go on naming that message.
+  [Metrics](metrics.md) lists them all.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.

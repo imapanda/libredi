@@ -180,11 +180,30 @@ if [ "$up" -eq 1 ]; then
   fi
 fi
 
+# What a figure means, as contracts/metrics/metrics.json says.
+help_of() {
+  case "$1" in
+    connections) echo "Client connections to PostgreSQL, by state." ;;
+    connections_max) echo "Connections PostgreSQL gives its clients, those of superusers apart." ;;
+    connections_used) echo "Client connections to PostgreSQL." ;;
+    database_size_bytes) echo "Size of each database." ;;
+    deadlocks_total) echo "Deadlocks PostgreSQL broke, by database." ;;
+    duplicate_interchanges_last_hour) echo "Files of the last hour not processed: their interchanges were received already." ;;
+    longest_idle_in_transaction_seconds) echo "How long a session has been idle in a transaction, at most." ;;
+    longest_transaction_seconds) echo "How long the longest transaction of a client has run, the dump of the backup apart." ;;
+    queue_length) echo "Jobs in each queue of pgmq, dead-letter queues included, whether they are ready or not." ;;
+    queue_oldest_message_age_seconds) echo "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready." ;;
+    replication_slots_inactive) echo "Replication slots that no replica reads: each keeps every WAL file." ;;
+    wal_bytes) echo "Size of the write-ahead log." ;;
+    xid_age) echo "Age of the oldest transaction id not frozen, in transactions: writes stop at 2 billion." ;;
+  esac
+}
 if [ -n "$metrics" ]; then
   temporary=$(mktemp "$metrics/.libredi_postgres.prom.XXXXXX")
   {
     # One family after the other, as the text format of Prometheus wants them.
     sed 's/[{ ].*//' "$work" | sort -u | while read -r family; do
+      echo "# HELP libredi_postgres_$family $(help_of "$family")"
       echo "# TYPE libredi_postgres_$family $(case "$family" in *_total) echo counter ;; *) echo gauge ;; esac)"
       grep "^${family}[{ ]" "$work" | sed 's/^/libredi_postgres_/'
     done

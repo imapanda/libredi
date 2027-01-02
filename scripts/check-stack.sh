@@ -183,22 +183,24 @@ EOF
   # carries it on; nor one whose alert was acknowledged, or older than the 9 days the alerts look
   # back; nor any where the saved alert settings turn the alerts on failed messages off.
   section "Messages"
+  # Each figure reads what it counts and no more (the indexes of api.messages), whatever its size.
   if figures=$(psql "SELECT e.key,
-      count(m.id) FILTER (WHERE m.state = 'failed'
+      (SELECT count(*) FROM api.messages m
+        WHERE m.environment_id = e.id AND m.error IS NOT NULL
         AND NOT EXISTS (SELECT FROM api.alert_settings a
-          WHERE a.environment_id = m.environment_id AND a.settings -> 'failed' = 'false'::jsonb)
+          WHERE a.environment_id = e.id AND a.settings -> 'failed' = 'false'::jsonb)
         AND m.received_at >= now() - interval '216 hours'
         AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
         AND NOT EXISTS (SELECT FROM api.alert_acknowledgements a
           WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
             'failed' || chr(10) || m.id || chr(10) || to_char(
-              (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
+              coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id), m.received_at)
                 AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
             'UTF8')), 'hex'))),
-      count(m.id) FILTER (WHERE m.state IN ('received', 'parsed', 'validated', 'mapped')
-        AND m.updated_at < now() - interval '1 hour')
-    FROM api.environments e LEFT JOIN api.messages m ON m.environment_id = e.id
-    GROUP BY e.key ORDER BY e.key"); then
+      (SELECT count(*) FROM api.messages_in_progress p JOIN api.messages m ON m.id = p.message_id
+        WHERE m.environment_id = e.id AND m.updated_at < now() - interval '1 hour')
+    FROM api.environments e
+    ORDER BY e.key"); then
     while read -r environment failed stuck; do
       [ -n "$environment" ] || continue
       if [ "$failed" -gt 0 ]; then

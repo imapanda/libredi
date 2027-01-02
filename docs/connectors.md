@@ -866,54 +866,18 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
   sends carries a span of the same trace; a received file starts a trace, sent to the
   intake as a `traceparent` header.
 - **Metrics**: set `METRICS_PORT` and `GET /metrics` answers there, in the Prometheus text
-  format, on a port of its own.
+  format, on a port of its own. [Metrics](metrics.md#endpoints) lists them: files received,
+  delivered and set aside, polls, attempts, certificates, and those of
+  [the SFTP gateway](metrics.md#the-sftp-gateway) and of [the AS2 gateway](metrics.md#the-as2-gateway).
+  The dashboard `libredi-partners` shows them by endpoint ([health dashboards](health-dashboards.md)).
 
-| Metric | Type | Labels |
-| --- | --- | --- |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
-| `libredi_job_duration_seconds` | histogram | `queue`, `type` |
-| `libredi_job_wait_seconds` | histogram | `queue`, `type` |
-| `libredi_queue_depth` | gauge | `queue`: jobs ready to be taken (read every 15 s) |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue`: how long the one ready the longest has waited |
-| `libredi_connector_files_received_total` | counter | `endpoint`, `environment` |
-| `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` |
-| `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment`: each attempt that failed (alert `LibrediDeliveriesFailing`) |
-| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll that went through its whole listing, or the start (alert `LibrediEndpointNotPolled`) |
-| `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last one in which no file failed (alert `LibrediEndpointFilesFailing`) |
-| `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
-| `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
-| `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
-| `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, and ten polls, so that they are not taken. Each replica counts from its own polls: read the `max` of them |
-| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, and `DAMAGED` over AS2; alert `LibrediFilesSetAside`) |
-| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
-| `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
-| `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
-| `libredi_connector_shadow_mode` | gauge | 1 in [shadow mode](#shadow-mode), 0 otherwise |
-| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose server refuses the connectors, which try it again every hour (alert `LibrediEndpointDisabled`) |
-| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
-| `libredi_connector_last_intake_refusal_timestamp_seconds` | gauge | `endpoint`, `environment`: when it last did |
-| `libredi_connector_intake_turned_off_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because an administrator turned the endpoint or its partner off in the api (no alert) |
-| `libredi_sftp_gateway_uploads_total` | counter | `outcome` (`recorded`, `refused`, `unnamed`, `failed`, `crowded`, `denied`, `invalid`, `skipped`): the calls of the hook ([many uploads at once](sftp-gateway.md#from-an-upload-to-a-libredi-message)) |
-| `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
-| `libredi_sftp_gateway_waiting_files` | gauge | none: the files that wait to be sent again after the last sweep, of the users the sweeper looks at; 0 on the replicas that do not sweep |
-| `libredi_sftp_gateway_oldest_waiting_seconds` | gauge | none: the age of the oldest of them, 0 when none waits |
-| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
-| `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
-| `libredi_sftp_gateway_sweep_errors_total` | counter | none |
-| `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
-| `libredi_as2_endpoint_ready` | gauge | `endpoint`, `environment`: 0 for an AS2 endpoint the gateway was not given (alert `LibrediAs2EndpointNotReady`) |
-| `libredi_as2_certificate_days_left` | gauge | `as2_id`, `environment`: the current certificate of an identifier in use, from 90 days before its end, negative after (alerts `LibrediAs2CertificateExpiring`, `LibrediAs2CertificateEnding`) |
-| `libredi_as2_oldest_file_age_seconds` | gauge | `direction` (`to_send`, `received`): the folders shared with the AS2 gateway (alert `LibrediAs2FilesWaiting`) |
-| `libredi_as2_configuration_errors_total` | counter | none: the configuration of the AS2 gateway could not be read or written |
-| `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
-
-`endpoint` is the name from the configuration, never a value a partner sends, and always goes with
-its environment, as a name may be used in both. Their
-series exist from the start, at zero, so that an alert sees the first error. A job type that does not
-match the envelope's pattern is counted as `unknown`. A metric by endpoint keeps every endpoint of the
-configuration (500 partners, in and out, are 15,000 series and 1.5 MB a reading); any other keeps at
-most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
+The label `endpoint` is the name from the configuration, never a value a partner sends, and always
+goes with its environment, as a name may be used in both. The series exist from the start, at zero,
+so that an alert sees the first error. A job type that does not match the envelope's pattern is
+counted as `unknown`. A metric by endpoint keeps every endpoint of the configuration (500 partners,
+in and out, are 15,000 series and 1.5 MB a reading), but for those of the AS2 gateway, which keep
+2000 endpoints; any other keeps at most 1000 label sets. What is over is counted in
+`libredi_metric_series_dropped_total`.
 
 ## Testing an endpoint
 

@@ -1054,22 +1054,22 @@ export class PgDuplicateCheck implements DuplicateCheck {
 const IN_PROGRESS = ["received", "parsed", "validated", "mapped"];
 
 /**
- * The figures of the messages for the gauges of metrics.ts (#453): how many messages of each
- * environment are in each state, how long the oldest in a step of processing has been there, and
- * the delivered outbound messages that wait for a CONTRL, as
- * api.worker_awaiting_acknowledgement finds them, with how long the oldest has waited; the failed
- * messages that wait for a person (#668), which are those of the last ALERT_WINDOW_DAYS that no
- * message replays and whose alert nobody acknowledged: a failure that a person took on, or that the
- * partner corrected with another file, stops alerting once its alert is acknowledged. None in an
- * environment whose saved alert settings turn the alerts on failed messages off: nothing could be
- * acknowledged there. And when the next API token expires.
- *
- * One statement, so one snapshot and one pass over api.messages: no index has `state`
- * (0003_messages.sql), so every figure reads the whole table, once a minute on each replica of the
- * api. `updated_at` is when a message entered its state, to the length of a transaction:
- * api.apply_transition alone writes it, with the transition (with 2 million messages, looking the
- * transition up instead was 13 of the 17 seconds of a count). The incident of a failed message needs
- * the transition itself: looked up for the failed messages of the last days only.
+ * Whether nobody acknowledged the alert of a message, as SQL: its incident is incidentId of
+ * @libredi/alerts, the kind, the message and when it entered its state, in milliseconds.
+ */
+const alertOpen = (kind: string, environment: string, message: string, since: string) =>
+  `NOT EXISTS (
+    SELECT FROM api.alert_acknowledgements k
+    WHERE k.environment_id = ${environment} AND k.incident = encode(sha256(convert_to(
+      '${kind}' || chr(10) || ${message} || chr(10) || to_char(
+        ${since} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+      'UTF8')), 'hex')
+  )`;
+
+/**
+ * The figures of metrics.ts, each from a query of its own that reads what it counts and no more. Not
+ * one snapshot: a message that moves between two queries may be in both figures, or in neither, until
+ * the next count, a minute later.
  */
 export class PgMessageFigures implements MessageFiguresSource {
   readonly #pool: pg.Pool;
@@ -1078,86 +1078,129 @@ export class PgMessageFigures implements MessageFiguresSource {
     this.#pool = pool;
   }
 
+  /**
+   * Every environment comes back, and every step, those at zero too. One query that fails fails the
+   * count: the figures of before stay, with their time.
+   */
   async read(): Promise<MessageFigures> {
+    const steps = await this.#steps();
+    return {
+      states: [...steps, ...(await this.#failed())],
+      inProgress: steps,
+      failedUnhandled: await this.#failedUnhandled(),
+      acknowledgements: await this.#acknowledgements(),
+      nextTokenExpiry: await this.#nextTokenExpiry(),
+    };
+  }
+
+  /**
+   * The messages in each step, and since when the oldest is in it (api.messages_in_progress).
+   * `updated_at` is when a message entered its state: api.apply_transition alone writes it.
+   */
+  async #steps(): Promise<(StateFigure & InProgress)[]> {
     const { rows } = await this.#pool.query<{
       environment: string;
       state: string;
       count: string;
-      awaited: string;
-      unhandled: string;
       oldest_seconds: number;
     }>(
-      `WITH m AS (
-        SELECT m.environment_id, m.state, m.updated_at,
-          m.state = ANY ($1::text[]) AS in_progress,
-          -- In this order: the interchange is looked for only for a delivered outbound message.
-          -- As the in-app alerts, not past the days they look back.
-          m.state = 'delivered' AND m.direction = 'outbound'
-            AND m.received_at >= now() - make_interval(hours => $2)
-            AND EXISTS (SELECT FROM api.interchanges i WHERE i.message_id = m.id) AS awaiting,
-          -- A failed message that was replayed waits for nobody: its replay carries it on. By the
-          -- index on replay_of, for the failed messages only. Nor does one whose alert a person
-          -- acknowledged: the incident is incidentId of @libredi/alerts, whose times are in
-          -- milliseconds.
-          m.state = 'failed' AND m.received_at >= now() - make_interval(hours => $2)
-            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
-            AND NOT EXISTS (
-              SELECT FROM api.alert_acknowledgements a
-              WHERE a.environment_id = m.environment_id AND a.incident = encode(sha256(convert_to(
-                'failed' || chr(10) || m.id || chr(10) || to_char(
-                  (SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id)
-                    AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                'UTF8')), 'hex')
-            ) AS unhandled
-        FROM api.messages m
-      ), per AS (
-        -- since: when the message entered its state.
-        SELECT environment_id, state, count(*) AS count, count(*) FILTER (WHERE awaiting) AS awaited,
-          count(*) FILTER (WHERE unhandled) AS unhandled,
-          min(updated_at) FILTER (WHERE in_progress OR awaiting) AS since
-        FROM m
-        GROUP BY environment_id, state
-      )
-      SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
-        coalesce(p.awaited, 0) AS awaited,
-        CASE WHEN a.settings -> 'failed' = 'false'::jsonb THEN 0
-          ELSE coalesce(p.unhandled, 0) END AS unhandled,
-        coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
-      FROM api.environments e
-      CROSS JOIN api.message_states s
-      LEFT JOIN per p ON p.environment_id = e.id AND p.state = s.state
-      LEFT JOIN api.alert_settings a ON a.environment_id = e.id`,
-      [IN_PROGRESS, ALERT_WINDOW_DAYS * 24],
+      `SELECT e.key AS environment, s.state, coalesce(p.count, 0) AS count,
+          coalesce(extract(epoch FROM now() - p.since), 0)::float8 AS oldest_seconds
+        FROM api.environments e
+        CROSS JOIN unnest($1::text[]) AS s(state)
+        LEFT JOIN (
+          SELECT m.environment_id, m.state, count(*) AS count, min(m.updated_at) AS since
+          FROM api.messages_in_progress p JOIN api.messages m ON m.id = p.message_id
+          GROUP BY m.environment_id, m.state
+        ) p ON p.environment_id = e.id AND p.state = s.state`,
+      [IN_PROGRESS],
     );
-    const states: StateFigure[] = [];
-    const inProgress: InProgress[] = [];
-    const acknowledgements: AwaitedAcknowledgements[] = [];
-    const failedUnhandled: FailedUnhandled[] = [];
-    for (const row of rows) {
-      const oldestSeconds = Math.max(0, Number(row.oldest_seconds));
-      states.push({ environment: row.environment, state: row.state, count: Number(row.count) });
-      if (IN_PROGRESS.includes(row.state)) {
-        // Every environment and step is told, 0 when no message is in it.
-        inProgress.push({ environment: row.environment, state: row.state, oldestSeconds });
-      }
-      if (row.state === "failed") {
-        failedUnhandled.push({ environment: row.environment, count: Number(row.unhandled) });
-      }
-      if (row.state === "delivered") {
-        acknowledgements.push({
-          environment: row.environment,
-          awaited: Number(row.awaited),
-          oldestSeconds,
-        });
-      }
-    }
-    return {
-      states,
-      failedUnhandled,
-      inProgress,
-      acknowledgements,
-      nextTokenExpiry: await this.#nextTokenExpiry(),
-    };
+    return rows.map(({ environment, state, count, oldest_seconds }) => ({
+      environment,
+      state,
+      count: Number(count),
+      oldestSeconds: Math.max(0, oldest_seconds),
+    }));
+  }
+
+  /** The failed messages, handled or not, from the index of those that have an error alone. */
+  async #failed(): Promise<StateFigure[]> {
+    const { rows } = await this.#pool.query<{ environment: string; count: string }>(
+      `SELECT e.key AS environment, (
+          SELECT count(*) FROM api.messages m
+          WHERE m.environment_id = e.id AND m.error IS NOT NULL
+        ) AS count
+        FROM api.environments e`,
+    );
+    return rows.map(({ environment, count }) => ({
+      environment,
+      state: "failed",
+      count: Number(count),
+    }));
+  }
+
+  /**
+   * The failed messages that wait for a person, among those the in-app alerts look back at. One that
+   * was replayed waits for nobody: its replay carries it on. Nor does one whose alert a person
+   * acknowledged.
+   * None where the saved alert settings turn the alerts on failed messages off: nothing could be
+   * acknowledged there (#668).
+   */
+  async #failedUnhandled(): Promise<FailedUnhandled[]> {
+    const { rows } = await this.#pool.query<{ environment: string; count: string }>(
+      `SELECT e.key AS environment, CASE WHEN a.settings -> 'failed' = 'false'::jsonb THEN 0 ELSE (
+          SELECT count(*) FROM api.messages m
+          WHERE m.environment_id = e.id AND m.error IS NOT NULL
+            AND m.received_at >= now() - make_interval(hours => $1)
+            AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = m.id)
+            AND ${alertOpen(
+              "failed",
+              "e.id",
+              "m.id",
+              `coalesce((SELECT max(t.at) FROM api.transitions t WHERE t.message_id = m.id),
+                m.received_at)`,
+            )}
+        ) END AS count
+        FROM api.environments e
+        LEFT JOIN api.alert_settings a ON a.environment_id = e.id`,
+      [ALERT_WINDOW_DAYS * 24],
+    );
+    return rows.map(({ environment, count }) => ({ environment, count: Number(count) }));
+  }
+
+  /**
+   * The messages whose interchange asked its partner for a CONTRL that has not come (#653), from the
+   * index of those that are awaited alone. Not past the days the in-app alerts look back, and not one
+   * sent before the api kept whether it asked: a partner that was asked nothing would be told late.
+   * Nor one that a person dealt with: the message replayed, or its alert acknowledged.
+   */
+  async #acknowledgements(): Promise<AwaitedAcknowledgements[]> {
+    const { rows } = await this.#pool.query<{
+      environment: string;
+      awaited: string;
+      oldest_seconds: number;
+    }>(
+      `SELECT e.key AS environment, count(DISTINCT i.message_id) AS awaited,
+          coalesce(extract(epoch FROM now() - min(i.acknowledgement_awaited_since)), 0)::float8
+            AS oldest_seconds
+        FROM api.environments e
+        LEFT JOIN api.interchanges i ON i.environment_id = e.id AND i.acknowledgement_requested
+          AND i.acknowledgement_awaited_since >= now() - make_interval(hours => $1)
+          AND NOT EXISTS (SELECT FROM api.messages r WHERE r.replay_of = i.message_id)
+          AND ${alertOpen(
+            "missing-acknowledgement",
+            "e.id",
+            "i.message_id",
+            "(SELECT max(t.at) FROM api.transitions t WHERE t.message_id = i.message_id)",
+          )}
+        GROUP BY e.key`,
+      [ALERT_WINDOW_DAYS * 24],
+    );
+    return rows.map(({ environment, awaited, oldest_seconds }) => ({
+      environment,
+      awaited: Number(awaited),
+      oldestSeconds: Math.max(0, oldest_seconds),
+    }));
   }
 
   /**

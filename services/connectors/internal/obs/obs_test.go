@@ -163,3 +163,40 @@ func TestAtMostKeepsMoreLabelSetsThanTheDefault(t *testing.T) {
 		t.Fatalf("%d dropped, want 1", g.Dropped())
 	}
 }
+
+// Two consumers count on one metric: registered twice with the same words, it is one; with others, it
+// is a mistake that the start tells.
+func TestAMetricIsRegisteredOnce(t *testing.T) {
+	r := NewRegistry()
+	first := r.HistogramIn(WaitBuckets, "a_seconds", "How long a thing waits.", "queue")
+	first.Observe(400, "q")
+	if again := r.HistogramIn(WaitBuckets, "a_seconds", "How long a thing waits.", "queue"); again != first {
+		t.Error("another metric of the same name")
+	}
+	out := r.Render()
+	for _, want := range []string{"# HELP a_seconds How long a thing waits.\n# TYPE a_seconds histogram\n",
+		`a_seconds_bucket{queue="q",le="300"} 0`, `a_seconds_bucket{queue="q",le="900"} 1`, "# TYPE process_cpu_seconds_total counter\n"} {
+		if strings.Count(out, want) != 1 {
+			t.Errorf("%d times %q in\n%s", strings.Count(out, want), want, out)
+		}
+	}
+	read := func() float64 { return 1 }
+	r.GaugeFunc("c", "A gauge that is read.", "of", "one", read)
+	for name, register := range map[string]func(){
+		"another help":         func() { r.HistogramIn(WaitBuckets, "a_seconds", "Something else.", "queue") },
+		"other labels":         func() { r.HistogramIn(WaitBuckets, "a_seconds", "How long a thing waits.", "type") },
+		"other buckets":        func() { r.Histogram("a_seconds", "How long a thing waits.", "queue") },
+		"another type":         func() { r.Gauge("a_seconds", "How long a thing waits.", "queue") },
+		"a second reader":      func() { r.GaugeFunc("c", "A gauge that is read.", "of", "two", read) },
+		"buckets that go down": func() { r.HistogramIn([]float64{1, 1}, "b_seconds", "How long another waits.") },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s: no panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+}

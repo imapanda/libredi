@@ -33,6 +33,7 @@ var refusalReasons = []string{notAllowed, email.ReasonNoSender, email.ReasonNoVe
 // start; a name may be used in both environments, so an endpoint is always told with its own.
 type serviceMetrics struct {
 	depth, oldest *obs.Metric
+	shadowMode    *obs.Metric
 
 	// By endpoint and environment.
 	received, delivered, deliveryErrors           *obs.Metric
@@ -57,38 +58,39 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 	most := max(obs.MostSeries, 2*(endpoints+1)*len(quarantineCodes))
 	byEndpoint := func(m *obs.Metric) *obs.Metric { return m.AtMost(most) }
 	return &serviceMetrics{
-		depth:  r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now", "queue"),
-		oldest: r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready", "queue"),
+		depth:      r.Gauge("libredi_queue_depth", "Jobs of a queue that can be taken now.", "queue"),
+		oldest:     r.Gauge("libredi_queue_oldest_message_age_seconds", "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.", "queue"),
+		shadowMode: r.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint."),
 
-		received:        byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake", "endpoint", "environment")),
-		delivered:       byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint", "endpoint", "environment")),
-		deliveryErrors:  byEndpoint(r.Counter("libredi_connector_delivery_errors_total", "Attempts to deliver a file to an endpoint that failed", "endpoint", "environment")),
-		pollErrors:      byEndpoint(r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed", "endpoint", "environment")),
-		lastPoll:        byEndpoint(r.Gauge("libredi_connector_last_poll_timestamp_seconds", "When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one", "endpoint", "environment")),
-		lastCleanPoll:   byEndpoint(r.Gauge("libredi_connector_last_clean_poll_timestamp_seconds", "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one", "endpoint", "environment")),
-		interval:        byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured", "endpoint", "environment")),
-		tooLarge:        byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source", "endpoint", "environment")),
-		filesChanging:   byEndpoint(r.Gauge("libredi_connector_files_changing", "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken", "endpoint", "environment")),
-		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED)", "endpoint", "environment", "code")),
-		refused:         r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
-		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
-		intakeRefusals:  byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
-		intakeTurnedOff: byEndpoint(r.Counter("libredi_connector_intake_turned_off_total", "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api", "endpoint", "environment")),
-		lastRefusal:     byEndpoint(r.Gauge("libredi_connector_last_intake_refusal_timestamp_seconds", "When the api last refused the connectors for a file of an endpoint", "endpoint", "environment")),
-		certExpiry:      byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read", "endpoint", "environment")),
-		certDays:        byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days that were left, at the last check, before the TLS certificate of an endpoint expires", "endpoint", "environment")),
-		untrusted:       byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused", "endpoint", "environment")),
+		received:        byEndpoint(r.Counter("libredi_connector_files_received_total", "Files received from an endpoint and recorded by the intake.", "endpoint", "environment")),
+		delivered:       byEndpoint(r.Counter("libredi_connector_files_delivered_total", "Files delivered to an endpoint.", "endpoint", "environment")),
+		deliveryErrors:  byEndpoint(r.Counter("libredi_connector_delivery_errors_total", "Attempts to deliver a file to an endpoint that failed.", "endpoint", "environment")),
+		pollErrors:      byEndpoint(r.Counter("libredi_connector_poll_errors_total", "Polls or scans of an endpoint that failed.", "endpoint", "environment")),
+		lastPoll:        byEndpoint(r.Gauge("libredi_connector_last_poll_timestamp_seconds", "When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one.", "endpoint", "environment")),
+		lastCleanPoll:   byEndpoint(r.Gauge("libredi_connector_last_clean_poll_timestamp_seconds", "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one.", "endpoint", "environment")),
+		interval:        byEndpoint(r.Gauge("libredi_connector_poll_interval_seconds", "How often an endpoint is polled, as configured.", "endpoint", "environment")),
+		tooLarge:        byEndpoint(r.Counter("libredi_connector_files_too_large_total", "Files over the maxFileBytes of their endpoint, left at their source.", "endpoint", "environment")),
+		filesChanging:   byEndpoint(r.Gauge("libredi_connector_files_changing", "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken.", "endpoint", "environment")),
+		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED).", "endpoint", "environment", "code")),
+		refused:         r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it.", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
+		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour.", "endpoint", "environment")),
+		intakeRefusals:  byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says.", "endpoint", "environment")),
+		intakeTurnedOff: byEndpoint(r.Counter("libredi_connector_intake_turned_off_total", "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api.", "endpoint", "environment")),
+		lastRefusal:     byEndpoint(r.Gauge("libredi_connector_last_intake_refusal_timestamp_seconds", "When the api last refused the connectors for a file of an endpoint.", "endpoint", "environment")),
+		certExpiry:      byEndpoint(r.Gauge("libredi_connector_certificate_expiry_timestamp_seconds", "When the TLS certificate of an endpoint expires, as the last check that reached it read.", "endpoint", "environment")),
+		certDays:        byEndpoint(r.Gauge("libredi_connector_certificate_days_left", "Days that were left, at the last check, before the TLS certificate of an endpoint expires.", "endpoint", "environment")),
+		untrusted:       byEndpoint(r.Gauge("libredi_connector_endpoint_untrusted", "1 while the host key or the certificate of an endpoint is refused.", "endpoint", "environment")),
 
-		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again)", "outcome"),
-		sweepErrors:    r.Counter("libredi_sftp_gateway_sweep_errors_total", "Sweeps of the SFTP gateway in which a file or the folder of a user failed"),
-		lastSweep:      r.Gauge("libredi_sftp_gateway_last_sweep_timestamp_seconds", "When a sweep last read the in folder of at least one user; when the connectors started, until the first one"),
-		lastCleanSweep: r.Gauge("libredi_sftp_gateway_last_clean_sweep_timestamp_seconds", "When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one"),
-		sweepInterval:  r.Gauge("libredi_sftp_gateway_sweep_interval_seconds", "How often the SFTP gateway is swept, as configured"),
-		filesLeft:      r.Gauge("libredi_sftp_gateway_files_left", "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there"),
-		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there"),
-		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep"),
-		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does"),
-		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record)", "outcome"),
+		swept:          r.Counter("libredi_sftp_gateway_swept_total", "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again).", "outcome"),
+		sweepErrors:    r.Counter("libredi_sftp_gateway_sweep_errors_total", "Sweeps of the SFTP gateway in which a file or the folder of a user failed."),
+		lastSweep:      r.Gauge("libredi_sftp_gateway_last_sweep_timestamp_seconds", "When a sweep last read the in folder of at least one user; when the connectors started, until the first one."),
+		lastCleanSweep: r.Gauge("libredi_sftp_gateway_last_clean_sweep_timestamp_seconds", "When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one."),
+		sweepInterval:  r.Gauge("libredi_sftp_gateway_sweep_interval_seconds", "How often the SFTP gateway is swept, as configured."),
+		filesLeft:      r.Gauge("libredi_sftp_gateway_files_left", "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there."),
+		unswept:        r.Gauge("libredi_sftp_gateway_unswept_users", "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there."),
+		waiting:        r.Gauge("libredi_sftp_gateway_waiting_files", "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep."),
+		oldestWaiting:  r.Gauge("libredi_sftp_gateway_oldest_waiting_seconds", "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does."),
+		uploads:        r.Counter("libredi_sftp_gateway_uploads_total", "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record).", "outcome"),
 	}
 }
 

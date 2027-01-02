@@ -506,8 +506,10 @@ is yours to add. Without the overlay:
    the internal network.
 2. Run Prometheus on the same network with `infra/observability/prometheus/prometheus.yml` and
    `alerts.yml`; it finds every replica through the DNS of Compose.
-3. In Grafana, add that Prometheus, then import the three dashboards of
-   `infra/observability/grafana` (services, messages, and storage, backups and PostgreSQL).
+3. In Grafana, add that Prometheus, then import the dashboards of
+   `infra/observability/grafana`: is traffic flowing, what is stuck and where, how is each partner
+   doing, the services, and storage, backups and PostgreSQL
+   ([health dashboards](health-dashboards.md)).
 4. For the last one, and the alerts on storage, backups and PostgreSQL: run node_exporter on the
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).
@@ -526,7 +528,7 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediMessagesWaiting` (critical) | Messages wait for the translator or the archive, which cannot be used | [Failure modes](failure-modes.md#the-worker): nothing is lost; end the outage |
 | `LibrediDependencyUnavailable` (critical) | A service keeps failing its calls to another one, and leaves it alone for a while | The logs of both, by the name of the dependency |
-| `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
+| `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends one should not be asked for one: leave `acknowledgementRequest` out of its flows |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
 | `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |

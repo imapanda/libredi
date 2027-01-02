@@ -388,20 +388,24 @@ names the endpoint and its environment, as `connectors.json` does.
 
 ### LibrediAcknowledgementsOverdue
 
-- **Means**: an interchange delivered to a partner has waited more than a day for its CONTRL.
-- **Confirm**: the console, *Messages*, outbound, state `delivered`, oldest first.
-- **Do**: ask the partner whether they received the file; send it again if they did not. A
-  partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or
-  silence it for that environment in Alertmanager.
-- **Resolved when**: the CONTRL arrives (the message becomes `acknowledged`) or no interchange
-  waits more than a day.
+- **Means**: an interchange that asked its partner for a CONTRL was delivered more than a day ago,
+  and none came. One that asked for none waits for nothing, and is not counted.
+- **Confirm**: the console, *Alerts*, names the messages where the in-app alert on acknowledgements
+  is on (`acknowledgementWithinMinutes`, [alerts](operations.md#alerts)). Elsewhere: *Messages*,
+  outbound, state `delivered`, those of the partners who answer.
+- **Do**: ask the partner whether they received the file; send it again if they did not (replay
+  it). A partner that never sends a CONTRL should not be asked for one: leave
+  `acknowledgementRequest` out of the envelope of its flows ([starting flows](starting-flows.md)).
+- **Resolved when**: the CONTRL arrives (the message becomes `acknowledged`, or `failed` when it
+  refuses the file), the message is replayed, its alert is acknowledged, or nine days have passed
+  since the delivery.
 
 ### LibrediMessageFiguresStale
 
 - **Means**: the api has not counted the messages for 15 minutes (10 without a count, then 5 more
   before it fires): the three alerts above are blind.
 - **Confirm**: `docker compose logs --since 15m api | grep 'cannot count the messages'`.
-- **Do**: PostgreSQL down or slow (the count reads `api.messages`), or no replica of the api with
+- **Do**: PostgreSQL down or slow, or no replica of the api with
   `METRICS_PORT`.
 - **Resolved when**: the api counts again (`libredi_message_figures_timestamp_seconds` moves).
 

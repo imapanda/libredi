@@ -52,7 +52,7 @@ and what to do for each alert in [operations](operations.md#dashboards-and-alert
 
 The overlay sets `METRICS_PORT=9464` on the api, the worker, the translator, the MCP server and the
 connectors: the api then counts the messages every minute for its gauges
-([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
+([health dashboards](health-dashboards.md#the-metrics-behind-them)).
 
 ## Receivers
 
@@ -193,6 +193,8 @@ minutes, a burst on Monday morning
 - A file that a server lists with another time or size at every poll looks as if it were still being
   written, and is not taken. After an hour and ten polls, the connectors' log says so (`a file changes
   at every poll`) and `libredi_connector_files_changing` counts it, but no alert reads that yet.
+- The console down, with the api up: whoever opens it sees it, and no file waits for it. The proxy
+  down is told by the [synthetic probe](#the-synthetic-probe), which goes through it.
 
 The in-app alerts of `config/alerts/alerts.json` are sent by the worker through the connectors: they
 name the message, but cannot report an outage of the worker, the connectors or PostgreSQL. The

@@ -155,8 +155,8 @@ groups:
           summary: "The {{ $labels.service }} has not been able to use {{ $labels.dependency }} for 5 minutes"
           description: "Its calls keep failing, so it leaves {{ $labels.dependency }} alone and asks it now and then. What needs it waits. Look at the state and the logs of {{ $labels.dependency }}."
 
-      # A day by default: set the delay that your partners agreed to. A partner that never sends a
-      # CONTRL leaves its messages `delivered`: silence this alert for it (docs/operations.md).
+      # A day by default: set the delay that your partners agreed to. Only the interchanges that asked
+      # for a CONTRL are counted (#653).
       - alert: LibrediAcknowledgementsOverdue
         expr: max by (environment) (libredi_acknowledgement_oldest_wait_seconds) > 24 * 3600
         for: 15m
