@@ -93,6 +93,24 @@ const outboundEnvelope = {
   recipient: { id: "9520000000011", qualifier: "14" },
 };
 
+describe("a flow stored as lenient by an earlier version (#704)", () => {
+  it("still changes, and is promoted as what it is: strict", async () => {
+    const repository = new InMemoryConfigurationRepository();
+    const service = new ConfigurationService({ repository });
+    const { flow } = await testFlow(service);
+    await repository.saveFlow({ ...flow, validation: "lenient" });
+    // Alone, or with the flow as it was read.
+    for (const change of [{ name: "Again" }, { name: "Renamed", validation: "lenient" }] as const) {
+      expect(await service.updateFlow("test", flow.id, change)).toMatchObject({
+        name: change.name,
+        validation: "lenient",
+      });
+    }
+    const { flow: promoted } = await service.promoteFlow("test", flow.id);
+    expect(promoted).toMatchObject({ name: "Renamed", validation: "strict" });
+  });
+});
+
 describe("a flow stored with a test indicator by an earlier version (#604)", () => {
   it("is still renamed, and promoted without it", async () => {
     const repository = new InMemoryConfigurationRepository();
@@ -174,6 +192,48 @@ export function describeConfigurationService(
         expect(await service.partner("test", id), id).toBe(false);
         expect(await service.endpoint("test", id), id).toBeUndefined();
       }
+    });
+
+    it("numbers the interchanges to a partner as an administrator sets it, each environment apart (#784)", async () => {
+      const service = await makeService();
+      const { partner, productionPartner } = await testFlow(service);
+      const unset = { prefix: "", width: 0, next: 1, state: "unset" };
+      expect(await service.numbering("test", partner.id)).toEqual(unset);
+      // 1 is a choice, which someone makes: a prefix alone would leave it unsaid.
+      await expect(
+        service.setNumbering("test", partner.id, { prefix: "IC", width: 6 }),
+      ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining("next number") });
+      expect(await service.numbering("test", partner.id)).toEqual(unset);
+      const provider = { prefix: "IC", width: 6, next: 4712 };
+      expect((await service.setNumbering("test", partner.id, provider)).numbering).toEqual({
+        ...provider,
+        state: "set",
+      });
+      expect(await service.numbering("test", partner.id)).toEqual({ ...provider, state: "set" });
+      expect(await service.numbering("production", productionPartner.id)).toEqual(unset);
+      // Corrected before any interchange, back included; without a number, the next one stays.
+      await service.setNumbering("test", partner.id, { ...provider, next: 471 });
+      await service.setNumbering("test", partner.id, { prefix: "", width: 0 });
+      expect(await service.numbering("test", partner.id)).toMatchObject({ prefix: "", next: 471 });
+
+      const refused = async (input: { prefix: string; width: number; next?: number }) =>
+        service.setNumbering("test", partner.id, input).catch((error: unknown) => error);
+      expect(await refused({ prefix: "", width: 2 })).toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("The number 471 does not fit"),
+      });
+      expect(await refused({ prefix: "ABCDEFGH", width: 0, next: 1_000_000 })).toMatchObject({
+        statusCode: 400,
+      });
+      expect(await refused({ prefix: "ABCDEFGH", width: 7 })).toMatchObject({ statusCode: 400 });
+      // A partner of another environment is not there, nor is one that does not exist.
+      for (const id of [productionPartner.id, "999999", "0", "x"]) {
+        await expect(service.numbering("test", id), id).rejects.toMatchObject({ statusCode: 404 });
+        await expect(service.setNumbering("test", id, provider), id).rejects.toMatchObject({
+          statusCode: 404,
+        });
+      }
+      expect(await service.numbering("test", partner.id)).toMatchObject({ next: 471 });
     });
 
     it("keeps a version's fields in the order written, through the store and over HTTP (#533)", async () => {
@@ -301,10 +361,10 @@ export function describeConfigurationService(
       expect(await service.listFlows("production")).toEqual([promoted]);
 
       // Promoting again replaces the production flow instead of adding one.
-      await service.updateFlow("test", flow.id, { validation: "lenient" });
+      await service.updateFlow("test", flow.id, { name: "Orders, renamed" });
       const again = await service.promoteFlow("test", flow.id);
       expect(again.flow.id).toBe(promoted.id);
-      expect((await service.listFlows("production"))[0]?.validation).toBe("lenient");
+      expect((await service.listFlows("production"))[0]?.name).toBe("Orders, renamed");
     });
 
     it.each([
@@ -350,6 +410,32 @@ export function describeConfigurationService(
         },
       ]);
       expect((await service.getVersion(mapping.id, 1)).status).toBe("draft");
+    });
+
+    it("refuses lenient validation, which never did anything, and says what does (#704)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const refused = {
+        statusCode: 400,
+        message: expect.stringContaining("settings.overrides"),
+      };
+      await expect(
+        service.updateFlow("test", flow.id, { validation: "lenient" }),
+      ).rejects.toMatchObject(refused);
+      await expect(
+        service.createFlow("test", {
+          partnerId: flow.partnerId,
+          name: "Invoices",
+          direction: "inbound",
+          messageType: "INVOIC",
+          messageVersion: "D.96A",
+          validation: "lenient",
+          mappings: flow.mappings,
+        }),
+      ).rejects.toMatchObject(refused);
+      expect((await service.updateFlow("test", flow.id, { validation: "strict" })).validation).toBe(
+        "strict",
+      );
     });
 
     it("refuses a test indicator in a flow's envelope: the environment says it (#604)", async () => {
@@ -416,6 +502,20 @@ export function describeConfigurationService(
         ).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining(problem) });
       }
       expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual({ overrides });
+    });
+
+    it("takes the setting that lets test files into production, as true or false only (#848)", async () => {
+      const service = await makeService();
+      const { flow } = await testFlow(service);
+      const settings = { acceptTests: true };
+      await service.updateFlow("test", flow.id, { settings });
+      expect((await service.promoteFlow("test", flow.id)).flow.settings).toEqual(settings);
+      await expect(
+        service.updateFlow("test", flow.id, { settings: { acceptTests: "yes" } }),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringContaining("settings.acceptTests is true or false"),
+      });
     });
 
     it("refuses a way to name files that the worker does not know (#608)", async () => {
@@ -785,7 +885,12 @@ describe("configuration over HTTP", () => {
     const configuration = new ConfigurationService();
     const audit = new MemoryAuditLog();
     const app = buildApp({ tokens, configuration, audit });
-    const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, token = admin) =>
+    const call = (
+      method: "GET" | "POST" | "PATCH" | "PUT",
+      url: string,
+      payload?: object,
+      token = admin,
+    ) =>
       app.inject({
         method,
         url,
@@ -810,6 +915,47 @@ describe("configuration over HTTP", () => {
     expect(
       (await call("POST", "/environments/test/partners", { name: "X" }, viewer)).statusCode,
     ).toBe(403);
+  });
+
+  it("shows and sets the numbers of a partner's interchanges (#784)", async () => {
+    const { call, viewer, audit } = await setup();
+    const { id } = (
+      await call("POST", "/environments/test/partners", { name: "Sample Retail" })
+    ).json();
+    const url = `/environments/test/partners/${id}/numbering`;
+    expect((await call("GET", url, undefined, viewer)).json()).toEqual({
+      prefix: "",
+      width: 0,
+      next: 1,
+      nextReference: "1",
+      state: "unset",
+    });
+    const numbering = { prefix: "IC", width: 6, next: 4712 };
+    expect((await call("PUT", url, numbering, viewer)).statusCode).toBe(403);
+    const set = await call("PUT", url, numbering);
+    expect([set.statusCode, set.json()]).toEqual([
+      200,
+      { ...numbering, nextReference: "IC004712", state: "set" },
+    ]);
+    const [entry] = (await audit.list({ limit: 1 })).items;
+    expect(entry).toMatchObject({
+      action: "partner.numbering",
+      environment: "test",
+      targetId: id,
+      details: { name: "Sample Retail", ...numbering },
+    });
+    for (const wrong of [
+      { ...numbering, prefix: "ic" },
+      { ...numbering, prefix: "ABCDEFGHI" },
+      { ...numbering, width: 15 },
+      { ...numbering, next: 0 },
+      { ...numbering, next: 100_000_000_000_000 },
+      { ...numbering, next: 1_000_000 },
+      { width: 6 },
+    ]) {
+      expect((await call("PUT", url, wrong)).statusCode, JSON.stringify(wrong)).toBe(400);
+    }
+    expect((await call("GET", url)).json().nextReference).toBe("IC004712");
   });
 
   it("creates a partner, an endpoint, a mapping version and a flow, then promotes it", async () => {

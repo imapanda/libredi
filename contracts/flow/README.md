@@ -77,6 +77,7 @@ file there, through the api. What it needs that a column does not say is in `set
 | `message` | `{ "agency": "UN" }`: UNH 0051, `UN` when absent |
 | `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent. It follows the rule below |
 | `fileNames` | Inbound: `per-message` (the default: the message id before the extension) or `as-configured`. Outbound: `per-message` adds the message id to the name of each interchange ([below](#the-names-of-what-goes-to-a-partner)) |
+| `acceptTests` | Inbound: `true` for production to take the interchanges marked as a test (UNB 0035) as real ones. By default, their files fail there with `TEST_IN_PRODUCTION` |
 | `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go; `"fileNames": "per-message"` beside it adds the message id to their names |
 | `overrides` | The partner's rules, as documents (the content of the files), at most 8, in order ([below](#the-partners-rules)) |
 | `parties` | The expected parties, by environment, as in the file ([below](#the-expected-parties)) |
