@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryTokenRepository } from "./repository.ts";
 import { roleAllows } from "./roles.ts";
 import { BOOTSTRAP_TOKEN_HOURS, LastAdminToken, TokenService } from "./service.ts";
@@ -85,6 +85,22 @@ describe("TokenService", () => {
         "2026-01-02T00:00:00.000Z",
       );
       await expect(service.registerBootstrap("libredi_short")).rejects.toThrow(/format/);
+    });
+
+    it("is known when another replica registers it in between, and an insert that fails says why", async () => {
+      const repository = new InMemoryTokenRepository();
+      const insert = repository.insert.bind(repository);
+      // The other replica's insert comes between this one's look and its own.
+      const late = vi.spyOn(repository, "insert").mockImplementationOnce(async (token) => {
+        await insert(token);
+        throw new Error("duplicate key value violates unique constraint");
+      });
+      const service = new TokenService(repository);
+      expect(await service.registerBootstrap(value)).toBe("known");
+      expect((await service.verify(value)).ok).toBe(true);
+      late.mockRejectedValueOnce(new Error("the database is read-only"));
+      const other = `libredi_0123456789abcde0_${"b".repeat(43)}`;
+      await expect(service.registerBootstrap(other)).rejects.toThrow("the database is read-only");
     });
 
     it(`expires ${BOOTSTRAP_TOKEN_HOURS} hours after it is registered`, async () => {
