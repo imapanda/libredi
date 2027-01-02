@@ -71,6 +71,8 @@ export interface Call<T> {
   readonly refusal?: () => Error;
   /** Told that the call was refused, on the other side. */
   readonly onRefused?: () => void;
+  /** What `to` is a part of: it is out while that is. */
+  readonly partOf?: string;
   /** The longest the other side is out, when the services do not promise to outlast more. */
   readonly longestOutageMs?: number;
   /** Told that the connection failed (`lost-call`, `lost-answer`), on the other side. */
@@ -85,13 +87,16 @@ export class SimProcess {
   readonly incarnation: number;
   /** Aborted when the process is asked to stop. */
   readonly stopping = new AbortController();
+  /** A process outside Libredi, a person's: its network fails, and nothing else of it does. */
+  readonly outside: boolean;
   alive = true;
   pausedUntil = 0;
   readonly #onExit = new Set<() => void>();
 
-  constructor(name: string, incarnation: number) {
+  constructor(name: string, incarnation: number, outside = false) {
     this.name = name;
     this.incarnation = incarnation;
+    this.outside = outside;
   }
 
   /** Runs `then` when the process dies; gives back what cancels it. */
@@ -120,6 +125,13 @@ export interface SimulationOptions {
 /** How a run ended, before its last checks. */
 export type Ending = "settled" | "out of time" | "violation";
 
+const OF_A_REFUSAL: readonly FaultKind[] = ["refused", "outage"];
+/** The faults that strike the process that calls. */
+const OF_THE_CALLER = new Set<FaultKind>(["crash", "crash-after", "pause", "stop", "clock"]);
+
+/** The faults that go on for a while. */
+const LASTING = new Set<FaultKind>(["slow", "pause", "outage"]);
+
 /** How long after a fault its consequences may go on: the retries of a push, a lease, a restart. */
 const AFTERMATH_MS = 60_000;
 
@@ -145,6 +157,7 @@ export class Simulation {
   readonly #clocks = new Map<string, number>();
   /** Until when each of the other sides refuses everything. */
   readonly #outages = new Map<string, number>();
+  #disturbedUntil = 0;
   readonly #random: () => number;
   /** The errors the faults of the run gave to the code under test. */
   readonly #injected = new Set<string>();
@@ -173,6 +186,11 @@ export class Simulation {
     throw error;
   }
 
+  /** When the last fault so far ended, or will, in ms of the run; 0 before any. */
+  get disturbedUntil(): number {
+    return this.#disturbedUntil;
+  }
+
   count(what: string, by = 1): void {
     this.counts.set(what, (this.counts.get(what) ?? 0) + by);
   }
@@ -183,7 +201,7 @@ export class Simulation {
   }
 
   /** An error that a fault gives to the code under test: known again when that code reports it. */
-  #inject(error: Error): Error {
+  inject(error: Error): Error {
     this.#injected.add(error.message);
     return error;
   }
@@ -296,8 +314,9 @@ export class Simulation {
     const n = (this.#calls.get(key) ?? 0) + 1;
     this.#calls.set(key, n);
     const address = `${key} #${n}`;
-    const possible: readonly FaultKind[] =
-      call.refusal === undefined ? call.faults : [...call.faults, "refused", "outage"];
+    const possible = [...call.faults, ...(call.refusal === undefined ? [] : OF_A_REFUSAL)].filter(
+      (kind) => !caller.outside || !OF_THE_CALLER.has(kind),
+    );
     const fault = this.faults.strike(address, possible, this.now);
     if (fault !== undefined) this.#announce(fault);
     const there = this.#delay(`${address} there`);
@@ -312,6 +331,8 @@ export class Simulation {
     if (fault !== undefined) {
       // What a fault puts off happens later, and has consequences of its own.
       this.#quietFrom = Math.max(this.#quietFrom, this.now + Math.max(0, fault.ms) + AFTERMATH_MS);
+      const lasts = LASTING.has(fault.kind) ? fault.ms : 0;
+      this.#disturbedUntil = Math.max(this.#disturbedUntil, this.now + lasts);
     }
     if (fault?.kind === "crash") {
       this.after(0, () => caller.kill());
@@ -321,7 +342,7 @@ export class Simulation {
     const slow = fault?.kind === "slow" ? fault.ms : 0;
     const slowThere = slow > 0 && this.dice.chance(`slow there ${address}`, 0.5);
 
-    const lost = () => this.#inject(call.lost());
+    const lost = () => this.inject(call.lost());
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       const settle = (delay: number, act: () => void) => {
@@ -335,7 +356,7 @@ export class Simulation {
           () => {
             if (settled) return;
             settled = true;
-            reject(this.#inject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`)));
+            reject(this.inject(new Error(`${call.to}: no answer within ${call.timeoutMs} ms`)));
           },
           caller,
         );
@@ -362,9 +383,11 @@ export class Simulation {
           const lasts = Math.min(fault.ms, call.longestOutageMs ?? fault.ms);
           this.#outages.set(call.to, this.now + lasts);
         }
-        const out = (this.#outages.get(call.to) ?? 0) > this.now;
+        const out = [call.to, call.partOf ?? call.to].some(
+          (to) => (this.#outages.get(to) ?? 0) > this.now,
+        );
         if (call.refusal !== undefined && (fault?.kind === "refused" || out)) {
-          const error = this.#inject(call.refusal());
+          const error = this.inject(call.refusal());
           call.onRefused?.();
           settle(back, () => reject(error));
           return;
