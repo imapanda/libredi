@@ -332,9 +332,26 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
       const purge = "SELECT removed::int FROM api.purge_letters($1, interval '90 days')";
       expect((await owner.query(purge, [DELIVER])).rows).toEqual([{ removed: 1 }]);
       expect(await left()).toEqual([delivered, replayed]);
+      // Both failed in the history of their messages (0038), and another one that has no letter.
+      const other = "b3".repeat(32);
+      await owner.query("BEGIN");
+      await owner.query("SET LOCAL session_replication_role = replica");
+      await owner.query(
+        `INSERT INTO api.acknowledgements (message_id, role, sha256, position,
+            interchange_reference, outcome, control_reference, failed_at, error)
+          SELECT id::uuid, 'acknowledgement-sent', decode(sha256, 'hex'), position, 'IC1', 'accepted',
+            'CT1', now(), '{"code": "UNREACHABLE", "message": "refused"}'
+          FROM (VALUES ($1, $3, 1), ($2, $3, 1), ($1, $4, 2)) AS given (id, sha256, position)`,
+        [delivered, replayed, contrl, other],
+      );
+      await owner.query("COMMIT");
       const send = "SELECT moved::int FROM api.redrive_letters($1)";
       expect((await owner.query(send, [DELIVER])).rows).toEqual([{ moved: 2 }]);
       expect(await left(DELIVER)).toEqual([delivered, replayed]);
+      const failed = await owner.query(
+        "SELECT encode(sha256, 'hex') AS sha256 FROM api.acknowledgements WHERE error IS NOT NULL",
+      );
+      expect(failed.rows).toEqual([{ sha256: other }]);
     });
 
     it("sends the file of a message that did not go, and not the one that did", async () => {

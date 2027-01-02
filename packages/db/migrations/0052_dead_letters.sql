@@ -179,8 +179,9 @@ REVOKE ALL ON FUNCTION api.record_letters FROM PUBLIC;
 -- Only those that wait, p_limit at most, after the letter p_after and up to p_up_to, and of one group
 -- when p_group is given; or the letter p_letter alone, which may also be unsure or an alert. With
 -- p_per_minute, they become ready at that pace, p_already jobs of the same run having been placed
--- before these. Returns how many, and where to go on. It does not lock the messages: one replayed
--- after its job was sent again is delivered twice, in the next second as in the next hour.
+-- before these. A CONTRL is then on its way again in the history of its message, and its alert ends
+-- (0038). Returns how many, and where to go on. It does not lock the messages: one replayed after its
+-- job was sent again is delivered twice, in the next second as in the next hour.
 --
 -- The letters are walked in the order of their ids, by the primary key, and judged one by one until
 -- there are enough: sorted first, each batch would judge every letter of the queue, 1.7 million pages
@@ -224,6 +225,13 @@ BEGIN
         SELECT clock_timestamp() + make_interval(secs => coalesce(($6 + place) * 60.0 / $5, 0)),
             headers, message -> 'message'
           FROM placed ORDER BY place
+    ), on_its_way AS (
+      UPDATE api.acknowledgements a SET failed_at = NULL, error = NULL
+        FROM placed p
+        WHERE $1 = 'connectors_deliver' AND a.role = 'acknowledgement-sent' AND a.failed_at IS NOT NULL
+          -- Judged above: what it names is an id.
+          AND a.message_id = (p.message #>> '{message,messageId}')::uuid
+          AND encode(a.sha256, 'hex') = p.message #>> '{message,payload,archiveSha256}'
     )
     SELECT count(*), min(msg_id), max(msg_id) FROM placed$sql$, api.letters_of(p_queue), 'q_' || p_queue)
     INTO moved, first_id, last_id

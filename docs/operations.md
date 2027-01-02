@@ -584,7 +584,8 @@ scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --
   may have arrived, or an alert, goes only when you name its letter.
 - The CONTRL of a message received goes the same way, whatever the state of its message, which does
   not wait for it: send its letter rather than replay the message (a replay answers the partner
-  nothing more, #606). The name of its file ends in `.contrl.edi`.
+  nothing more, #606). The name of its file ends in `.contrl.edi`. The history of the message then
+  says that it is on its way, and its alert ends.
 - They go by thousands, each thousand in one transaction: a letter is either back in the queue or
   still dead, and a command that was stopped can be run again.
 - Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
