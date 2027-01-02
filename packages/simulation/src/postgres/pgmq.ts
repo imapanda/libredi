@@ -93,6 +93,8 @@ export interface Claim {
   readonly after: { readonly read: string; readonly fresh: string };
   readonly above: { readonly read: number; readonly fresh: number };
   readonly readFirst: boolean;
+  /** A job taken again has a lease of its own length, so that those that died together part (#903). */
+  readonly parted: boolean;
 }
 
 /** The index the claims walk orders the groups by their bytes (COLLATE "C"). */
@@ -132,7 +134,8 @@ export function claim(
   const found = ready(first);
   return (found.length > 0 ? found : ready(second)).map((job) => {
     const at = tx.database.clock();
-    const visibleAt = at + asked.leaseSeconds * 1000;
+    const longer = asked.parted && wasRead(job) ? 1 + Math.random() : 1;
+    const visibleAt = at + asked.leaseSeconds * longer * 1000;
     const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: at };
     tx.put(table, String(job.id), leased);
     return { ...leased, again: wasRead(job) };
@@ -239,6 +242,13 @@ const CHANGES: Readonly<
 };
 const FENCED_CHANGE =
   /^UPDATE pgmq\."q_(\w+)" SET (.+) WHERE msg_id = \$1::bigint AND read_ct = \$2( RETURNING msg_id)?$/;
+/** What sends dead letters back, by pages (packages/queue/src/redrive.ts). */
+const LAST_LETTER = /^SELECT coalesce\(max\(msg_id\), 0\)::text AS last FROM pgmq\."q_(\w+)"$/;
+const LETTERS =
+  /^SELECT letter\.msg_id::text AS msg_id, letter\.message FROM pgmq\."q_(\w+)" AS letter WHERE .* LIMIT (\d+) FOR UPDATE SKIP LOCKED$/;
+const SEND_LETTERS =
+  /^WITH letters AS \( DELETE FROM pgmq\."q_(\w+)" WHERE .* INSERT INTO pgmq\."q_(\w+)" \(vt, headers, message\) /;
+
 /** A moment as the bounds of a claim are given: text, which the claim is given back. */
 const moment = (value: unknown): number =>
   value === "-infinity" ? Number.NEGATIVE_INFINITY : Number(value);
@@ -318,6 +328,7 @@ export async function pgmqStatement(
       after: { read: String(values[2]), fresh: String(values[3]) },
       above: { read: moment(values[4]), fresh: moment(values[5]) },
       readFirst: values[6] === true,
+      parted: text.includes("random()"),
     });
     return rows(
       jobs.map((job, i) => ({
@@ -331,6 +342,38 @@ export async function pgmqStatement(
         place: i + 1,
       })),
     );
+  }
+  const lastOf = LAST_LETTER.exec(text);
+  if (lastOf !== null) {
+    const ids = tx.all(jobsOf(lastOf[1] as string)).map((job) => job.id);
+    return rows([{ last: String(Math.max(0, ...ids)) }]);
+  }
+  const looking = LETTERS.exec(text);
+  if (looking !== null) {
+    const table = jobsOf(looking[1] as string);
+    const now = tx.database.clock();
+    const due = tx
+      .all(table)
+      .filter((job) => job.id > Number(values[0]) && job.id <= Number(values[1]))
+      .filter((job) => job.visibleAt <= now && "message" in (job.message as object))
+      .sort((a, b) => a.id - b.id)
+      .filter((job) => tx.tryLock(table, String(job.id), "update"))
+      .slice(0, Number(looking[2]));
+    return rows(
+      due.map((job) => ({ msg_id: String(job.id), message: structuredClone(job.message) })),
+    );
+  }
+  const moving = SEND_LETTERS.exec(text);
+  if (moving !== null) {
+    const [, from, to] = moving as unknown as [string, string, string];
+    const [ids, moved, apart] = values as [string[], number, number];
+    const letters = ids.flatMap((id) => tx.get(jobsOf(from), id) ?? []).sort((a, b) => a.id - b.id);
+    for (const [place, letter] of letters.entries()) {
+      tx.remove(jobsOf(from), String(letter.id));
+      const { message } = letter.message as { message: unknown };
+      await send(tx, to, message, (Number(moved) + place) * Number(apart), letter.headers);
+    }
+    return { rows: [], rowCount: letters.length };
   }
   const bounding = BOUNDS.exec(text);
   if (bounding !== null) {
