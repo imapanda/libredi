@@ -206,7 +206,7 @@ describe("a stored flow", () => {
       return { ...record, settings: { ...record.settings, format, ...more } };
     };
     expect(refusal(named("orders: daily.csv"))).toBe(
-      "Flow 7: the file name of the delivery has a character Windows refuses (/ \\ : * ? \" < > |): change the file names of the flow's format, or its outputName.",
+      'Flow 7: its files could not be delivered: settings.format.files[0].name cannot name a file that is delivered: with the id of its message (settings.fileNames), it has a character Windows refuses (/ \\ : * ? " < > |).',
     );
     // As delivered, with the id of the message: CON-<id>.txt is no reserved name, CON.txt is.
     expect(flowOfRecord(named("CON.txt"), [])).toMatchObject({ direction: "inbound" });
@@ -298,6 +298,21 @@ describe("a stored flow", () => {
       [],
     );
     expect(flow).toMatchObject({ outputName: "orders.csv", fileNames: "as-configured" });
+  });
+
+  it("refuses a flow whose files no delivery would take, before a message meets it (#637)", async () => {
+    const record = await example("orders-to-csv");
+    const format = record.settings["format"] as { files: { name: string }[] };
+    const files = [{ ...format.files[0], name: "orders: daily.csv" }];
+    expect(
+      refusal({ ...record, settings: { ...record.settings, format: { ...format, files } } }),
+    ).toContain("its files could not be delivered: settings.format.files[0].name cannot name");
+    const json = { formatVersion: 1, format: "json", name: "Orders" };
+    const named = (outputName: unknown) => ({
+      ...record,
+      settings: { ...record.settings, format: json, outputName },
+    });
+    expect(refusal(named("orders."))).toContain("settings.outputName cannot name");
   });
 
   it("refuses, with what to fix, a flow that cannot run", async () => {
@@ -691,7 +706,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a stored flow read from PostgreSQL", 
           flowOfRecord({ ...record, settings }, []);
         } catch (error) {
           const { message } = error as Error;
-          if (message.includes("the file name of the delivery")) {
+          if (message.includes("its files could not be delivered")) {
             refusedByTheWorker.push([flow, name]);
           } else {
             // A name its format refuses too: no version ever ran this flow.

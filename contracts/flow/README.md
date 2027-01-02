@@ -75,12 +75,19 @@ file there, through the api. What it needs that a column does not say is in `set
 | `format` | The ERP format, as a document (the content of the format file, not its path) |
 | `envelope` | Outbound: the envelope, as in the flow file (`lineBreak` is `lf` or `crlf`), without `test` |
 | `message` | `{ "agency": "UN" }`: UNH 0051, `UN` when absent |
-| `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent |
+| `outputName` | The file name of a JSON or XML format, which names none; `output.json` or `output.xml` when absent. It follows the rule below |
 | `fileNames` | Inbound: `per-message` (the default: the message id before the extension) or `as-configured`. Outbound: `per-message` adds the message id to the name of each interchange ([below](#the-names-of-what-goes-to-a-partner)) |
 | `acceptTests` | `true` for production to take what the partner marks as a test (UNB 0035): inbound, its interchanges, as real ones; outbound, its CONTRLs for what the flow sent. By default, these files fail there with `TEST_IN_PRODUCTION` |
 | `acknowledgements` | `{ "endpoint": "<name>" }`: where the CONTRLs of an inbound flow with `acknowledgement` `contrl` go; `"fileNames": "per-message"` beside it adds the message id to their names |
 | `overrides` | The partner's rules, as documents (the content of the files), at most 8, in order ([below](#the-partners-rules)) |
 | `parties` | The expected parties, by environment, as in the file ([below](#the-expected-parties)) |
+
+**The names of the files** an inbound flow writes (`outputName`, or those of its CSV or fixed-width
+format), with the id of the message that `fileNames` adds, must be names a delivery takes
+([`transport.deliver`](../jobs/transport-deliver.schema.json), `fileName`): at most 200 bytes of
+UTF-8, none of `/ \ : * ? " < > |`, no control or invisible character, no space or dot at an end, and
+not a name Windows reserves. The api refuses a flow that breaks it when it is saved or promoted, with
+the setting and the rule, and the worker does not run one (#637).
 
 The worker delivers to the flow's destination endpoint, by its name, which must be one of the
 connectors' (lowercase letters, digits, `.`, `_`, `-`). A message whose flow lacks what it needs

@@ -12,7 +12,6 @@ export {
   EVENTS_QUEUE,
   eventJobs,
   MESSAGES_QUEUE,
-  perMessage,
   pipelineJobs,
   SCHEDULES_QUEUE,
   scheduleJobs,

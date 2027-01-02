@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { perMessageName } from "@libredi/contracts/delivery-name";
 import {
   type Acknowledged,
   acknowledge,
@@ -53,11 +54,10 @@ import { afterTries, jobArchive } from "./job-archive.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
-  deliveryNameProblem,
+  deliveryNameRefusal,
   endpointGroup,
   MESSAGES_QUEUE,
   partnerGroup,
-  perMessage,
   pipelineJobs,
 } from "./jobs.ts";
 import { packedDocuments } from "./packed-documents.ts";
@@ -97,7 +97,7 @@ export function partnerFileName(
   message: Pick<StoredMessage, "id" | "environment">,
   fileNames?: "per-message",
 ): string {
-  const base = fileNames === "per-message" ? perMessage(reference, message.id) : reference;
+  const base = fileNames === "per-message" ? perMessageName(reference, message.id) : reference;
   const test = isTest(message) ? ".test" : "";
   return `${base}${test}${kind === "contrl" ? ".contrl" : ""}.edi`;
 }
@@ -1473,7 +1473,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // Trying again gives the same name: the message fails, and says which rule the name breaks,
     // never the name, which can hold values of the document (#435). The handler's transaction
     // rolls back, so none of the files of a set is sent.
-    const problem = deliveryNameProblem(output.name);
+    const problem = deliveryNameRefusal(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
     const delivery: Job = {
       type: "transport.deliver",
@@ -1640,7 +1640,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         outputs.push({
           name:
             (flow.fileNames ?? "per-message") === "per-message"
-              ? perMessage(file.name, message.id)
+              ? perMessageName(file.name, message.id)
               : file.name,
           sha256: await archive.put(file.bytes),
           size: file.bytes.length,

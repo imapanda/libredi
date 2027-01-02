@@ -1,3 +1,4 @@
+import { flowFileNamesProblem } from "@libredi/contracts/delivery-name";
 import { partiesProblem } from "@libredi/edifact";
 import { EInvoiceFormatError, loadEInvoiceFormat } from "@libredi/einvoice";
 import { canonicalJson, documentSha256 } from "@libredi/mapping/digest";
@@ -204,31 +205,44 @@ function checkEnvelope(settings: Readonly<Record<string, unknown>> | undefined):
 }
 
 /**
- * Refuses a `fileNames` the worker does not know (#608): it would name the files as if the setting
- * were absent, and a typing mistake would show only once two files meet (`CONFLICT`).
+ * Why a `fileNames` is none the worker knows (#608), or undefined: it would name the files as if the
+ * setting were absent, and a typing mistake would show only once two files meet (`CONFLICT`).
  */
-function checkFileNames(
-  direction: Flow["direction"],
-  settings: Readonly<Record<string, unknown>> | undefined,
-): void {
-  const check = (at: string, value: unknown, allowed: readonly string[], otherwise: string) => {
-    if (value === undefined || allowed.includes(value as string)) return;
-    throw new ConfigurationError(400, `${at} is ${allowed.join(" or ")}, or absent: ${otherwise}.`);
-  };
-  check(
-    "settings.fileNames",
-    settings?.["fileNames"],
-    direction === "inbound" ? ["per-message", "as-configured"] : ["per-message"],
-    direction === "inbound" ? "per-message" : "the interchanges are named by their reference",
-  );
+function namingProblem({
+  direction,
+  settings,
+}: Pick<NewFlowInput, "direction" | "settings">): string | undefined {
+  const check = (at: string, value: unknown, allowed: readonly string[], otherwise: string) =>
+    value === undefined || allowed.includes(value as string)
+      ? undefined
+      : `${at} is ${allowed.join(" or ")}, or absent: ${otherwise}.`;
   const acknowledgements = settings?.["acknowledgements"];
-  if (!isObject(acknowledgements)) return;
-  check(
-    "settings.acknowledgements.fileNames",
-    acknowledgements["fileNames"],
-    ["per-message"],
-    "the CONTRLs are named by their reference",
+  return (
+    check(
+      "settings.fileNames",
+      settings?.["fileNames"],
+      direction === "inbound" ? ["per-message", "as-configured"] : ["per-message"],
+      direction === "inbound" ? "per-message" : "the interchanges are named by their reference",
+    ) ??
+    (isObject(acknowledgements)
+      ? check(
+          "settings.acknowledgements.fileNames",
+          acknowledgements["fileNames"],
+          ["per-message"],
+          "the CONTRLs are named by their reference",
+        )
+      : undefined)
   );
+}
+
+/** Why the ERP files of a flow could never be delivered (#637), or undefined when they can. */
+const undeliverable = ({ direction, settings }: Pick<NewFlowInput, "direction" | "settings">) =>
+  direction === "inbound" ? flowFileNamesProblem(settings ?? {}) : undefined;
+
+/** Refuses a flow whose files have no name, or one every delivery would refuse. */
+function checkNames(flow: Pick<NewFlowInput, "direction" | "settings">): void {
+  const problem = namingProblem(flow) ?? undeliverable(flow);
+  if (problem !== undefined) throw new ConfigurationError(400, problem);
 }
 
 /**
@@ -965,9 +979,9 @@ export class ConfigurationService {
   async createFlow(environment: string, input: NewFlowInput) {
     const key = this.#editable(environment);
     checkEnvelope(input.settings);
+    checkNames(input);
     checkAcceptTests(input.settings);
     checkValidation(input.validation);
-    checkFileNames(input.direction, input.settings);
     checkOverrides(input);
     return this.#repository.transaction(async () => {
       const now = this.#now();
@@ -1017,10 +1031,13 @@ export class ConfigurationService {
       unchangedSince("flow", flow, expectedUpdatedAt);
       // A client that reads a flow and sends it back whole gives what an earlier version stored.
       if (input.validation !== flow.validation) checkValidation(input.validation);
-      checkFileNames(flow.direction, input.settings);
       if (input.settings !== undefined) checkOverrides({ ...flow, settings: input.settings });
       const updated = merge(flow, { ...input, updatedAt: this.#now() });
       await this.#checkFlow(updated, flow);
+      // A flow saved before the rule can still be renamed or turned off, not turned on.
+      if (input.settings !== undefined || (updated.enabled && !flow.enabled)) {
+        checkNames(updated);
+      }
       await this.#repository.saveFlow(updated);
       return updated;
     });
@@ -1280,17 +1297,13 @@ export class ConfigurationService {
     }
     if (flow.mappings.length === 0) problems.push("The flow has no mapping.");
     // Saved by a version that did not look: the worker would fail each message of the flow (#711).
-    for (const check of [
-      () => checkOverrides(flow),
-      () => checkFileNames(flow.direction, flow.settings),
-    ]) {
-      try {
-        check();
-      } catch (error) {
-        if (!(error instanceof ConfigurationError)) throw error;
-        problems.push(error.message);
-      }
+    try {
+      checkOverrides(flow);
+    } catch (error) {
+      if (!(error instanceof ConfigurationError)) throw error;
+      problems.push(error.message);
     }
+    problems.push(...[namingProblem(flow), undeliverable(flow)].filter((p) => p !== undefined));
 
     const inProduction = async (name: string): Promise<Endpoint | undefined> =>
       (await this.#repository.listEndpoints(target, { name }))[0];

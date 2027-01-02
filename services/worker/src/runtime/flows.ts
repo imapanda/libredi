@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chainProblem } from "@libredi/contracts/canonical-check";
+import { flowFileNamesProblem } from "@libredi/contracts/delivery-name";
 import { applyOverrides, type OverridesView, partiesOf, type RegistryView } from "@libredi/edifact";
 import { loadEInvoiceFormat } from "@libredi/einvoice";
 import {
@@ -13,7 +14,6 @@ import {
 import type { Mapping } from "@libredi/mapping";
 import type { SqlClient } from "@libredi/queue";
 import { checkOverrides, type Registry, validateOverrides } from "@libredi/registry";
-import { deliveryNameProblem, perMessage as perMessageName } from "../pipeline/jobs.ts";
 import {
   type ErpFormat,
   type Flow,
@@ -152,9 +152,6 @@ function overridesOf(
   }
   return { overrides };
 }
-
-/** An id as long as any message's, for the length of a name that holds it. */
-const ANY_MESSAGE = "00000000-0000-4000-8000-000000000000";
 
 /** The names of what goes to a partner hold the message id: as its settings ask, or as they must. */
 const perMessage = (asked: unknown, shared: boolean): { fileNames?: "per-message" } =>
@@ -307,19 +304,16 @@ export function flowOfRecord(
       };
     }
     const fileNames = settings["fileNames"];
+    // Before any file of the partner is accepted (#654): a name the connectors refuse would fail
+    // each message once its CONTRL is sent.
+    const names = flowFileNamesProblem(settings);
+    if (names !== undefined) throw problem(`its files could not be delivered: ${names}`);
     const outputName =
       format.format === "einvoice"
         ? "invoice.xml"
         : typeof settings["outputName"] === "string"
           ? settings["outputName"]
           : `output.${format.format}`;
-    // The names its files would be delivered under, before any file of the partner is accepted
-    // (#654): a name the connectors refuse would fail each message once its CONTRL is sent.
-    for (const name of "files" in format ? format.files.map((file) => file.name) : [outputName]) {
-      const delivered = fileNames === "as-configured" ? name : perMessageName(name, ANY_MESSAGE);
-      const refused = deliveryNameProblem(delivered);
-      if (refused !== undefined) throw problem(`${refused}.`);
-    }
     return {
       ...common,
       direction: "inbound",

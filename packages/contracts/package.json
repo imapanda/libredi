@@ -33,6 +33,7 @@
     "./reference-evaluator": "./src/reference-evaluator.ts",
     "./canonical-schemas": "./src/generated/canonical-schemas.ts",
     "./canonical-check": "./src/canonical-check.ts",
+    "./delivery-name": "./src/delivery-name.ts",
     "./fixtures": "./src/fixtures.ts",
     "./testing/arbitrary": "./src/testing/arbitrary.ts"
   }

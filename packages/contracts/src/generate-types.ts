@@ -139,6 +139,45 @@ export const canonicalSchemas: {
 }
 
 /**
+ * TypeScript source that holds the rule on the file names of a delivery as data, from the contract
+ * of its job, so that the services check a name without reading contracts/ at run time
+ * (`./delivery-name.ts`, #637).
+ */
+export function generateDeliveryNameRule(
+  schema: unknown = loadJson("jobs/transport-deliver.schema.json"),
+): Promise<string> {
+  const { fileName } = (
+    schema as {
+      properties: {
+        fileName: {
+          maxLength: number;
+          pattern: string;
+          not: { anyOf: ({ enum: string[] } | { pattern: string })[] };
+        };
+      };
+    }
+  ).properties;
+  const literal = (text: string) => `^${text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$`;
+  const rule = {
+    maxLength: fileName.maxLength,
+    pattern: fileName.pattern,
+    refused: fileName.not.anyOf.flatMap((one) =>
+      "enum" in one ? one.enum.map(literal) : [one.pattern],
+    ),
+  };
+  return Promise.resolve(`${banner("The rule on the file names of a delivery, as data: the patterns of regular expressions.", "contracts/jobs/transport-deliver.schema.json")}
+
+export const deliveryNameRule: {
+  readonly maxLength: number;
+  /** What a name must match. */
+  readonly pattern: string;
+  /** What it must not. */
+  readonly refused: readonly string[];
+} = ${JSON.stringify(rule, null, 2)};
+`);
+}
+
+/**
  * The validators of the canonical documents, as code (`./canonical-check.ts`, #638): a mapping runs in
  * a process that may not make code from text, where Ajv could not compile a schema, and no service
  * then spends the time of its first document on it. A validator stops at the first problem.
@@ -199,6 +238,7 @@ export const GENERATED = [
   { file: "openapi.ts", generate: generateOpenApiDocument },
   { file: "mapping-schema.ts", generate: generateMappingSchema },
   { file: "canonical-schemas.ts", generate: generateCanonicalSchemas },
+  { file: "delivery-name.ts", generate: generateDeliveryNameRule },
   { file: "canonical-validators.ts", generate: generateCanonicalValidators },
 ].map((entry) => ({ ...entry, path: `${generatedDir}${entry.file}` }));
 

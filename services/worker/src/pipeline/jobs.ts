@@ -1,3 +1,4 @@
+import { deliveryNameProblem } from "@libredi/contracts/delivery-name";
 import { JobTypes } from "@libredi/queue";
 import transportDeliver from "../../../../contracts/jobs/transport-deliver.schema.json" with {
   type: "json",
@@ -124,66 +125,15 @@ export const deliverJobs = new JobTypes([
 ]);
 
 /**
- * The most bytes of UTF-8 a delivered file's name may have (#472): the 255 of most file systems,
- * less what the temporary names a file is written under add (up to 36 bytes). The contract can
- * only count characters; the connectors check the same bound.
+ * Why a delivery may not have this file name, or undefined when it may (the contract of
+ * transport.deliver, #472). The reason names the rule, never the name, which can hold values of the
+ * document (#435): it goes into the message's error.
  */
-export const MAX_DELIVERY_NAME_BYTES = 200;
-
-/** Whether a file name fits MAX_DELIVERY_NAME_BYTES. */
-export const fitsAFileSystem = (name: string) =>
-  Buffer.byteLength(name, "utf8") <= MAX_DELIVERY_NAME_BYTES;
-
-/** `orders.csv` for message `id`: `orders-<id>.csv`; a name without extension gets `-<id>`. */
-export function perMessage(name: string, id: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? `${name}-${id}` : `${name.slice(0, dot)}-${id}${name.slice(dot)}`;
-}
-
-/** What a name may break of the contract's `fileName`, in the order it is said. */
-const NAME_RULES: readonly (readonly [RegExp, string])[] = [
-  [/^$/, "is empty"],
-  [/[/\\:*?"<>|]/, 'has a character Windows refuses (/ \\ : * ? " < > |)'],
-  [/\p{Cc}/u, "has a control character"],
-  [
-    /[\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/,
-    "has an invisible character, which could make it read as another name",
-  ],
-  [/^[ .]|[ .]$/, "starts or ends with a space or a dot"],
-  [
-    /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3]) *(\..*)?$/i,
-    "is a name Windows reserves (CON, NUL, COM1...)",
-  ],
-];
-
-/**
- * Why a delivery may not have this file name, or undefined when it may: the one rule it breaks
- * first (#654), never the name, which can hold values of the document (#435): it goes into the
- * message's error. The contract decides; a name it refuses for no rule listed here says so.
- */
-export function deliveryNameProblem(name: string): string | undefined {
-  const because = (rule: string) =>
-    `the file name of the delivery ${rule}: change the file names of the flow's format, or its outputName`;
-  if (!fitsAFileSystem(name)) {
-    return because(
-      `is ${Buffer.byteLength(name, "utf8")} bytes of UTF-8, more than ${MAX_DELIVERY_NAME_BYTES}`,
-    );
-  }
-  const broken = NAME_RULES.find(([rule]) => rule.test(name));
-  if (broken !== undefined) return because(broken[1]);
-  try {
-    deliverJobs.check({
-      type: "transport.deliver",
-      version: 1,
-      messageId: "00000000-0000-4000-8000-000000000000",
-      environment: "test",
-      enqueuedAt: new Date(0).toISOString(),
-      payload: { endpoint: "check", fileName: name, archiveSha256: "0".repeat(64) },
-    });
-  } catch {
-    return because("is refused by contracts/jobs/transport-deliver.schema.json");
-  }
-  return undefined;
+export function deliveryNameRefusal(name: string): string | undefined {
+  const problem = deliveryNameProblem(name);
+  return problem === undefined
+    ? undefined
+    : `the file name of the delivery ${problem}: change the file names of the flow's format, or its outputName`;
 }
 
 /** What the connectors say of a delivery (contracts/jobs/transport-result.schema.json). */

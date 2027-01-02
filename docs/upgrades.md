@@ -159,7 +159,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   need.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
-  ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
+  ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow. The api answers 400
+  when such a flow is created, turned on or given other settings, and its promotion is refused: a
+  script that sends flow documents (`libredi flow import`) meets it too (#637).
 - **Lenient validation** (#704) is refused by the api, but from a flow that has it already, and
   gone from the console: it never changed anything. What a partner may bend is said rule by rule,
   in the `overrides` of its flow, which the worker now applies (#711, [the partner's
