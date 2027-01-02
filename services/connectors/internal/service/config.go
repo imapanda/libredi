@@ -174,7 +174,13 @@ type DeliverConfig struct {
 	// no deployment that serves it is there, before it fails here; DefaultForeignWait when zero.
 	// Longer than that deployment may be stopped (an upgrade, an outage).
 	ForeignWait Duration `json:"foreignWait,omitempty"`
+	// RetryFor is how long a delivery that fails for what may pass, such as the partner's server
+	// down, is tried again, from when its job was sent; DefaultRetryFor when zero.
+	RetryFor Duration `json:"retryFor,omitempty"`
 }
+
+// maxRetryFor is the longest RetryFor: a file that leaves a week late is a person's decision.
+const maxRetryFor = Duration(7 * 24 * time.Hour)
 
 // DefaultPerEndpoint is how many deliveries go to one endpoint at once, per replica.
 const DefaultPerEndpoint = 2
@@ -301,6 +307,9 @@ func (c *Config) Validate() error {
 		if u, err := url.Parse(cc.ConsoleURL); cc.ConsoleURL != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "") {
 			errs = append(errs, errors.New("certificateCheck.consoleUrl must be an http or https URL"))
 		}
+	}
+	if c.Deliver != nil && (c.Deliver.RetryFor < 0 || c.Deliver.RetryFor > maxRetryFor) {
+		errs = append(errs, errors.New("deliver.retryFor must be between 0 and 168h"))
 	}
 	if c.Deliver != nil && c.Deliver.ForeignWait < 0 {
 		errs = append(errs, errors.New("deliver.foreignWait must not be negative"))

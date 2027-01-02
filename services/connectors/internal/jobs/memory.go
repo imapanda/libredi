@@ -33,6 +33,7 @@ type memEntry struct {
 	visibleAt time.Time
 	attempts  int
 	claimed   bool // once at least, whatever attempts says since a Defer
+	committed bool
 }
 
 func (m *Memory) now() time.Time {
@@ -100,7 +101,8 @@ func (m *Memory) Claim(_ context.Context, queue string, limit int, lease time.Du
 		e.visibleAt = now.Add(lease)
 		q.at.answered(now, readFirst, true, again, e.group)
 		out = append(out, ClaimedJob{Claim: Claim{Queue: queue, ID: e.id, Attempt: e.attempts},
-			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt})
+			Message: slices.Clone(e.message), Group: e.group, EnqueuedAt: e.enqueued, LeaseEndsAt: e.visibleAt,
+			Committed: e.committed})
 	}
 	return out, nil
 }

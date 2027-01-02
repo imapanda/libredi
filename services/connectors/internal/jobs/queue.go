@@ -63,10 +63,17 @@ type Outgoing struct {
 // maxGroup is the longest Group in bytes, as in @libredi/queue: an index holds it.
 const maxGroup = 200
 
+// maxReason is the longest reason kept with a dead letter, in characters (ADR 14).
+const maxReason = 2000
+
 // storable is the reason of a dead letter as jsonb takes it: the text of an error can quote what a
-// file or a server holds, and jsonb refuses U+0000 and what is not UTF-8.
+// file or a server holds, of any length, and jsonb refuses U+0000 and what is not UTF-8.
 func storable(reason string) string {
-	return strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
+	if kept := []rune(reason); len(kept) > maxReason {
+		reason = string(kept[:maxReason-1]) + "…"
+	}
+	return reason
 }
 
 // Queue is the port the consumer takes jobs through. Extend, Commit, Complete, Release, Defer and

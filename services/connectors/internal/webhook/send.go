@@ -27,7 +27,7 @@ type Config struct {
 	URL       string          `json:"url"`
 	Secret    secret.Ref      `json:"secret"`
 	AllowHTTP bool            `json:"allowHttp,omitempty"` // plain http, for a receiver on a private network
-	Timeout   config.Duration `json:"timeout,omitempty"`   // per attempt, 30 s when zero
+	Timeout   config.Duration `json:"timeout,omitempty"`   // while nothing moves either way, 30 s when zero
 }
 
 // Validate checks the configuration without reading the secret.
@@ -77,15 +77,56 @@ func NewSender(c Config, getenv func(string) string, client *http.Client) (*Send
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.Proxy = nil
 		t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return egress.Dial(ctx, network, addr, timeout)
+			conn, err := egress.Dial(ctx, network, addr, timeout)
+			if err != nil {
+				return nil, err
+			}
+			_ = conn.SetDeadline(time.Now().Add(timeout))
+			return &activeConn{Conn: conn, idle: timeout}, nil
 		}
+		// One connection per try: activeConn closes one that idles, which a pool would hand out.
+		t.DisableKeepAlives = true
 		transport = t
 	}
 	return &Sender{url: c.URL, secret: key, client: &http.Client{
+		// No Timeout: it would bound the whole transfer, and a large file to a slow receiver would
+		// never go. activeConn ends a try where nothing moves, the job's timeout the others.
 		Transport:     transport,
-		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+// activeConn ends once nothing was read or written for idle. Each read or write that ends gives
+// both directions that time again: while a body goes out, the answer being waited for is not late.
+type activeConn struct {
+	net.Conn
+	idle time.Duration
+}
+
+func (c *activeConn) moved(n int) {
+	if n > 0 {
+		_ = c.SetDeadline(time.Now().Add(c.idle))
+	}
+}
+
+func (c *activeConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.moved(n)
+	return n, err
+}
+
+func (c *activeConn) Write(b []byte) (int, error) {
+	// In pieces: a write of a large buffer ends, and counts as movement, only once all of it is out.
+	written := 0
+	for written < len(b) {
+		n, err := c.Conn.Write(b[written:min(written+32<<10, len(b))])
+		written += n
+		c.moved(n)
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 // Result describes a delivered webhook.
@@ -96,6 +137,11 @@ type Result struct {
 
 // StatusError is a non-2xx answer.
 type StatusError struct{ Status int }
+
+// Temporary reports whether the receiver may take the same call later: 408, 429 and 5xx.
+func (e StatusError) Temporary() bool {
+	return e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
 
 func (e StatusError) Error() string { return fmt.Sprintf("webhook: status %d", e.Status) }
 
@@ -162,8 +208,12 @@ func (s *Sender) SendFrom(ctx context.Context, idempotencyKey, contentType strin
 		switch {
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
 			return nil
-		case resp.StatusCode == http.StatusRequestTimeout, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode >= 500:
-			return StatusError{resp.StatusCode}
+		case StatusError{resp.StatusCode}.Temporary():
+			err := error(StatusError{resp.StatusCode})
+			if wait := retry.AfterHeader(resp.Header.Get("Retry-After"), now()); wait > 0 {
+				err = retry.After(err, wait)
+			}
+			return err
 		default:
 			return retry.Permanent(StatusError{resp.StatusCode})
 		}
