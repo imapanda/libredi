@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"io"
 	"strings"
@@ -126,11 +125,56 @@ func TestIMAPLoginErrors(t *testing.T) {
 		{"SERVERBUG", no(imap.ResponseCodeServerBug), false},
 		{"BAD", &imap.Error{Type: imap.StatusResponseTypeBad, Text: "try later"}, false},
 		{"a cut connection", io.ErrUnexpectedEOF, false},
-		{"a refused certificate", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, true},
 	} {
 		err := loginError("imap.partner.test", c.err)
 		if retry.IsPermanent(err) != c.permanent || !errors.Is(err, c.err) {
 			t.Errorf("%s: %v, permanent %v", c.name, err, retry.IsPermanent(err))
+		}
+	}
+}
+
+// A certificate that fails verification is said to be that, whichever way the mailbox logs in and the
+// connection is secured: the service checks it and alerts. Nothing was given to the server, and the next
+// poll tries again.
+func TestIMAPSaysThatACertificateIsRefused(t *testing.T) {
+	tlsConfig, _ := testTLS(t)
+	for _, mode := range []string{TLSImplicit, TLSStartTLS} {
+		for _, withToken := range []bool{false, true} {
+			var clear *tls.Config // the listener's, for a connection that is secured after the greeting
+			if mode == TLSImplicit {
+				clear = tlsConfig
+			}
+			ln, port := listen(t, clear)
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer func() { _ = c.Close() }()
+						if mode == TLSStartTLS {
+							_, _ = io.WriteString(c, "* OK [CAPABILITY IMAP4rev1 STARTTLS] ready\r\n")
+							line, _ := bufio.NewReader(c).ReadString('\n')
+							tag, _, _ := strings.Cut(line, " ")
+							_, _ = io.WriteString(c, tag+" OK go on\r\n")
+							c = tls.Server(c, tlsConfig)
+						}
+						if got, _ := io.ReadAll(c); len(got) != 0 {
+							t.Errorf("%s: the server was given %q", mode, got)
+						}
+					}()
+				}
+			}()
+			p := pollerOf(port)
+			p.Config.TLS = mode
+			if withToken {
+				p.tokens = (&tokenServer{}).start(t)
+			}
+			_, err := p.PollOnce(t.Context())
+			if !errors.As(err, new(*tls.CertificateVerificationError)) || retry.IsPermanent(err) || errors.As(err, new(loginFailed)) {
+				t.Errorf("%s, token %v: %v (permanent %v)", mode, withToken, err, retry.IsPermanent(err))
+			}
 		}
 	}
 }

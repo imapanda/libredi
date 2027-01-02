@@ -39,6 +39,7 @@ type serviceMetrics struct {
 	pollErrors, lastPoll, lastCleanPoll, interval *obs.Metric
 	tooLarge, quarantined, refused, disabled      *obs.Metric
 	filesChanging                                 *obs.Metric
+	letIn                                         *obs.Metric
 	intakeRefusals, intakeTurnedOff, lastRefusal  *obs.Metric
 	certExpiry, certDays, untrusted               *obs.Metric
 
@@ -72,6 +73,7 @@ func newServiceMetrics(r *obs.Registry, endpoints int) *serviceMetrics {
 		quarantined:     byEndpoint(r.Counter("libredi_connector_files_quarantined_total", "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED)", "endpoint", "environment", "code")),
 		refused:         r.Counter("libredi_connector_mails_refused_total", "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it", "endpoint", "environment", "reason").AtMost(max(obs.MostSeries, 2*(endpoints+1)*len(refusalReasons))),
 		disabled:        byEndpoint(r.Gauge("libredi_connector_endpoint_disabled", "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour", "endpoint", "environment")),
+		letIn:           byEndpoint(r.Counter("libredi_connector_mails_own_results_let_in_total", "Mails of a mailbox that came with an Authentication-Results header of the mail server's own id, which that server should remove, each time one is read", "endpoint", "environment")),
 		intakeRefusals:  byEndpoint(r.Counter("libredi_connector_intake_refusals_total", "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says", "endpoint", "environment")),
 		intakeTurnedOff: byEndpoint(r.Counter("libredi_connector_intake_turned_off_total", "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api", "endpoint", "environment")),
 		lastRefusal:     byEndpoint(r.Gauge("libredi_connector_last_intake_refusal_timestamp_seconds", "When the api last refused the connectors for a file of an endpoint", "endpoint", "environment")),
@@ -131,6 +133,7 @@ func (e endpointMetrics) mailbox() {
 		for _, reason := range refusalReasons {
 			m.refused.Add(0, e.name, e.environment, reason)
 		}
+		m.letIn.Add(0, e.name, e.environment)
 	}
 }
 

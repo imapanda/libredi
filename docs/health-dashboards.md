@@ -96,6 +96,7 @@ in [connectors](connectors.md#observability):
 | `libredi_connector_delivery_errors_total`, `libredi_connector_files_delivered_total` | `endpoint`, `environment` | A destination that takes nothing |
 | `libredi_connector_files_quarantined_total`, `libredi_connector_files_too_large_total`, `libredi_sftp_gateway_swept_total` | `endpoint`, `environment`, `code`; `outcome` | Files set aside |
 | `libredi_connector_mails_refused_total` | `endpoint`, `environment`, `reason` | Mails in the name of a partner that are not authenticated |
+| `libredi_connector_mails_own_results_let_in_total` | `endpoint`, `environment` | A mail server that does not remove the headers with its own id |
 | `libredi_connector_endpoint_disabled`, `libredi_connector_endpoint_untrusted`, `libredi_connector_certificate_expiry_timestamp_seconds` | `endpoint`, `environment` | An endpoint that is off, refused, or whose certificate expires soon |
 | `libredi_connector_intake_refusals_total`, `libredi_connector_last_intake_refusal_timestamp_seconds` | `endpoint`, `environment` | The api refuses the connectors, not their files |
 

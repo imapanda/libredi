@@ -41,6 +41,23 @@ func (f *fakeOpener) Open(_ context.Context, endpointID, field string) ([]byte, 
 	return nil, notStored{}
 }
 
+// A mailbox with oauth2 is refused, and no secret is opened for it: neither the mailbox's nor the client's.
+func TestMailboxWithOAuth2IsNotTested(t *testing.T) {
+	for name, stored := range map[string]string{"the client's secret": "clientSecret", "a password beside it": "password"} {
+		opener := &fakeOpener{}
+		tt := storedTester(opener, map[string]Destination{"12": imapDestination(email.Server{Host: "127.0.0.1", User: "u"})})
+		config := map[string]any{"host": "127.0.0.1", "user": "u", "oauth2": map[string]any{
+			"tokenUrl": "https://tokens.libredi.test/", "clientId": "c", "clientSecret": map[string]string{"stored": stored}}}
+		if stored == "password" {
+			config["password"] = map[string]string{"stored": stored}
+		}
+		res, err := tt.Run(t.Context(), Request{Kind: "mailbox", EndpointID: "12", Settings: settings(t, config)})
+		if !errors.Is(err, ErrBadRequest) || len(res.Steps) != 0 || len(opener.calls) != 0 {
+			t.Errorf("%s: %s, %v, opened %v; want a refusal, and nothing opened", name, steps(res), err, opener.calls)
+		}
+	}
+}
+
 func storedTester(op Opener, endpoints map[string]Destination) *Tester {
 	t := tester()
 	t.Opener, t.Endpoints = op, endpoints

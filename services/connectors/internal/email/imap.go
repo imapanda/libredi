@@ -50,7 +50,8 @@ type IMAPConfig struct {
 	// off and takes the From header as it is, for a mailbox that only a trusted relay
 	// writes to; the service warns about it when it starts.
 	RequireAuthentication string `json:"requireAuthentication,omitempty"`
-	// AuthServID is the authserv-id the receiving mail server writes at the start of its
+	// AuthServID is NoAuthServID for a server that writes none. Otherwise it is the authserv-id the
+	// receiving mail server writes at the start of its
 	// Authentication-Results headers (often its host name); required unless
 	// RequireAuthentication is "none". Only its own headers at the top of the mail count
 	// (Authenticated says which): the receiving server must report the check for every mail,
@@ -205,6 +206,9 @@ type Poller struct {
 	// too many, or not a mail that can be read) or a file refused for good, once it is in the error
 	// mailbox.
 	SetAside func()
+	// LetIn, when set, is told of each mail of an allowed sender that came with an Authentication-Results
+	// header of our mail server's own id, which that server should have removed. The mail is checked as any.
+	LetIn func()
 	// RefusedPause, when set, is how long every replica leaves the mailbox alone once it refused the login, or
 	// this poller for another reason that trying again could make worse: Run goes on after it, where it
 	// ends without.
@@ -216,6 +220,7 @@ type Poller struct {
 	Leases   lease.Leaser
 	Owner    string
 	password string
+	tokens   *tokens // instead of the password, with OAuth2
 
 	// What is remembered of messages from one poll to the next, by their UIDs, which hold while the
 	// mailbox keeps its UIDVALIDITY. PollOnce is not called concurrently (Run calls it in turn).
@@ -251,11 +256,39 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 	if err := errors.Join(c.Validate(), c.SenderCheck()); err != nil {
 		return nil, err
 	}
+	p := &Poller{Endpoint: endpoint, Config: c}
+	if c.OAuth2 != nil {
+		var err error
+		p.tokens, err = newTokens(*c.OAuth2, getenv)
+		return p, err
+	}
 	pw, err := c.Password.Resolve(getenv)
 	if err != nil {
 		return nil, err
 	}
-	return &Poller{Endpoint: endpoint, Config: c, password: string(pw)}, nil
+	p.password = string(pw)
+	return p, nil
+}
+
+// login gives the server the password, or the token. A token refused is not kept: another is asked for at
+// the next poll. No account is locked by one, and the next may be good: such a mailbox is tried again, less
+// and less often (loginBackoff), while every poll says what is wrong.
+func (p *Poller) login(client *imapclient.Client, token string) error {
+	host := p.Config.Host
+	if p.tokens == nil {
+		if err := client.Login(p.Config.User, p.password).Wait(); err != nil {
+			return loginError(host, err)
+		}
+		return nil
+	}
+	err := client.Authenticate(xoauth2{p.Config.User, token})
+	if err == nil {
+		return nil
+	}
+	if errors.As(err, new(*imap.Error)) {
+		p.tokens.forget(token)
+	}
+	return loginFailed{fmt.Errorf("imap %s: login: %w", host, err)}
 }
 
 // PollOnce processes the unseen messages under the mailbox lease. It returns
@@ -327,7 +360,13 @@ func (p *Poller) dial(ctx context.Context) (*imapclient.Client, *replies.Conn, e
 	options := &imapclient.Options{TLSConfig: tlsConfig}
 	switch c.TLS {
 	case "", TLSImplicit:
-		return imapclient.New(tls.Client(conn, tlsConfig), options), conn, nil
+		// Here, and not in the client, where a refused certificate can end as a closed connection.
+		secured := tls.Client(conn, tlsConfig)
+		if err := secured.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
+		return imapclient.New(secured, options), conn, nil
 	case TLSStartTLS:
 		client, err := imapclient.NewStartTLS(conn, options)
 		if err != nil {
@@ -401,6 +440,16 @@ type pollRun struct {
 // the connection ended before they did, and the poll may go on through another.
 func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err error) {
 	c := p.Config
+	token := ""
+	if p.tokens != nil { // before the connection, which would wait for it
+		token, _, err = p.tokens.get(ctx)
+		if ctx.Err() != nil { // the end of the poll, and no refusal
+			return false, fmt.Errorf("imap %s: a token: %w", c.Host, ctx.Err())
+		}
+		if err != nil {
+			return false, loginFailed{fmt.Errorf("imap %s: login: %w", c.Host, err)}
+		}
+	}
 	client, conn, err := p.dial(ctx)
 	if err != nil {
 		return false, fmt.Errorf("imap %s: connect: %w", c.Host, err)
@@ -417,12 +466,15 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		_ = conn.Close()
 		_ = client.Close()
 	}()
-	switch err := client.Login(c.User, p.password).Wait(); {
-	case err != nil && run.loggedIn:
-		// The password is good: the server has enough of our connections.
-		return false, loginFailed{fmt.Errorf("imap %s: login again: %w", c.Host, err)}
-	case err != nil:
-		return false, loginError(c.Host, err)
+	if err := p.login(client, token); err != nil {
+		if !errors.As(err, new(*imap.Error)) {
+			_ = conn.Close() // the login did not end: the server would take the LOGOUT for its next line
+		}
+		if run.loggedIn {
+			// The password is good: the server has enough of our connections.
+			return false, loginFailed{fmt.Errorf("again, in the same poll: %w", retry.NotPermanent(err))}
+		}
+		return false, err
 	}
 	run.loggedIn = true
 	mailbox := c.Mailbox
@@ -615,6 +667,9 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	case head.size > limit:
 		p.tooLarge("message", head.size)
 		return refuse(fmt.Errorf("message of %d bytes over the %d limit", head.size, limit))
+	}
+	if p.LetIn != nil && p.Config.Authentication() != AuthNone && letIn(fieldsOf(header), p.Config.AuthServID) {
+		p.LetIn()
 	}
 	// Before the body, which may be large, is asked for.
 	if ok, why := p.authenticated(header, from, single); !ok {

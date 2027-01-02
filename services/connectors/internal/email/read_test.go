@@ -656,6 +656,12 @@ const orderHeader = "Authentication-Results: mx.libredi.test; dmarc=pass header.
 // its text; an empty answer closes the connection. It completes every answer but one with a tag.
 func scripted(t *testing.T, answer func(connection int, command string) string) *Poller {
 	t.Helper()
+	return scriptedWith(t, "IMAP4rev1 MOVE SASL-IR AUTH=XOAUTH2", answer)
+}
+
+// scriptedWith is scripted for a server with these capabilities.
+func scriptedWith(t *testing.T, capabilities string, answer func(connection int, command string) string) *Poller {
+	t.Helper()
 	ln, port := listen(t, nil)
 	go func() {
 		for n := 1; ; n++ {
@@ -665,10 +671,19 @@ func scripted(t *testing.T, answer func(connection int, command string) string) 
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
+				_, _ = io.WriteString(conn, "* OK [CAPABILITY "+capabilities+"] ready\r\n")
+				waiting := "" // the tag of a command that has more to say
 				for lines := bufio.NewScanner(conn); lines.Scan(); {
 					tag, command, _ := strings.Cut(lines.Text(), " ")
+					if waiting != "" {
+						tag, command, waiting = waiting, lines.Text(), ""
+					}
 					reply := answer(n, command)
+					if strings.HasPrefix(reply, "+ ") {
+						_, _ = io.WriteString(conn, reply+"\r\n")
+						waiting = tag
+						continue
+					}
 					if reply == "" {
 						return
 					}
@@ -688,7 +703,7 @@ func scripted(t *testing.T, answer func(connection int, command string) string) 
 func usual(command, unseen string) string {
 	switch {
 	case strings.HasPrefix(command, "CAPABILITY"):
-		return "* CAPABILITY IMAP4rev1 MOVE\r\n"
+		return "* CAPABILITY IMAP4rev1 MOVE SASL-IR AUTH=XOAUTH2\r\n"
 	case strings.HasPrefix(command, "SELECT"):
 		return "* 2 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n"
 	case strings.HasPrefix(command, "UID SEARCH"):
@@ -987,12 +1002,12 @@ func TestIMAPPollBoundsTheAnswersOfTheServer(t *testing.T) {
 					go func() {
 						defer func() { _ = conn.Close() }()
 						flood := func(start string) { _, _ = io.Copy(conn, io.MultiReader(strings.NewReader(start), &loop{line: "1 "})) }
-						_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
+						_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1 MOVE SASL-IR AUTH=XOAUTH2] ready\r\n")
 						for lines := bufio.NewScanner(conn); lines.Scan(); {
 							tag, command, _ := strings.Cut(lines.Text(), " ")
 							switch {
 							case strings.HasPrefix(command, "CAPABILITY"):
-								_, _ = io.WriteString(conn, "* CAPABILITY IMAP4rev1 MOVE\r\n")
+								_, _ = io.WriteString(conn, "* CAPABILITY IMAP4rev1 MOVE SASL-IR AUTH=XOAUTH2\r\n")
 							case strings.HasPrefix(command, "SELECT"):
 								_, _ = io.WriteString(conn, "* 1 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n")
 							case strings.HasPrefix(command, "UID SEARCH") && endless == "SEARCH":

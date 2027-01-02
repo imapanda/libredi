@@ -318,6 +318,11 @@ func (t *Tester) mailbox(r *run, req Request) error {
 	if err := decode(req.Settings, &s); err != nil {
 		return err
 	}
+	if s.OAuth2 != nil {
+		// Before any secret is opened: where it would go is not one of the things a stored secret is bound
+		// to (Destination).
+		return fmt.Errorf("%w: a mailbox with oauth2 cannot be tested", ErrBadRequest)
+	}
 	if s.Host == "" || s.User == "" || s.Password.Validate() != nil {
 		return fmt.Errorf("%w: mailbox needs host, user and password", ErrBadRequest)
 	}

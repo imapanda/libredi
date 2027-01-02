@@ -602,6 +602,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		p.SetAside = func() { counted.inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, mailSetAside) }
 		counted.mailbox()
 		p.Rejected = func(r email.Refusal) { s.mailRefused(counted, r) }
+		p.LetIn = s.resultsLetIn(counted)
 		if e.IMAP.Authentication() == email.AuthNone {
 			s.log.Warn("the senders of this mailbox are not checked (requireAuthentication: none): "+
 				"its From headers are taken as written", "endpoint", e.Name)
@@ -646,6 +647,21 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		counted.destination()
 	}
 	return nil
+}
+
+// resultsLetIn counts the mails that Poller.LetIn tells of, and warns of them once a day: a server that is
+// not set up right may let one in with every mail. Calls are made in turn, as a mailbox is polled.
+func (s *Service) resultsLetIn(at endpointMetrics) func() {
+	var warned time.Time
+	return func() {
+		at.inc(func(m *serviceMetrics) *obs.Metric { return m.letIn })
+		if now := s.clock(); warned.IsZero() || now.Sub(warned) >= 24*time.Hour {
+			warned = now
+			s.log.Warn("a mail came with an Authentication-Results header of the mail server's own id, which that "+
+				"server should remove: see its settings in docs/connectors.md, files in (said once a day)",
+				"endpoint", at.name, "environment", at.environment, "errorCode", "OWN_RESULTS_LET_IN")
+		}
+	}
 }
 
 // mailRefused logs and counts a mail refused for its sender. The code and the reason are from

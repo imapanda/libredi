@@ -363,12 +363,23 @@ The check relies on that server, which must do four things:
   signature), as the RFC asks. OpenDKIM does not for `header.i`, so Libredi refuses a mail whose
   signatures hold anything but plain addresses, domains and names;
 - write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
-  `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
+  `AuthservIDWithJobID`). For a server that writes no id at all, as Microsoft 365, set
+  `"authServId": "none"`: its headers are then the ones without an id at the top of the mail.
+  **This is weaker**: nothing but its place tells the server's header from one that a sender
+  wrote, so a mail to which the server adds none would be taken at its word. Microsoft 365 adds
+  one to the mail it takes in; set it for no other server without reading what it writes, and not
+  for a mailbox that other systems write to without passing by it.
 
 Either of the first two keeps out the headers a sender wrote; a server that does neither for some
 mail lets one of them be the topmost. Check both: each protects when the other fails, for example
 while the filter that writes the headers is stopped. To see what your server writes, open the source
-of a mail it received, and read its headers from the top.
+of a mail it received, and read its headers from the top. When a mail of an allowed sender came with
+a header of the server's own id, below the server's, the log says so once a day (`OWN_RESULTS_LET_IN`)
+and `libredi_connector_mails_own_results_let_in_total` counts it, each time the mail is read: the
+second setting is missing, or the mail went through the server twice. The mail itself is checked as
+any other. None counted is no proof of the setting: one that follows the server's own headers with
+nothing in between looks like one of them. With `"authServId": "none"` nothing tells these headers,
+and none is counted.
 
 For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
 `dkim`, it must hold a pass for a signature whose domain is the From domain or a parent of it
@@ -473,12 +484,14 @@ A login the server refuses for its credentials pauses the mailbox's poller for a
 paused` in the log, and the alert `LibrediEndpointDisabled`) or until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
 `NO` without a code, or with `AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED` or another
-code that does not say it is temporary. So does a certificate that fails verification. A
+code that does not say it is temporary. A
 connection cut during the login, a `BAD` or `BYE` answer, and a refusal the server says is
 temporary ([RFC 5530](https://www.rfc-editor.org/rfc/rfc5530): `UNAVAILABLE`, `LIMIT`, `INUSE`,
 `SERVERBUG`) are tried again, as SFTP and FTP do. Since some servers answer a wrong password by
 cutting the connection, each login failure in a row doubles the wait before the next poll, up to
-an hour; a poll that does not fail at the login goes back to the interval.
+an hour; a poll that does not fail at the login goes back to the interval. A certificate that
+fails verification is no login: the mailbox is tried at every interval
+([below](#certificates-and-host-keys)).
 
 The pollers and the SFTP gateway hook record files through one client
 (`services/connectors/internal/intake`), built on the Go client generated from
@@ -583,6 +596,60 @@ mail server had just taken it, or had not been sent the end of it yet.
 
 A 5xx answer fails the message at once: `AUTHENTICATION_FAILED` for a refused user or password,
 `REJECTED` for the rest.
+
+### Mail servers that take a token instead of a password
+
+Microsoft 365 takes no password over IMAP any more, in any tenant, and plans to stop taking one over
+SMTP
+([Microsoft](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online)).
+An `imap` or `smtp` endpoint has `oauth2` instead of `password` for such a server. The connectors ask
+for a token in their own name, without a person (the client credentials grant of OAuth 2.0), and give
+it to the mail server with XOAUTH2:
+
+```json
+{
+  "name": "partner-mail",
+  "kind": "imap",
+  "imap": {
+    "host": "outlook.office365.com",
+    "user": "edi@company.example",
+    "oauth2": {
+      "tokenUrl": "https://login.microsoftonline.com/<tenant id>/oauth2/v2.0/token",
+      "clientId": "<application id>",
+      "clientSecret": { "file": "/run/secrets/mail_client_secret" },
+      "scope": "https://outlook.office365.com/.default"
+    },
+    "allowedSenders": ["@partner.example"],
+    "authServId": "none",
+    "errorMailbox": "Errors"
+  },
+  "poll": { "interval": "1m" }
+}
+```
+
+To send, the same `oauth2` goes in the `smtp` section, with `smtp.office365.com` and the address of
+the mailbox as `user` and in `from`. On the side of Microsoft 365, as
+[its documentation](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth)
+describes:
+
+1. Register an application in Microsoft Entra, with a client secret, and give it the application
+   permissions of Office 365 Exchange Online that it needs, `IMAP.AccessAsApp` to read and
+   `SMTP.SendAsApp` to send; an administrator consents to them.
+2. In Exchange Online PowerShell, register its service principal (`New-ServicePrincipal`, with the
+   object id of the *enterprise application*), and give it that one mailbox
+   (`Add-MailboxPermission -AccessRights FullAccess`, and `Add-RecipientPermission` to send as it).
+   Without this step the login is refused; given more mailboxes, the secret opens them all.
+3. Note the day the client secret ends: the connectors read it at start, so put the new one in place
+   and restart them before.
+
+A token is kept until five minutes before its end (half its life when that is under ten minutes),
+and asked for again when the mail server refuses it. When the token server refuses the client
+(`invalid_client`, `unauthorized_client`), or the mail server a token just made, a mailbox says so
+at each poll and goes on trying, less and less often, up to once an hour; a delivery is tried
+again as after any other failure, then fails with `AUTHENTICATION_FAILED`. Permissions just given
+in Exchange Online can take a while to be known. The token server is a destination like the others
+([below](#outbound-destinations)), and needs a certificate of a public authority. The connection
+test does not know `oauth2` yet (#944).
 
 ## Outbound destinations
 
@@ -886,6 +953,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_files_changing` | gauge | `endpoint`, `environment`: files that changed at every poll for an hour or more, and ten polls, so that they are not taken. Each replica counts from its own polls: read the `max` of them |
 | `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`, and `DAMAGED` over AS2; alert `LibrediFilesSetAside`) |
 | `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
+| `libredi_connector_mails_own_results_let_in_total` | counter | `endpoint`, `environment`: mails read that came with an `Authentication-Results` header of the mail server's own id ([files in](#files-in)) |
 | `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
