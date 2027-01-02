@@ -89,6 +89,7 @@ containers have them.
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
+| `packages/simulation` | Deterministic simulation testing of the message pipeline: the real code of the worker and of the intake, in one process, under a seeded scheduler that decides every interleaving and every fault, with what Libredi promises checked on each run. A failure gives its seed. See its [README](../packages/simulation/README.md). |
 | `samples/edifact` | Fictitious EDIFACT interchanges with expected results, for the tokenizer, parser and validator. See its [README](../samples/edifact/README.md). |
 | `samples/x12` | Fictitious X12 interchanges with expected results, whose segments and codes are invented. See its [README](../samples/x12/README.md). |
 | `contracts/` | OpenAPI (`openapi/`), job JSON Schemas (`jobs/`), canonical documents (`canonical/`), the mapping format (`mapping/`), the ERP file formats (`erp-formats/`), the EDIFACT registry schema (`registry/`) and the partner overrides schema (`overrides/`), written before the code. See its [README](../contracts/README.md). |
@@ -378,7 +379,9 @@ directory.
 
 One image and one CI job per service, and no service importing another service's code, are
 decision 1 of [ADR 10](adr/0010-service-boundaries-and-communication.md): code shared between
-services lives in `packages/*` and language-neutral interfaces in `contracts/`.
+services lives in `packages/*` and language-neutral interfaces in `contracts/`. One package reads
+the code of two services, and nothing of it ships: `packages/simulation`, which tests the worker and
+the intake together and would prove nothing on a copy of them.
 
 To add a service, copy `services/api` (or `services/connectors`), then:
 
