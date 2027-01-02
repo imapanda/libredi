@@ -249,6 +249,17 @@ describe("a call that is not answered", () => {
     left.abort();
     expect(await failure).toMatchObject({ status: 0, noAnswer: "cancelled" });
   });
+
+  it("says that whoever the client was made for has left", async () => {
+    vi.useRealTimers();
+    const left = new AbortController();
+    const { api, calls } = against(["hangs", health()], { signal: left.signal });
+    const failure = failureOf(api.getHealth());
+    left.abort();
+    const error = await failure;
+    expect(error).toMatchObject({ status: 0, noAnswer: "cancelled", attempts: 1 });
+    expect([judgeApi(error), calls.length]).toEqual(["unknown", 1]);
+  });
 });
 
 describe("a client with a circuit breaker", () => {

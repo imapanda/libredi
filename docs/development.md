@@ -87,6 +87,7 @@ containers have them.
 | `packages/db` | The PostgreSQL schema as plain SQL migrations (roles and schemas per service, configuration, messages, numbering, audit log) and the runner that applies them, safe with several replicas. See its [README](../packages/db/README.md). |
 | `packages/mapping` | The mapping runner: a pure evaluator of the mappings of `contracts/mapping` (also for the browser preview), and a pool of worker threads or processes that sandboxes it with limits on time, memory and the size of what it builds. See its [README](../packages/mapping/README.md). |
 | `packages/mcp-local` | The local MCP server over stdio: read-only tools to inspect and validate EDIFACT files, test mappings and explain errors, over the `libredi` commands. See [Local MCP server](mcp-local.md). |
+| `packages/mcp-text` | What both MCP servers say to an assistant: sentences made of their own words only, and the one envelope around text that comes from partners, users and files. See its [README](../packages/mcp-text/README.md). |
 | `packages/queue` | Jobs on pgmq queues through their SQL API: sends checked against `contracts/jobs`, handlers in one transaction with the removal of their job, retries with backoff, a dead-letter queue and redrive. See its [README](../packages/queue/README.md). |
 | `packages/registry` | The registry generator ([docs](registry-generator.md)): downloads the UN/ECE directories, parses them into the EDIFACT definition registry of `contracts/registry/`, and checks the result. Tests use fictitious files only. |
 | `packages/simulation` | Deterministic simulation testing of the message pipeline: the real code of the worker and of the intake, in one process, under a seeded scheduler that decides every interleaving and every fault, with what Libredi promises checked on each run. A failure gives its seed. See its [README](../packages/simulation/README.md). |
@@ -121,7 +122,10 @@ active admin token cannot be revoked. A token also has environments, `test` only
 or body) answers 403, a message of another environment is not found, and a promotion needs an
 admin token with production. A token cannot give an environment it does not have, the bootstrap
 token has both, and it is revoked only once an admin token with both exists. The last admin token
-of an environment cannot be revoked. An admin sees and revokes only the tokens whose every
+of an environment cannot be revoked. A token with `"assistant": true` is made for an AI assistant:
+it does what the tools of the [remote MCP server](mcp-remote.md) do, and nothing that is left to a
+person (`x-libredi-assistant` in the contract), whatever its role; it counts as no admin here. An
+admin sees and revokes only the tokens whose every
 environment it has, and the audit log shows a token the entries of its environments (and those
 without one). An environment a token does not list, known or not, is refused: the rule fails
 closed. To bootstrap again (the token expired, or every admin token
@@ -300,6 +304,7 @@ against the partner's identifiers. So (#480):
 | `scripts/sftp-gateway.sh` | Set up the SFTP gateway through SFTPGo's REST API, or bring it up to date: its event rules, the account of the connectors' sweeper and its key, and the users of the partners and the ERP (`rules`, `sweeper`, `user <name>`; needs `curl`, `jq`, and `docker` for `user`): see [Install](install.md#first-partner-over-sftp). |
 | `scripts/test-sftp-intake.sh` | Check what a partner's upload becomes on SFTPGo itself, in one container, with the limits of `compose.yaml` and the rules, the sweeper's account and the users that `scripts/sftp-gateway.sh` makes: recorded once, kept under a name of its own while the connectors are down, never replaced, and sent again by the sweeper whatever the partner's own limits (needs `docker`, `go`, `node`, `curl`, `jq`, `ssh-keygen`): see the [SFTP gateway](sftp-gateway.md#files-left-in-in). |
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
+| `e2e/assistant.sh` | A partner put in place through the tools of the MCP server alone, from its specification to two orders in the folder of the ERP, by a sequence of calls without any model ([remote MCP server](mcp-remote.md#from-a-specification-to-a-flow)); builds and removes a stack of its own. |
 
 The long runs (`long-run.test.ts`) use the loops of the worker and of the api again and again while
 everything fails at random, and fail when a message is lost or something is left behind. They take a

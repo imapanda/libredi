@@ -1,16 +1,7 @@
 import { randomBytes } from "node:crypto";
-import {
-  chmod,
-  lstat,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { say } from "@libredi/mcp-text";
 import { parse } from "yaml";
 import { readRegularFile, ToolProblem } from "./files.ts";
 
@@ -36,10 +27,10 @@ export interface Specification {
 }
 
 export async function readSpecification(file: string): Promise<Specification> {
-  const bytes = await readRegularFile(file, MAX_SPEC_BYTES, "The specification");
+  const bytes = await readRegularFile(file, MAX_SPEC_BYTES, say`The specification`);
   if (bytes.subarray(0, 5).toString("latin1") === "%PDF-") {
     throw new ToolProblem(
-      "This is a PDF. Take it in with ingest_specification, which turns it into text page by page on this machine, and read the text it gives; or convert it yourself with its pages kept, for example `pdftotext -layout guide.pdf guide.txt`.",
+      say`This is a PDF. Take it in with ingest_specification, which turns it into text page by page on this machine, and read the text it gives; or convert it yourself with its pages kept, for example \`pdftotext -layout guide.pdf guide.txt\`.`,
     );
   }
   const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes).replaceAll("\r\n", "\n");
@@ -58,7 +49,7 @@ export const SOURCES = "sources";
 export function checkDraftName(name: string): void {
   if (!DRAFT_NAME.test(name) || name === SOURCES) {
     throw new ToolProblem(
-      "A name is 1 to 64 lower case letters, digits and dashes, starting with a letter or a digit, such as sample-retail-orders (and not sources).",
+      say`A name is 1 to 64 lower case letters, digits and dashes, starting with a letter or a digit, such as sample-retail-orders (and not sources).`,
     );
   }
 }
@@ -95,7 +86,7 @@ const PAGE = /\b(?:pages?|p\.)\s*(\d{1,5})\b/i;
 export function reviewFields(mapping: unknown, specification: Specification): ReviewedField[] {
   const fields = (mapping as { fields?: Record<string, Field> } | null)?.fields;
   if (fields === undefined || fields === null || typeof fields !== "object") {
-    throw new ToolProblem("The draft has no fields.");
+    throw new ToolProblem(say`The draft has no fields.`);
   }
   const reviewed: ReviewedField[] = [];
   const problems: string[] = [];
@@ -136,19 +127,31 @@ export function reviewFields(mapping: unknown, specification: Specification): Re
   walk(fields, "");
   if (problems.length > 0) {
     throw new ToolProblem(
-      `Every field that reads the input must say how sure it is and cite the page of the specification it comes from. Fix these and draft again:\n${problems.map((p) => `- ${p}`).join("\n")}`,
+      say`Every field that reads the input must say how sure it is and cite the page of the specification it comes from. Fix those of the data and draft again.`,
+      problems.map((p) => `- ${p}`).join("\n"),
     );
   }
   return reviewed;
 }
 
-/** Text from the draft or the specification, safe in a Markdown table cell. */
+/**
+ * Text from the draft or the specification, in a Markdown table cell: only text there, whatever it
+ * holds (a comment that would hide the rows after it, a link, emphasis).
+ */
 const cell = (text: string) =>
   text
-    .replaceAll("\\", "\\\\")
-    .replaceAll("|", "\\|")
+    .slice(0, 300)
     .replace(/[\r\n]+/g, " ")
-    .slice(0, 300);
+    .replace(/[\\`*_[\]<>|~&!]/g, "\\$&");
+/** The same between backticks, where nothing is escaped but the bar of the table. */
+const code = (text: string) =>
+  text
+    .slice(0, 300)
+    .replace(/[\r\n`]+/g, " ")
+    .replaceAll("|", "\\|");
+
+/** The review a person reads is a page, not a book. */
+const MAX_REVIEW_BYTES = 4 * 1024 * 1024;
 
 const MARKER = "<!-- libredi draft review -->";
 
@@ -178,7 +181,7 @@ export function reviewDocument(
     "| --- | --- | --- | --- |",
     ...sorted.map(
       (field) =>
-        `| \`${cell(field.path)}\` | ${field.confidence === "low" ? "**low**" : field.confidence} | page ${field.page}: ${cell(field.location)} | ${cell(field.note ?? "")} |`,
+        `| \`${code(field.path)}\` | ${field.confidence === "low" ? "**low**" : field.confidence} | page ${field.page}: ${cell(field.location)} | ${cell(field.note ?? "")} |`,
     ),
     "",
     "## Fixtures",
@@ -198,9 +201,10 @@ export class Drafts {
 
   static async open(path: string, cwd: string): Promise<Drafts> {
     const real = await realpath(resolve(cwd, path)).catch(() => {
-      throw new ToolProblem(`The drafts folder ${path} does not exist: create it first.`);
+      throw new ToolProblem(say`The drafts folder does not exist: create it first.`, path);
     });
-    if (!(await stat(real)).isDirectory()) throw new ToolProblem(`${path} is not a folder.`);
+    if (!(await stat(real)).isDirectory())
+      throw new ToolProblem(say`The drafts folder is not a folder.`, path);
     const drafts = new Drafts(real);
     await drafts.subfolder(real, SOURCES);
     return drafts;
@@ -218,7 +222,7 @@ export class Drafts {
       !create &&
       (await lstat(join(this.sourcesRoot, name)).catch(() => undefined)) === undefined
     ) {
-      throw new ToolProblem(`Nothing was taken in under ${name}.`);
+      throw new ToolProblem(say`Nothing was taken in under this name.`, name);
     }
     return this.subfolder(this.sourcesRoot, name);
   }
@@ -241,12 +245,13 @@ export class Drafts {
       }
     }
     if (!info.isDirectory() || info.isSymbolicLink()) {
-      throw new ToolProblem(`${name} in ${parent} is not a folder.`);
+      throw new ToolProblem(say`This is not a folder: it is left alone.`, folder);
     }
     if ((info.mode & 0o077) !== 0) {
       await chmod(folder, 0o700).catch(() => {
         throw new ToolProblem(
-          `${folder} can be read by other users and its mode cannot be changed: make it private (chmod 700) and try again.`,
+          say`This folder can be read by other users and its mode cannot be changed: make it private (chmod 700) and try again.`,
+          folder,
         );
       });
     }
@@ -259,10 +264,14 @@ export class Drafts {
     const folder = join(this.root, name);
     const info = await lstat(folder).catch(() => undefined);
     if (info === undefined) {
-      if (!create) throw new ToolProblem(`There is no draft ${name} in the drafts folder.`);
+      if (!create)
+        throw new ToolProblem(say`There is no draft of this name in the drafts folder.`, name);
       await mkdir(folder, { mode: 0o700 });
     } else if (!info.isDirectory() || info.isSymbolicLink()) {
-      throw new ToolProblem(`${name} in the drafts folder is not a folder of a draft.`);
+      throw new ToolProblem(
+        say`What has this name in the drafts folder is not the folder of a draft.`,
+        name,
+      );
     }
     return folder;
   }
@@ -270,15 +279,21 @@ export class Drafts {
   /** Whether a draft exists, and was written by these tools (its REVIEW.md has the marker). */
   async isDraft(name: string): Promise<boolean | undefined> {
     checkDraftName(name);
-    const review = await readFile(join(this.root, name, "REVIEW.md"), "utf8").catch(
-      () => undefined,
-    );
-    if (review === undefined) {
-      return (await lstat(join(this.root, name)).catch(() => undefined)) === undefined
-        ? undefined
-        : false;
-    }
+    const there = await lstat(join(this.root, name)).catch(() => undefined);
+    if (there === undefined) return undefined;
+    // A link, or a page no tool wrote: what has this name is not a draft of theirs.
+    const review = await this.review(join(this.root, name)).catch(() => "");
     return review.startsWith(MARKER);
+  }
+
+  /** The REVIEW.md of a draft's folder, never read through a link. */
+  async review(folder: string): Promise<string> {
+    const bytes = await readRegularFile(
+      join(folder, "REVIEW.md"),
+      MAX_REVIEW_BYTES,
+      say`The review of the draft`,
+    );
+    return bytes.toString("utf8");
   }
 
   /** Writes a file of a draft whole or not at all, never through a link. */
@@ -286,7 +301,10 @@ export class Drafts {
     const target = join(folder, file);
     const existing = await lstat(target).catch(() => undefined);
     if (existing?.isSymbolicLink() || (existing !== undefined && !existing.isFile())) {
-      throw new ToolProblem(`${file} in the draft is not a plain file: it is left alone.`);
+      throw new ToolProblem(
+        say`This file of the draft is not a plain file: it is left alone.`,
+        file,
+      );
     }
     const temporary = join(folder, `.${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
     try {
@@ -312,6 +330,9 @@ export function parseDraft(text: string): unknown {
   try {
     return parse(text, { maxAliasCount: 0 });
   } catch (error) {
-    throw new ToolProblem(`The mapping is not valid YAML: ${(error as Error).message}`);
+    throw new ToolProblem(
+      say`The mapping is not valid YAML: the data says where.`,
+      (error as Error).message,
+    );
   }
 }

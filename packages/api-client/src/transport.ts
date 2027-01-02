@@ -45,6 +45,11 @@ export interface ClientOptions {
    */
   readonly retry?: RetryOptions | false;
   readonly breaker?: Breaker;
+  /**
+   * Gives up every call of this client once it is aborted, as `signal` does for one call: whoever
+   * the client was made for has left, which says nothing of the api.
+   */
+  readonly signal?: AbortSignal;
   /** For the tests: numbers from 0 to 1. */
   readonly random?: () => number;
 }
@@ -261,7 +266,8 @@ export function createTransport(options: ClientOptions): Transport {
       const timeoutMs = call.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
       const deadline = performance.now() + timeoutMs;
       const timeout = AbortSignal.timeout(timeoutMs);
-      const signal = call.signal === undefined ? timeout : AbortSignal.any([call.signal, timeout]);
+      const callers = [call.signal, options.signal].filter((given) => given !== undefined);
+      const signal = callers.length === 0 ? timeout : AbortSignal.any([...callers, timeout]);
 
       let doubt = false;
 
@@ -285,7 +291,7 @@ export function createTransport(options: ClientOptions): Transport {
       }
 
       const whyNot = (error: unknown): NoAnswer => {
-        if (call.signal?.aborted === true) return "cancelled";
+        if (callers.some((given) => given.aborted)) return "cancelled";
         if ((error as { notSent?: unknown } | null)?.notSent === true) return "refused";
         return timeout.aborted ? "timeout" : "network";
       };

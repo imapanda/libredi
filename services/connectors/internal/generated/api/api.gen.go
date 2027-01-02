@@ -1135,6 +1135,13 @@ type AlertIncidentList struct {
 
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
+	// Assistant Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+	// in production, and the operations without `x-libredi-assistant` that change something
+	// (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+	// secret by a variable or a file, and the first alert settings of an environment. Its
+	// calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+	// MCP server asks of a draft (a confidence and a source for each field) is asked there.
+	Assistant bool      `json:"assistant"`
 	CreatedAt time.Time `json:"createdAt"`
 
 	// Environments The environments the token acts on. A route of another environment (in its path, its
@@ -1222,10 +1229,12 @@ type AuditEntry struct {
 
 	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
-	// proves who. The api records every call marked `mcp`, under its token, and allows a token
-	// 300 of them a minute (429 beyond). One that is not a read and acts on a production
-	// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-	// role: a person changes production (ADR 8).
+	// proves who. A call marked `mcp`, and every call of a token made for an assistant
+	// (`ApiToken.assistant`), is an assistant's: the api records it under its token
+	// (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+	// its role, one that is not a read and acts on a production environment (named, or changed
+	// besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+	// person's (ADR 8).
 	Via AuditVia `json:"via"`
 }
 
@@ -1243,10 +1252,12 @@ type AuditList struct {
 
 // AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 // header, `console` or `mcp`), or the api called directly. Informative: the token is what
-// proves who. The api records every call marked `mcp`, under its token, and allows a token
-// 300 of them a minute (429 beyond). One that is not a read and acts on a production
-// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-// role: a person changes production (ADR 8).
+// proves who. A call marked `mcp`, and every call of a token made for an assistant
+// (`ApiToken.assistant`), is an assistant's: the api records it under its token
+// (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+// its role, one that is not a read and acts on a production environment (named, or changed
+// besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+// person's (ADR 8).
 type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.
@@ -1888,6 +1899,11 @@ type MessageTransitionTo string
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
+	// Assistant For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+	// keeps it. Such a token is no administrator's: it is not the one that replaces the
+	// bootstrap token, nor the last that lets an admin in.
+	Assistant *bool `json:"assistant,omitempty"`
+
 	// Environments The environments the token acts on: `test` only when left out, the least access. A
 	// token cannot give an environment it does not have itself (403).
 	Environments *[]NewApiTokenEnvironments `json:"environments,omitempty"`
