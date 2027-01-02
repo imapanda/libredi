@@ -8,10 +8,11 @@ import type { z } from "zod";
  */
 
 /**
- * Deepest objects and arrays in the JSON of a request. A tree of an EDIFACT message, whose groups
- * nest a handful deep, needs a third of it; walking, copying and writing JSON recurse.
+ * Deepest objects and arrays in the JSON of a request, as in a mapping document (its checker holds
+ * the same limit, `checkNesting`). A tree of an EDIFACT message, whose groups nest a handful deep,
+ * needs a sixth of it; walking, copying and writing JSON recurse.
  */
-export const MAX_JSON_DEPTH = 100;
+export const MAX_JSON_DEPTH = 200;
 
 const FREE_TEXT = new WeakSet<z.ZodType>();
 
