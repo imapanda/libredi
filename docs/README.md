@@ -35,6 +35,7 @@
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64 |
 | [Validation errors](validation-errors.md) | The error model of the EDIFACT validator: what an issue tells you, and the catalogue of codes with what each means and what to do |
+| [X12 validation errors](x12-validation-errors.md) | The catalogue of codes of the X12 validator, with what each means and what to do |
 | [Runbook](runbook.md) | One entry per alert, of Prometheus and in the app: what it means, how to confirm it, what to do, when it is resolved |
 | [Failure modes](failure-modes.md) | What the api, the worker and the translator do when the database, the archive or another service refuses, hangs or stays down: the time limits, what waits, what you see, and the test of each case |
 | [Operations](operations.md) | For the person who runs the pilot: daily checks, health and logs, alerts, queues and dead letters, failed messages, backups, upgrades, certificates, tokens, sealing keys, the daily comparison with the provider |

@@ -97,6 +97,8 @@ export interface AppOptions {
   readonly tokens?: TokenService;
   /** Message intake; in memory (archive, duplicates, records) by default. */
   readonly intake?: IntakeService;
+  /** Files this replica sends at once (LIBREDI_API_FILES_AT_ONCE, admission.ts). */
+  readonly downloadsAtOnce?: number;
   /** Usage counters (#177); in memory by default, fed by the default intake. */
   readonly usage?: UsageMeter;
   /** Partners, endpoints, mappings and flows; in memory by default. */
@@ -211,6 +213,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
         replayPolicy(configuration),
         audit,
         limits.downloadTimeoutMs,
+        options.downloadsAtOnce,
       );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);

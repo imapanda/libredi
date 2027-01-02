@@ -222,6 +222,7 @@ export async function createApiServer(
     // password, a database still restoring, or a server that hangs.
     readiness: storage === undefined ? {} : { database: () => storage.ping() },
     limits,
+    downloadsAtOnce: places.files,
     ...(intake === undefined ? {} : { intake }),
     // In the database when there is one (#468): kept across restarts, one log for every replica.
     ...(storage === undefined ? {} : { audit: storage.audit }),

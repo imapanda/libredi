@@ -42,7 +42,7 @@ export interface ServiceOptions {
   readonly start?: (signal: AbortSignal) => Promise<void>;
   /**
    * What the service needs to do its work, by name: /readyz checks it. `false` for a server that
-   * answers /readyz itself (the api, whose contract has it).
+   * answers /readyz itself (the api and the translator, whose contracts have it).
    */
   readonly readiness?: Readonly<Record<string, ReadinessCheck>> | false;
   /**
