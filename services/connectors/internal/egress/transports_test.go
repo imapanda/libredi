@@ -156,10 +156,20 @@ var unguarded = map[string]map[string]string{
 	"internal/conntest/configured.go": {
 		"http.Client": "the api, at the address of the service's configuration, without following a redirect",
 	},
+	"internal/database/database.go": {
+		"net.Dialer":            "the database, at the address of the service's configuration",
+		"pgxpool.NewWithConfig": "the same",
+	},
 	"internal/egress/egress.go": {"net.Dialer": "the guard itself"},
+	"internal/email/oauth.go": {
+		"http.Client":           "with the transport below",
+		"http.DefaultTransport": "copied, with a DialContext that is egress.Dial",
+		"http.Transport":        "the same",
+	},
 	"internal/generated/api/api.gen.go": {
 		"http.Client": "the api, when internal/intake gives no client",
 	},
+	"internal/intake/calls.go":  {"http.Client": "the client of intake.go, below"},
 	"internal/intake/intake.go": {"http.Client": "the api, at the address of the service's configuration"},
 	"internal/lease/postgres.go": {
 		"net.Dialer":        "the database, at the address of the service's configuration",
@@ -171,13 +181,15 @@ var unguarded = map[string]map[string]string{
 		"http.Transport": "the same",
 	},
 	"internal/service/service.go": {
-		"http.Client":           "the REST API of the SFTP gateway, at the address of the service's configuration",
-		"pgxpool.NewWithConfig": "the database, at the address of the service's configuration",
+		"http.Client": "the REST API of the SFTP gateway, at the address of the service's configuration",
 	},
 	"internal/sftpgateway/sftpgo.go": {
 		"http.Client":           "the REST API of the SFTP gateway, at the address of the service's configuration",
 		"http.DefaultTransport": "the same",
 		"http.Transport":        "the same",
+	},
+	"internal/startup/startup.go": {
+		"pgx.Connect": "the database, at the address of the service's configuration",
 	},
 	"internal/webhook/send.go": {
 		"http.Client":           "with the transport below",
@@ -186,12 +198,15 @@ var unguarded = map[string]map[string]string{
 	},
 }
 
-// What #771 and #886 add to the list above, or take from it: not asked for, whichever merges first.
-// Once both are on main, empty this.
+// What #934, #942, #967 and #982 add to the list above, or take from it: not asked for, whichever
+// merges first. Once the four are on main, empty this.
 var eitherWay = map[string][]string{
 	"internal/conntest/configured.go": {"http.Client"},
+	"internal/email/oauth.go":         {"http.Client", "http.DefaultTransport", "http.Transport"},
+	"internal/intake/calls.go":        {"http.Client"},
 	"internal/service/service.go":     {"http.Client"},
 	"internal/sftpgateway/sftpgo.go":  {"http.DefaultTransport", "http.Transport"},
+	"internal/startup/startup.go":     {"pgx.Connect"},
 }
 
 // connects says whether a name of a package connects by itself, or makes what does.
