@@ -1,5 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { expectNoViolation, expectStateWithin, openMessages, openPage, signIn } from "./support.ts";
+import {
+  expectNoViolation,
+  expectStateWithin,
+  openMessages,
+  openPage,
+  signIn,
+  watchErrors,
+} from "./support.ts";
 
 /*
  * The newest features of the console in a real browser, against the stack of
@@ -36,11 +43,16 @@ test("the detail of a delivered message: what happened, its documents, its outpu
     await expect(timeline.locator("strong", { hasText: new RegExp(`^${state}$`) })).toBeVisible();
   }
 
+  // The check of the file, in a Web Worker, found it as good as the worker of the gateway did.
+  const errors = watchErrors(page);
   // One tab change by the keyboard: the tab list has one stop, the arrows move and select.
   await page.getByRole("tab", { name: "What happened" }).focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("tab", { name: "File as received" })).toBeFocused();
   await expect(page.getByRole("tabpanel", { name: "File as received" })).toBeVisible();
+
+  await expect(page.getByText("No problem found", { exact: false })).toBeVisible();
+  expect(errors).toEqual([]);
 
   await page.getByRole("tab", { name: "Documents" }).click();
   const documents = page.getByRole("tabpanel", { name: "Documents" });

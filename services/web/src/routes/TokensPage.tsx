@@ -3,7 +3,7 @@ import { type FormEvent, useId, useState } from "react";
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { type ApiToken, type Role, roleAllows, useMe, useSession } from "../session.tsx";
 
 type Environment = ApiToken["environments"][number];
@@ -96,9 +96,10 @@ function TokensAdmin() {
           setCreated(token);
         }}
       />
+      <StaleNotice query={tokens} />
       {tokens.isPending ? (
         <p role="status">{t("tokens.loading")}</p>
-      ) : tokens.isError ? (
+      ) : tokens.data === undefined ? (
         <ProblemMessage error={tokens.error} message="tokens.error" />
       ) : tokens.data.items.length === 0 ? (
         <p>{t("tokens.empty")}</p>
@@ -211,9 +212,11 @@ function CreateTokenForm({
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("viewer");
   const [days, setDays] = useState("");
-  // Test only unless production is ticked: the least access. Only what this token has is offered.
+  // Test only unless production is ticked: the least access. Only what this token has is offered,
+  // and nothing it does not have is sent.
   const mine = useMe().environments;
-  const [environments, setEnvironments] = useState<Environment[]>(["test"]);
+  const least: Environment[] = mine.includes("test") ? ["test"] : mine.slice(0, 1);
+  const [environments, setEnvironments] = useState<Environment[]>(least);
 
   const create = useMutation({
     mutationFn: () =>
@@ -230,7 +233,7 @@ function CreateTokenForm({
       onCreated({ id: created.token.id, name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
-      setEnvironments(["test"]);
+      setEnvironments(least);
       return queryClient.invalidateQueries({ queryKey: ["tokens"] });
     },
   });

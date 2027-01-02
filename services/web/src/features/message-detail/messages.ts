@@ -53,6 +53,8 @@ export const detailEn = {
     "Only the first {count} moves are shown: the message has more, in the database.",
   "detail.worker.scope":
     "Found by the worker, with the rules of the flow, when it processed the message.",
+  "detail.documents.cut":
+    "The first {count} documents are listed: the file may have more, which were processed too.",
   "detail.documents.none":
     "No document recorded yet: they appear once the worker has read the file.",
   "detail.documents.intro":
@@ -69,6 +71,7 @@ export const detailEn = {
   "detail.documents.error": "The document could not be loaded.",
   "detail.documents.notJson": "This document is not JSON: it is shown as text.",
   "detail.download": "Download {name}",
+  "detail.outputs.cut": "The first {count} files are listed: the message may have more.",
   "detail.outputs.none": "No output yet: files appear once the mappings have run.",
   "detail.outputs.heading": "Output {version}, written on {date}",
   "detail.outputs.versions": "(mapping versions: {versions})",

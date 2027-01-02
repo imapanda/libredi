@@ -12,6 +12,7 @@ import { FirstRunGuide } from "../features/first-run/FirstRunGuide.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { localDay } from "../local-midnight.ts";
 import { PageHeading } from "../PageHeading.tsx";
+import { StaleNotice } from "../ProblemMessage.tsx";
 import { useMe, useSession } from "../session.tsx";
 
 export function DashboardPage() {
@@ -179,9 +180,10 @@ function Counts() {
     <>
       <h2>{t("dashboard.counts.title")}</h2>
       <EnvironmentSelect value={environment} onChange={setEnvironment} />
+      <StaleNotice query={counts} />
       {counts.isPending ? (
         <p role="status">{t("dashboard.loading")}</p>
-      ) : counts.isError ? (
+      ) : counts.data === undefined ? (
         <p role="alert">{t("dashboard.counts.error")}</p>
       ) : rows.length === 0 ? (
         <p role="status">{t("dashboard.counts.none")}</p>

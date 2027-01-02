@@ -1,7 +1,8 @@
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import {
   EnvironmentSelect,
+  rememberEnvironment,
   useAllowedEnvironments,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
@@ -28,6 +29,10 @@ export function AlertsPage() {
   const asked = useSearch({ from: "/alerts" }).environment;
   const environment = allowed.find((key) => key === asked) ?? start;
   const navigate = useNavigate();
+  // The environment of a link is the one of the next pages too.
+  useEffect(() => {
+    if (asked !== undefined) rememberEnvironment(environment);
+  }, [asked, environment]);
 
   return (
     <section>

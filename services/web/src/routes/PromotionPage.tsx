@@ -2,11 +2,19 @@ import { ApiError } from "@libredi/api-client";
 import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { Fragment } from "react";
 import { BusyButton } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
-import { compareFlows, compareMappingFields, type DiffField, sameMessage } from "../promotion.ts";
+import {
+  compareFlows,
+  compareMappingFields,
+  compareMappingParts,
+  type DiffField,
+  type PartChange,
+  sameMessage,
+} from "../promotion.ts";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 import { SLOW_CALL } from "../slow-calls.ts";
 
@@ -74,20 +82,21 @@ export function PromotionPage() {
     step,
     before: flowInProduction?.mappings.find((other) => other.mappingId === step.mappingId),
   }));
+  const wanted = steps.flatMap(({ step, before }) => [
+    step,
+    ...(before === undefined ? [] : [before]),
+  ]);
   const versions = useQueries({
-    queries: steps.flatMap(({ step, before }) =>
-      [step, ...(before === undefined ? [] : [before])].map((s) => ({
-        queryKey: ["mapping-version", s.mappingId, s.version],
-        queryFn: () =>
-          api.getMappingVersion({ params: { id: s.mappingId, version: String(s.version) } }),
-        staleTime: Number.POSITIVE_INFINITY,
-      })),
-    ),
+    queries: wanted.map(({ mappingId, version }) => ({
+      queryKey: ["mapping-version", mappingId, version],
+      queryFn: () => api.getMappingVersion({ params: { id: mappingId, version: String(version) } }),
+      staleTime: Number.POSITIVE_INFINITY,
+    })),
   });
-  const document = (mappingId: string, version: number) =>
-    versions.find(
-      (result) => result.data?.mappingId === mappingId && result.data.version === version,
-    )?.data?.document;
+  const versionOf = (of: { readonly mappingId: string; readonly version: number }) =>
+    versions[wanted.findIndex((w) => w.mappingId === of.mappingId && w.version === of.version)];
+  // Nothing is promoted that could not be compared (#688).
+  const compared = versions.every((result) => result.isSuccess);
   const promote = useMutation({
     mutationFn: () => api.promoteFlow({ params: { environment: "test", id } }, SLOW_CALL),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["flows"] }),
@@ -198,18 +207,27 @@ export function PromotionPage() {
       {steps.map(({ step, before }) => {
         const name =
           mappings.data?.items.find((m) => m.id === step.mappingId)?.name ?? step.mappingId;
-        const after = document(step.mappingId, step.version);
-        if (after === undefined) {
+        const both = [versionOf(step), ...(before === undefined ? [] : [versionOf(before)])];
+        const missing = both.find((version) => version?.isError);
+        if (missing !== undefined) {
+          return (
+            <Fragment key={step.mappingId}>
+              <p>{t("promotion.fieldsOf", { name })}</p>
+              <ProblemMessage error={missing.error} message="promotion.versionError" />
+            </Fragment>
+          );
+        }
+        const [after, old] = both.map((version) => version?.data?.document);
+        if (after === undefined || (before !== undefined && old === undefined)) {
           return (
             <p key={step.mappingId} role="status">
               {t("promotion.fieldsLoading", { name })}
             </p>
           );
         }
-        const changes = compareMappingFields(
-          before === undefined ? undefined : document(before.mappingId, before.version),
-          after,
-        );
+        const changes = compareMappingFields(old, after);
+        // All of a mapping that production does not have is new: its fields are enough to read.
+        const parts = old === undefined ? [] : compareMappingParts(old, after);
         return (
           <section key={step.mappingId} aria-label={t("promotion.fieldsOf", { name })}>
             <h3>
@@ -222,7 +240,7 @@ export function PromotionPage() {
                   })}
             </h3>
             {changes.length === 0 ? (
-              <p>{t("promotion.fieldsSame")}</p>
+              <p>{t(parts.length === 0 ? "promotion.allSame" : "promotion.fieldsSame")}</p>
             ) : (
               <table>
                 <caption className="visually-hidden">{t("promotion.fieldsOf", { name })}</caption>
@@ -259,6 +277,7 @@ export function PromotionPage() {
                 </tbody>
               </table>
             )}
+            <PartChanges name={name} parts={parts} />
           </section>
         );
       })}
@@ -284,7 +303,7 @@ export function PromotionPage() {
       {admin && (
         <BusyButton
           busy={promote.isPending}
-          disabled={check.data?.passed !== true}
+          disabled={check.data?.passed !== true || !compared}
           onClick={() => {
             if (globalThis.confirm(t("promotion.confirm", { name: flow.name }))) promote.mutate();
           }}
@@ -301,6 +320,47 @@ export function PromotionPage() {
         )}
       </div>
     </section>
+  );
+}
+
+/** Shown at most: a lookup table may have thousands of entries. */
+const MOST_PARTS = 200;
+
+/** What changes in a mapping besides its fields: its tables, its fixtures, the rest. */
+function PartChanges({ name, parts }: { name: string; parts: readonly PartChange[] }) {
+  const { t } = useI18n();
+  if (parts.length === 0) return null;
+  return (
+    <>
+      <table>
+        <caption className="visually-hidden">{t("promotion.partsOf", { name })}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{t("promotion.column.part")}</th>
+            <th scope="col">{t("partners.column.name")}</th>
+            <th scope="col">{t("promotion.column.change")}</th>
+            <th scope="col">{t("promotion.column.production")}</th>
+            <th scope="col">{t("promotion.column.test")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {parts.slice(0, MOST_PARTS).map((change) => (
+            <tr key={`${change.part}-${change.name}`}>
+              <td>{t(`promotion.part.${change.part}`)}</td>
+              <th scope="row">
+                <code>{change.name}</code>
+              </th>
+              <td>{t(`promotion.change.${change.change}`)}</td>
+              <td>{change.before === undefined ? "" : <code>{change.before}</code>}</td>
+              <td>{change.after === undefined ? "" : <code>{change.after}</code>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {parts.length > MOST_PARTS && (
+        <p>{t("promotion.partsMore", { shown: MOST_PARTS, count: parts.length })}</p>
+      )}
+    </>
   );
 }
 

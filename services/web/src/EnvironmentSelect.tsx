@@ -1,6 +1,7 @@
 import { useId, useMemo } from "react";
 import { useI18n } from "./i18n/i18n.tsx";
 import { useMe } from "./session.tsx";
+import { readSetting, writeSetting } from "./storage.ts";
 
 export const ENVIRONMENTS = ["test", "production"] as const;
 export type EnvironmentKey = (typeof ENVIRONMENTS)[number];
@@ -23,7 +24,11 @@ export function EnvironmentSelect({
       <select
         id={id}
         value={value}
-        onChange={(event) => onChange(event.target.value as EnvironmentKey)}
+        onChange={(event) => {
+          const environment = event.target.value as EnvironmentKey;
+          rememberEnvironment(environment);
+          onChange(environment);
+        }}
       >
         {allowed.map((key) => (
           <option key={key} value={key}>
@@ -41,8 +46,25 @@ export function useAllowedEnvironments(): EnvironmentKey[] {
   return useMemo(() => ENVIRONMENTS.filter((key) => mine.includes(key)), [mine]);
 }
 
-/** The environment a page starts on: the one it prefers when the token has it, else the first. */
+const CHOSEN_KEY = "libredi.environment";
+
+/** Keeps the environment chosen on a page for the next ones, in this tab. */
+export function rememberEnvironment(environment: EnvironmentKey): void {
+  writeSetting(CHOSEN_KEY, environment, "session");
+}
+
+/**
+ * The environment a page starts on: the one last chosen in this tab (#689), so that a person who
+ * looks at production is not brought back to test by the next page; else the one the page
+ * prefers; always one the token has.
+ */
 export function useStartEnvironment(preferred: EnvironmentKey): EnvironmentKey {
   const allowed = useAllowedEnvironments();
-  return allowed.includes(preferred) ? preferred : (allowed[0] ?? preferred);
+  const chosen = readSetting(CHOSEN_KEY, "session");
+  return (
+    allowed.find((key) => key === chosen) ??
+    allowed.find((key) => key === preferred) ??
+    allowed[0] ??
+    preferred
+  );
 }

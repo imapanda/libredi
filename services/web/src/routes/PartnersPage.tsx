@@ -9,7 +9,7 @@ import {
 import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 type Partner = Components["schemas"]["Partner"];
@@ -92,9 +92,10 @@ export function PartnersPage() {
           {saved}
         </p>
       )}
+      <StaleNotice query={partners} />
       {partners.isPending ? (
         <p role="status">{t("partners.loading")}</p>
-      ) : partners.isError ? (
+      ) : partners.data === undefined ? (
         <ProblemMessage error={partners.error} message="partners.error" />
       ) : partners.data.items.length === 0 ? (
         <p>{t("partners.empty")}</p>

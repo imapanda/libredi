@@ -34,7 +34,16 @@ revoked or expired*. On a development stack, the bootstrap token is the first on
 - *Your session has ended*: the token expired or was revoked while you worked; sign in again.
 - *The API cannot be reached*: you stay signed in; *Try again* once the API is back.
 
-On every page, an error of the API itself gives the id of the request: the log lines of the API have
+On every page:
+
+- **The environment** chosen on a page is the one of the next pages, in this tab.
+- **What was read stays** when it cannot be read again: a list keeps what was loaded and chosen in
+  it, and says that it may be out of date.
+- **The times** are those of the browser, whose zone the foot of the page gives; the alerts sent by
+  email or webhook give theirs in UTC.
+- **Signing out** of a token kept on the device signs out the other tabs that had it.
+
+An error of the API itself gives the id of the request: the log lines of the API have
 it (`reqId`), so the cause can be found in them.
 
 ## Dashboard
@@ -137,7 +146,8 @@ Everyone sees it.
     with the reason of the api (a message that moved on meanwhile, a draft in production). The
     others go on. The page lists each outcome, with a link to each new message.
   - **Retries**: the action has its own key, so sending it again gives back the replays it made
-    instead of making new ones.
+    instead of making new ones. When no answer comes, the page says that the outcome is not
+    known: the same order, sent again, keeps its key.
   - **Audit log**: each replay, and the action with its messages and replays
     (*Messages replayed together*).
   - **Api**: `POST /environments/{environment}/messages/replays`, 30 actions a minute per token
@@ -299,8 +309,10 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, then the fields of each mapping that change, with their confidence. A flow
-   not yet in production is created by the promotion.
+   and their versions, then what changes in each mapping: its fields, with their confidence, each
+   entry of its lookup tables, its fixtures, its notes and the rest. A flow not yet in
+   production is created by the promotion. A version that cannot be loaded is said, and the
+   flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.
 3. **Promote**, after a confirmation: production then uses this flow, and its mapping versions

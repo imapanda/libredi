@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { useSession } from "../session.tsx";
 
 type Counters = Components["schemas"]["UsageReport"]["totals"];
@@ -92,9 +92,10 @@ export function UsagePage() {
         />
         <button type="submit">{t("usage.show")}</button>
       </form>
+      <StaleNotice query={usage} />
       {usage.isPending ? (
         <p role="status">{t("usage.loading")}</p>
-      ) : usage.isError ? (
+      ) : usage.data === undefined ? (
         <ProblemMessage error={usage.error} message="usage.error" />
       ) : usage.data.rows.length === 0 ? (
         <p role="status">{t("usage.empty")}</p>

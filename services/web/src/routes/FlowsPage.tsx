@@ -12,7 +12,7 @@ import { useFlowsText } from "../features/flows/messages.ts";
 import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
 export function FlowsPage() {
@@ -102,9 +102,10 @@ export function FlowsPage() {
       )}
       <div role="status">{toggled !== undefined && <p>{toggled}</p>}</div>
       {toggle.isError && <ProblemMessage error={toggle.error} message="flows.statusError" />}
+      <StaleNotice query={flows} />
       {flows.isPending ? (
         <p role="status">{t("flows.loading")}</p>
-      ) : flows.isError ? (
+      ) : flows.data === undefined ? (
         <ProblemMessage error={flows.error} message="flows.error" />
       ) : flows.data.items.length === 0 ? (
         <p>{t("flows.empty")}</p>

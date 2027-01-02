@@ -5,7 +5,7 @@ import { type FormEvent, useId, useState } from "react";
 import type { EnvironmentKey } from "../../EnvironmentSelect.tsx";
 import { BusyButton, useFocusNext } from "../../focus.tsx";
 import { useI18n } from "../../i18n/i18n.tsx";
-import { ProblemMessage } from "../../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../../session.tsx";
 
 type Incident = Components["schemas"]["AlertIncident"];
@@ -56,14 +56,23 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
   });
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const may = mayAcknowledge(me, environment);
+  // Only administrators list the tokens: the others see whose it is when it is theirs.
+  const tokens = useQuery({
+    queryKey: ["tokens"],
+    queryFn: () => api.listTokens(),
+    enabled: roleAllows(me.role, "admin"),
+  });
+  const tokenName = (id: string) =>
+    [me, ...(tokens.data?.items ?? [])].find((token) => token.id === id)?.name ?? id;
 
   return (
     <section aria-labelledby={headingId}>
       <h2 id={headingId}>{t("alerts.waiting.title")}</h2>
       <p className="hint">{t("alerts.waiting.hint")}</p>
+      <StaleNotice query={incidents} />
       {incidents.isPending ? (
         <p role="status">{t("alerts.waiting.loading")}</p>
-      ) : incidents.isError ? (
+      ) : incidents.data === undefined ? (
         <ProblemMessage error={incidents.error} message="alerts.waiting.error" />
       ) : incidents.data.items.length === 0 ? (
         <p role="status">{t("alerts.waiting.empty")}</p>
@@ -92,6 +101,7 @@ export function WaitingIncidents({ environment }: { environment: EnvironmentKey 
                   incident={incident}
                   may={may}
                   dates={dates}
+                  tokenName={tokenName}
                   onDone={(text) => {
                     setDone(text);
                     focusNext(doneId);
@@ -118,12 +128,15 @@ function IncidentRow({
   incident,
   may,
   dates,
+  tokenName,
   onDone,
 }: {
   environment: EnvironmentKey;
   incident: Incident;
   may: boolean;
   dates: Intl.DateTimeFormat;
+  /** The name of a token by its id, or the id. */
+  tokenName: (id: string) => string;
   onDone: (message: string) => void;
 }) {
   const { t } = useI18n();
@@ -239,7 +252,7 @@ function IncidentRow({
           <>
             <p>
               {t("alerts.waiting.acknowledgedBy", {
-                token: incident.acknowledged.tokenId,
+                token: tokenName(incident.acknowledged.tokenId),
                 date: dates.format(new Date(incident.acknowledged.at)),
               })}
             </p>
