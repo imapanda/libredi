@@ -359,6 +359,15 @@ jobs:
               - 'infra/postgres/**'
               - 'packages/db/**'
               - 'scripts/test-database.sh'
+              # Damaged backups, on the same image.
+              - 'compose.yaml'
+              - 'scripts/init-env.sh'
+              - 'scripts/backup.sh'
+              - 'scripts/restore.sh'
+              - 'scripts/verify-backup.sh'
+              - 'scripts/test-restore.sh'
+              - 'scripts/check-upgrade.sh'
+              - 'scripts/upgrade-checks/**'
               # The model of PostgreSQL of the simulation is compared with PostgreSQL there.
               - 'packages/simulation/**'
               # The tests of the worker and the api on PostgreSQL run there too.
@@ -895,6 +904,8 @@ jobs:
       - run: pnpm install --frozen-lockfile --filter "@libredi/db..." --filter "@libredi/worker..." --filter "@libredi/api..." --filter "@libredi/simulation..."
       - name: Migrations, constraints and numbering, the worker, the api and the simulation's model, on the image of infra/postgres
         run: scripts/test-database.sh
+      - name: Backups cut, forged or incomplete are refused with nothing changed, and a good one restores
+        run: scripts/test-restore.sh
 
   compose:
     name: Compose (3 workers)
