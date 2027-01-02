@@ -41,6 +41,9 @@ async function databaseBefore(first: string): Promise<TestDatabase> {
         await cp(join(MIGRATIONS, name), join(directory, name));
     }
     await migrate({ connection: database.url, directory });
+  } catch (error) {
+    await database.drop();
+    throw error;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -55,6 +58,12 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of the files a partner gets
     [
       "Partner A",
       "on trial",
+      "its interchanges are marked as tests, and would be real ones",
+      "envelope.test",
+    ],
+    [
+      "Partner A",
+      "on trial, in words",
       "its interchanges are marked as tests, and would be real ones",
       "envelope.test",
     ],
@@ -116,6 +125,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of the files a partner gets
     const trial = { envelope: { test: true } };
     const contrl = { acknowledgements: { endpoint: "partner", fileNames: "per-message" } };
     await flow("production", "Partner A", "on trial", "outbound", trial);
+    await flow("production", "Partner A", "on trial, in words", "outbound", {
+      envelope: { test: "yes" },
+    });
     await flow("production", "Partner A", "renamed", "outbound", { fileNames: "per-message" });
     await flow("production", "Partner B", "orders", "inbound", contrl, {
       acknowledgement: "contrl",
@@ -127,6 +139,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of the files a partner gets
       envelope: { test: false },
       fileNames: "as-configured",
     });
+    await flow("production", "Partner A", "no mark", "outbound", { envelope: { test: null } });
     await flow("production", "Partner B", "answers nothing", "inbound", contrl);
     // Inbound, the setting is of the ERP's files, and did the same in that version.
     await flow("production", "Partner B", "to the ERP", "inbound", { fileNames: "per-message" });

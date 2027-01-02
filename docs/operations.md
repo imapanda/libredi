@@ -542,12 +542,13 @@ What a delivery sent twice does depends on the endpoint:
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
 
-A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
-their control reference) means that something else writes those names in that folder. Partners that
-share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
-one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
-flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the
-file refused:
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named
+after their control reference) means that something else writes those names in that folder.
+Partners that share one endpoint do not: the worker adds the message id to their names. Two
+endpoints that reach one folder do, and the worker cannot tell: set `fileNames` to `per-message` in
+the settings of their flows, beside the endpoint of `acknowledgements` for the CONTRLs
+([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Then, for the file
+refused:
 
 - **an interchange**: its message is `failed`; replay it, and it leaves under a new reference;
 - **a CONTRL**: its message is the order it answers, which the ERP has. **Do not replay it: the ERP
