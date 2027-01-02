@@ -376,7 +376,9 @@ function checkSegmentUse(
     );
     return;
   }
-  const element = document.elements[position.element];
+  const element = Object.hasOwn(document.elements, position.element)
+    ? document.elements[position.element]
+    : undefined;
   if (element === undefined) {
     return; // reported with the segment
   }

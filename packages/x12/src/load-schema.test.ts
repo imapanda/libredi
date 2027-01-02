@@ -279,6 +279,22 @@ describe("the meaning of a document", () => {
     expect(problems(edit)).toEqual([problem]);
   });
 
+  it("takes no name of the language for a name of the document", () => {
+    for (const name of ["constructor", "toString", "hasOwnProperty", "valueOf"]) {
+      const edits: ((d: Loose) => void)[] = [
+        // The element that the `when` of the loop buyer looks at.
+        (d) => (d.segments.QPT.elements[0].element = name),
+        (d) => (d.segments.QLN.elements[3].composite = name),
+        (d) => (d.composites.item.components[0].element = name),
+      ];
+      for (const edit of edits) {
+        const [problem, ...others] = problems(edit);
+        expect(problem).toMatch(new RegExp(`: there is no (element|composite) "${name}"$`));
+        expect(others).toEqual([]);
+      }
+    }
+  });
+
   it("accepts two places of one segment that cannot be taken for each other", () => {
     const edits: ((d: Loose) => void)[] = [
       // Both are required, so that the second one always has its own.

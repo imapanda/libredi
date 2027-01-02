@@ -145,7 +145,7 @@ function similar(value: unknown, n: number): unknown {
     return !value;
   }
   if (typeof value === "string") {
-    return ["QTX", "QPT", "QLN", "note", "size", "count", "text", "integer", "GE"][n % 9];
+    return ["QTX", "QPT", "QLN", "note", "size", "count", "text", "integer", "toString"][n % 9];
   }
   if (Array.isArray(value)) {
     const at = n % (value.length + 1);
