@@ -608,6 +608,14 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, q
 `oldest_msg_age_sec` is since the oldest job was sent: a job tried again while a partner's server is
 down is old too. The alert and the script count since a job was ready to be taken.
 
+**Whose jobs wait?** The consumers take turns between partners, and between endpoints, so one that
+has thousands waiting does not hold back the others (#811). This lists the ten with the most, as
+`<environment>/<partner id>` in `messages` and `<environment>/<endpoint>` in `connectors_deliver`:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT headers->>'x-pgmq-group' AS whose, count(*) AS jobs, min(vt) AS first_ready FROM pgmq.q_messages GROUP BY 1 ORDER BY 2 DESC LIMIT 10;"
+```
+
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
 | `messages` grows | No worker runs, or the workers cannot keep up | `docker compose ps worker`; add replicas: `docker compose up --detach --scale worker=4` |
@@ -683,7 +691,7 @@ each, so a letter is either back or still dead. No command wraps it yet. The dea
 letter of the connectors, the same in SQL as the owner, in one transaction:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message') FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message', headers) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
 The CONTRL of a message received is delivered the same way, whatever the state of its message, which
@@ -838,7 +846,8 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
   ([threat model](threat-model.md)), and replay a real order refused this way.
 - **Messages received before migration 0031** claimed nothing: an interchange received before the
   upgrade and sent again after it is processed again. So did, until #847, those of a partner whose
-  identifier has no qualifier, and those whose reference is longer than 14 characters.
+  identifier has no qualifier. One whose reference is longer than 14 characters is now refused
+  (`VALUE_TOO_LONG`).
 
 ## Backups and restore
 

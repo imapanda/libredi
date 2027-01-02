@@ -417,7 +417,7 @@ describe("character sets", () => {
 
   it("report an unsupported character set and read on, unchecked", () => {
     const bytes = Uint8Array.from([
-      ...bytesOf("UNB+UNOK:3+A'FTX+AAI+++"),
+      ...bytesOf("UNB+UNOX:3+A'FTX+AAI+++"),
       0xe9,
       0x01,
       ...bytesOf("'UNZ+0+1'"),
@@ -425,7 +425,7 @@ describe("character sets", () => {
     const { interchanges, issues } = parseInterchanges(bytes);
     expect(issues.map((i) => i.code)).toEqual(["UNSUPPORTED_CHARSET"]);
     expect(issues[0]?.position).toEqual({ segment: 1, tag: "UNB", element: 1, component: 1 });
-    expect(issues[0]?.message).toContain('"UNOK"');
+    expect(issues[0]?.message).toContain('"UNOX"');
     expect(interchanges[0]?.characterSet).toBeNull();
     expect([...(interchanges[0]?.segments() ?? [])][1]?.text(4)).toBe("é\u0001");
   });

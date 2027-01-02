@@ -164,7 +164,7 @@ describe("syntax version 4 without a UNA string", () => {
 
 describe("syntax version 4 in the tree", () => {
   const ORDER =
-    "UNB+UNOC:4+A+B+301015:0830+1'UNH+1+ORDERS:D:01B:UN'FTX+AAI+++ONE*TWO:2*'UNT+3+1'UNZ+1+1'";
+    "UNB+UNOC:4+A+B+20301015:0830+1'UNH+1+ORDERS:D:01B:UN'FTX+AAI+++ONE*TWO:2*'UNT+3+1'UNZ+1+1'";
 
   it("keeps the repetitions of an element, with the position of each component", () => {
     const interchange = parse(ORDER);
