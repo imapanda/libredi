@@ -3,8 +3,9 @@ formatVersion: 1
 name: Canonical despatch advice to the receiving file of the ERP
 description: >-
   Turns a canonical despatch advice into what the warehouse of the ERP expects before the goods
-  arrive: a header with the order delivered and the dates, then one line per despatched line with
-  the SSCC of the package that holds it, to receive a pallet by scanning its label.
+  arrive: a header with the order delivered and the dates, then one line per despatched line and
+  package, with the SSCC of the package and the quantity it holds, to receive a pallet by scanning
+  its label.
 version: 1
 flow:
   direction: outbound
@@ -27,17 +28,27 @@ fields:
       supplierGln: { expression: parties.supplier.gln }
       shipToGln: { expression: parties.shipTo.gln }
   lines:
-    forEach: lines
+    forEach: >-
+      $exists(packages.packages)
+        ? $error("packages inside packages are not supported by this mapping: one level only")
+        : (
+            $held := packages.($sscc := sscc; contents.{"line": $string(lineNumber), "quantity": quantity, "sscc": $sscc}){line: [$]};
+            lines.(
+              $line := $;
+              ($lookup($held, $string(lineNumber)) ?? {"quantity": quantity}).{
+                "line": $line.lineNumber, "gtin": $line.product.gtin, "quantity": quantity, "sscc": sscc
+              }
+            )
+          )
+    note: >-
+      A line spread over two pallets gives two rows, each with the SSCC of a pallet and the quantity
+      it holds; a line that no package holds gives one, without an SSCC.
     fields:
-      line: { expression: lineNumber }
-      gtin: { expression: product.gtin }
+      line: { expression: line }
+      gtin: { expression: gtin }
       quantity: { expression: quantity.value }
       unit: { expression: quantity.unit }
-      sscc:
-        expression: '($n := lineNumber; $join($root.packages[$n in contents.lineNumber].sscc, " "))'
-        note: >-
-          The outer packages that hold the line (a line split over pallets lists each). Packages
-          inside packages are not looked into: this supplier sends one level.
+      sscc: { expression: sscc }
 fixtures:
   - name: two lines on two pallets
     input:
