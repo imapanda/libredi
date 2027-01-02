@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { type Job, JobTypes } from "./jobs.ts";
 import { createQueue, JobTimeoutError, processJobs, type SqlClient, sendJob } from "./queue.ts";
 
 /*
  * On a real PostgreSQL with pgmq, where PGlite cannot show it: a handler stuck in a query past its
- * time limit. Runs when LIBREDI_TEST_DATABASE_URL names such a database (scripts/chaos-queue.sh
+ * time limit, and two clocks that do not agree. Runs when LIBREDI_TEST_DATABASE_URL names such a database (scripts/chaos-queue.sh
  * sets it before the chaos test), on a queue of its own, removed afterwards.
  */
 
@@ -80,5 +80,51 @@ describe.skipIf(URL_ === "")("the queue on PostgreSQL", () => {
       },
     );
     expect(again).toMatchObject([{ result: "done" }]);
+  }, 30_000);
+
+  /** Handles the jobs that can be read now: their attempts. */
+  const read = async () => {
+    const attempts: number[] = [];
+    const outcomes = await processJobs(
+      owner as unknown as SqlClient,
+      types,
+      queue,
+      async (_j, _c, delivery) => {
+        attempts.push(delivery.attempt);
+      },
+      { batch: 5 },
+    );
+    expect(outcomes.filter(({ result }) => result !== "done")).toEqual([]);
+    return attempts;
+  };
+
+  it.each([
+    ["ahead", 3],
+    ["behind", -3],
+  ])("keeps its delays when the clock of the machine is days %s", async (_which, days) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + days * 24 * 3_600_000 });
+    try {
+      const database = owner as unknown as SqlClient;
+      await sendJob(database, types, queue, job, { delaySeconds: 3_600 });
+      expect(await read()).toEqual([]);
+      await sendJob(database, types, queue, job);
+      expect(await read()).toEqual([1]);
+    } finally {
+      vi.useRealTimers();
+      await owner.query(`DELETE FROM pgmq.q_${queue}`);
+    }
+  });
+
+  it("reads the jobs sent before its own clock went back, once it has caught up", async () => {
+    await sendJob(owner as unknown as SqlClient, types, queue, job);
+    // What a clock that goes back by 2 s makes of a job sent before.
+    await owner.query(
+      `UPDATE pgmq.q_${queue} SET vt = vt + interval '2 s', enqueued_at = enqueued_at + interval '2 s'`,
+    );
+    expect(await read()).toEqual([]);
+    await vi.waitFor(async () => expect(await read()).toEqual([1]), {
+      timeout: 10_000,
+      interval: 200,
+    });
   }, 30_000);
 });
