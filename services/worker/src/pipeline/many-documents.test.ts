@@ -360,8 +360,8 @@ describe("an ERP file of many documents", () => {
   };
   const erpFile = (count: number) =>
     Buffer.from(Array.from({ length: count }, (_, i) => `A${i + 1}\r\n`).join(""));
-  const run = (count: number) =>
-    runFile(erpFile(count), archive, translator, {
+  const run = (count: number, after = "") =>
+    runFile(Buffer.concat([erpFile(count), Buffer.from(after)]), archive, translator, {
       flow: () => answers,
       references: new MemoryReferences(),
       mostMessagesPerFile: 250,
@@ -384,12 +384,13 @@ describe("an ERP file of many documents", () => {
   });
 
   it("is refused past the most documents the worker processes in one file", async () => {
-    const { transitions, errors, jobs } = await run(251);
+    // What comes after the first one too many is not read: here, it is no CSV.
+    const { transitions, errors, jobs } = await run(251, '"never closed');
     expect(transitions).toEqual([
       ["parsed", null],
       ["failed", "TOO_MANY_DOCUMENTS"],
     ]);
-    expect(errors.at(-1)).toContain("holds 251 documents, and the worker processes at most 250");
+    expect(errors.at(-1)).toContain("holds more than 250 documents, the most the worker processes");
     expect(jobs).toHaveLength(1);
   });
 });

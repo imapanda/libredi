@@ -392,6 +392,25 @@ func TestShadowFolderIsNotPolled(t *testing.T) {
 	}
 }
 
+// The folder of each destination is there from the start, before any delivery: `libredi pilot day`
+// then finds an endpoint that received nothing empty, and one that does not exist missing.
+func TestShadowModeMakesTheFolderOfEachDestination(t *testing.T) {
+	o := everyOutboundPath(t)
+	shadow := t.TempDir()
+	svc, err := New(t.Context(), o.cfg, func(string) string { return "intake-token" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Options{Shadow: shadow, Queue: &jobs.Memory{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	for _, e := range o.cfg.Endpoints {
+		info, err := os.Stat(filepath.Join(shadow, o.cfg.EndpointEnvironment(e), e.Name))
+		if there := err == nil && info.IsDir(); there != e.sends() {
+			t.Errorf("%s: its folder is there: %v, and it is a destination: %v", e.Name, there, e.sends())
+		}
+	}
+}
+
 func TestShadowDirIsAFolderThatCanBeWrittenTo(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "file")

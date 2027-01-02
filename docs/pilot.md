@@ -14,7 +14,7 @@ The pilot ends when the [exit criteria](pilot-exit-criteria.md) hold.
 | A private machine, its folders, Libredi and the command line | [The machine](#the-machine) |
 | The registries, the partners, the endpoints and the flows | [Configuration](#configuration) |
 | The copies of the provider's files, every day, and their day | [Feeding the pilot](#feeding-the-pilot) |
-| The comparison of each morning, and what to do with a difference | [Every day](#every-day) |
+| The comparison of each morning, and what to do with a difference | [Every day](#every-day), and the [runbook](pilot-runbook.md) |
 | Pausing, and ending the pilot | [Stopping](#stopping) |
 | The whole kit, first, with fictitious data | [Try it first](#try-it-first) |
 
@@ -102,8 +102,9 @@ folder, readable by you only:
                                  ERP, the CONTRLs for the partners (its side)
   theirs/<flow>/<date>/          copies of the files the provider delivered to the ERP (its side)
   registries/                    the EDIFACT registries built from the UN/ECE directories
-  pilot.yaml                     the flows of the pilot and their rules
-  reports/                       the comparisons of each day
+  pilot.yaml                     the flows of the pilot, their rules, and what its end is checked with
+  differences.yaml               the log of differences: each one explained, by whom, agreed by whom
+  reports/                       the comparisons of each day, and the report of the end
 ```
 
 ```bash
@@ -137,7 +138,7 @@ sh install.sh --version v1.0.0-rc.1 --dir /srv/pilot/libredi
 ```bash
 git clone --depth 1 --branch v1.0.0-rc.1 https://github.com/imapanda/libredi.git /srv/pilot/cli
 cd /srv/pilot/cli && pnpm install --frozen-lockfile
-alias libredi='pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi'
+alias libredi='node /srv/pilot/cli/packages/cli/src/main.ts'
 ```
 
 <!-- x-release-please-end -->
@@ -262,31 +263,48 @@ the files of a day are paired, and the rules of the pilot, each with its reason
 ([exit criteria](pilot-exit-criteria.md), "Every day"):
 
 ```yaml
-reports: /srv/pilot/reports
+reports: reports
 timeZone: Europe/Paris
+log: differences.yaml
+criteria:                              # what `libredi pilot report` computes the criteria with
+  start: 2030-10-01                    # the first day whose files both sides have whole
+  busiestWeekday: monday
+  types: [ORDERS]
+  partners:
+    - { name: retail, exchanges: [ORDERS], inbound: inbound/retail }
 flows:
   - name: retail-orders
-    flow: /srv/pilot/flows/retail-orders/flow.yaml
-    ours: /srv/pilot/shadow/production/erp-orders
-    theirs: /srv/pilot/theirs/orders
+    partner: retail
+    flow: flows/retail-orders/flow.yaml
+    ours: shadow/production/erp-orders
+    theirs: theirs/orders
     pairBy: header.ORDER_NO
+  - name: retail-contrls               # what Libredi would have sent the partner: EDIFACT messages
+    partner: retail
+    edifact: [CONTRL]
+    ours: shadow/production/retail-contrl
+    theirs: theirs/retail-contrl
 ```
 
-Each flow delivers to an endpoint of its own: two flows that share one would have their files in
-one folder, and each file would be missing from the other flow's comparison.
+`touch differences.yaml`, empty until the first difference. Paths are relative to the pilot file.
+
+Each flow for the ERP delivers to an endpoint of its own: `libredi pilot` refuses two flows that read
+the same files. Several flows for a partner may share its folders, each with its own types of
+messages.
 
 ## Feeding the pilot
 
 Every day, two copies come to the pilot machine, by whatever the provider and the ERP allow (an
 export, a copy of their archive folders, `rsync` over SSH from a machine that receives them):
 
-- **What the partners sent the provider**, each file as received, into `inbound/<partner>/`.
-  Libredi takes them up in about two minutes (a file is taken once its size holds between two
-  scans, one a minute) and processes them as it would in production. Copy each file once: a file Libredi
-  already has is recognized by its content and gives no second message.
-- **What the provider delivered to the ERP**, into `theirs/<flow>/<date>/`, one folder per day
-  (`2030-10-15`). The files that Libredi delivers go into `shadow/production/<endpoint>/` by
-  themselves.
+- **What the partners sent the provider**, each file as received, into `inbound/<partner>/`. Libredi
+  takes them up in about two minutes (a file is taken once its size holds between two scans, one a
+  minute) and processes them as it would in production. Copy each file once: a file Libredi already
+  has is recognized by its content and gives no second message.
+- **What the provider delivered to the ERP, and sent to the partners** (its CONTRLs, and the
+  despatch advices, invoices and order responses of the pilot), into `theirs/<flow>/<date>/`, one
+  folder per day (`2030-10-15`). The files that Libredi delivers go into
+  `shadow/production/<endpoint>/` by themselves.
 
 **The day of a file**: on Libredi's side, the day Libredi delivered it (the time of the file, in
 the `timeZone` of `pilot.yaml`); on the provider's side, the folder it is in. So the partners'
@@ -309,8 +327,11 @@ can name a file): what it prints goes to a log of the pilot folder.
 ```text
 PATH=<the folders of node and pnpm>:/usr/bin:/bin
 MAILTO=""
-30 6 * * * cd /srv/pilot && pnpm --dir /srv/pilot/cli --filter @libredi/cli --silent libredi pilot day /srv/pilot/pilot.yaml >>/srv/pilot/reports/cron.log 2>&1
+30 6 * * * cd /srv/pilot && node cli/packages/cli/src/main.ts pilot day pilot.yaml >>reports/cron.log 2>&1
 ```
+
+Give the full path of `node` (`command -v node`) when `reports/cron.log` says that cron does not
+find it.
 
 It copies the files of the day of both sides into `reports/<date>/<flow>/`, compares them, and
 writes `reports/<date>/summary.md` (counts and rules only), `summary.json` and the report of each
@@ -321,16 +342,21 @@ is 0 when every flow is identical, 1 when one differs, 3 when a flow could not b
 - **Identical**: the count of working days in a row without a difference grows; criterion 5 needs
   10. A working day without a summary ends the count (the machine off, the cron job stopped, a
   run that failed: `reports/cron.log` says why): compare such a day afterwards, with `--date`.
-- **A difference**: the report of the flow says which pair of files, and which field. It is fixed
-  (the mapping, an override, the ERP format: a new version, tried in test, promoted) or explained
-  and accepted in the log of differences, with its reason. The categories and what to do with
-  each are in [what is done with a difference](pilot-exit-criteria.md#what-is-done-with-a-difference).
+- **A difference**: `libredi pilot differences /srv/pilot/pilot.yaml` says in which document, and
+  which field, and writes the entry of the log to fill in. It is fixed (the mapping, an override,
+  the ERP format: a new version, tried in test, promoted) or explained and accepted, with its
+  reason, and someone who agrees. What to do with each is in the
+  [runbook](pilot-runbook.md#a-difference).
 - **After a fix**, the day is compared again with Libredi's files of that day made again by the
   fixed flow, into a folder of the day, which the comparison takes instead of the files delivered
-  then. The partners' files of that day are in `inbound/<partner>/done/`:
+  then. Those go aside first, into a folder that is no day: the report lists the folders again, and
+  a file of a day that no comparison has is not met. The partners' files of that day are in
+  `inbound/<partner>/done/`:
 
   ```bash
-  mkdir -p shadow/production/erp-orders/2030-10-15
+  mkdir -p shadow/production/erp-orders/replaced shadow/production/erp-orders/2030-10-15
+  find shadow/production/erp-orders -maxdepth 1 -type f \
+    -newermt 2030-10-15 ! -newermt 2030-10-16 -exec mv -t shadow/production/erp-orders/replaced {} +
   for f in inbound/retail/done/<the files of that day>; do
     libredi convert "$PWD/$f" --flow "$PWD/flows/retail-orders/flow.yaml" \
       --registry "$PWD/registries" \
@@ -343,13 +369,18 @@ is 0 when every flow is identical, 1 when one differs, 3 when a flow could not b
 - **Only ours, only theirs**: a file one side has and the other has not (criterion 4): a copy
   missing, a file late ([Feeding the pilot](#feeding-the-pilot)), or a message Libredi refused.
   The console shows each message, and why it failed.
+- **Not confirmed** (exit status 1): something was not compared, a flow without files for instance,
+  and the pilot file does not say why ([every
+  day](pilot-exit-criteria.md#every-day-libredi-pilot-day)).
 - **Not compared** (exit status 3): `summary.json` says why, most often a folder missing or a flow
   file that cannot be read. Fix it, and compare the day again with `--date`.
 
-**The acknowledgements** (criterion 6): `pilot day` compares the files of the ERP only. The
-CONTRLs Libredi would have sent are in `shadow/production/<the partner's endpoint>/`; compare
-them by hand with those the provider sent, for the same interchange: accepted or rejected, and the
-same errors (`libredi inspect` shows both).
+**The acknowledgements** (criterion 6) are a flow as the others, `edifact: [CONTRL]`: the CONTRLs
+that Libredi would have sent are in `shadow/production/<the partner's endpoint>/`, and are paired
+with the provider's by the interchange they answer.
+
+**How far the pilot is**: `libredi pilot report /srv/pilot/pilot.yaml` computes the six criteria
+from the days compared so far ([the report](pilot-exit-criteria.md#the-report)).
 
 **The health of Libredi**, a glance each day: the console's **Messages** (failed ones first), the
 dead-letter queues and the alerts ([operations](operations.md)). Keep the backups going
@@ -357,8 +388,10 @@ dead-letter queues and the alerts ([operations](operations.md)). Keep the backup
 
 ## Stopping
 
-- **A pause**: stop copying the files of both sides, and keep Libredi and the cron job running: a
-  day without files neither counts nor ends the count of clean days. If Libredi is stopped too
+- **A pause**: stop copying the files of both sides, and keep Libredi and the cron job running. Say
+  so in the pilot file, at its top: `quiet: [{ date: 2030-10-15, reason: a pause }]`, one entry for
+  each day. Such a day neither counts nor ends the count of clean days; without a reason, it ends
+  it. If Libredi is stopped too
   (`docker compose stop` in `/srv/pilot/libredi`), nothing is lost: the copies made meanwhile are
   taken up at the next start, and delivered that day; give them their day
   ([Feeding the pilot](#feeding-the-pilot)).
@@ -440,11 +473,12 @@ registries of D.96A in `registries/` and `libredi/config/registries/`:
    cat reports/$day/summary.md
    ```
 
-   One flow, one pair, identical: the kit works. Then delete what the try made, and start the
+   One flow, one pair, identical: the kit works. To see weeks of a pilot, with differences to find,
+   [rehearse it](pilot-runbook.md#rehearse). Then delete what the try made, and start the
    real pilot from [The machine](#the-machine) (`cli/` and `registries/` hold no data, and can
    stay):
 
    ```bash
    (cd /srv/pilot/libredi && docker compose down --volumes)
-   cd /srv/pilot && rm -rf libredi flows inbound shadow theirs reports pilot.yaml .auth
+   cd /srv/pilot && rm -rf libredi flows inbound shadow theirs reports pilot.yaml differences.yaml .auth
    ```

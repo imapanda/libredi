@@ -1,0 +1,195 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Distributor orders (EDIFACT ORDERS D.96A) to canonical order
+description: >-
+  Reads an ORDERS message of a fictitious distributor and builds the canonical order. Dates are
+  read in format 102 (CCYYMMDD), the only one the distributor sends. The order file of the ERP has
+  no place for a cancellation, free goods, a discount, a delivery in several parts or a price for a
+  hundred: an order with one of them is refused in words, never booked without it.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: ORDERS
+    version: D.96A
+  canonical:
+    documentType: order
+    schemaVersion: 1
+lookups:
+  documentFunctions:
+    "1": a cancellation
+    "5": a replacement
+  referenceTypes:
+    CT: contract
+    ON: order
+fields:
+  documentType:
+    expression: '"order"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      BGM.e1.c1 = "221"
+        ? $error("the order " & BGM.e2 & " is a blanket order (221), and the ERP only books what is to be delivered")
+        : (BGM.e3 ?? "9") = "9" ? BGM.e2
+        : $error("the order " & BGM.e2 & " is not a new one but "
+          & ($lookup($lookups.documentFunctions, BGM.e3) ?? "of function " & BGM.e3)
+          & ", and the ERP only books new orders")
+    note: The function of the message (1225) is 9, original, or absent, which means the same.
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  requestedDeliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "2"].e1.c2;
+      $unread := DTM.e1[$not(c1 in ["137", "2"])];
+      $exists($unread)
+        ? $error("the order " & BGM.e2 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+        : $count($d) > 1
+        ? $error("the order " & BGM.e2 & " gives several delivery dates: " & $join($d, ", "))
+        : $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+    note: An earliest or a latest delivery date (64, 63) is not the date asked for; the file has one.
+  currency:
+    expression: SG7.CUX.e1[c1 = "2"].c2
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "BY"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "BY"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "BY"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "BY"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "BY"].e9' }
+      supplier:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "SU"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "SU"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "SU"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "SU"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "SU"].e9' }
+      shipTo:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "DP"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "DP"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "DP"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "DP"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
+  references:
+    forEach: SG1.RFF[e1.c2]
+    note: A reference without its number (RFF+CT) is valid EDIFACT, and refers to nothing.
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, e1.c1) ?? $error("unknown reference " & e1.c1)'
+      value:
+        expression: e1.c2
+  lines:
+    forEach: >-
+      ($announced := CNT.e1[c1 = "2"].c2;
+      $exists($announced) and $number($announced) != $count(SG25)
+        ? $error("the order " & BGM.e2 & " announces " & $announced & " lines (CNT+2) and has " & $count(SG25))
+        : $exists(SG18[$not($exists(SG21)) or $exists(SG21.MOA.e1[$number(c2) != 0])])
+          ? $error("the order " & BGM.e2 & " has a discount or a charge on the whole (ALC), which the order file cannot say")
+          : SG25)
+    fields:
+      lineNumber:
+        expression: >-
+          (
+            $date := DTM[e1.c1 = "2"].e1.c2;
+            $unread := DTM.e1[c1 != "2"];
+            LIN.e2 and $not(LIN.e2 in ["1", "3"])
+              ? $error("line " & LIN.e1 & " is not one to deliver (action code " & LIN.e2 & ")")
+              : $exists($unread)
+              ? $error("line " & LIN.e1 & " gives a date that this mapping does not read: DTM " & $unread[0].c1)
+              : $exists(SG39[$not($exists(SG42)) or $exists(SG42.MOA.e1[$number(c2) != 0])])
+              ? $error("line " & LIN.e1 & " has a discount or a charge (ALC), which the order file cannot say")
+              : $exists(SG33) or $exists(SG49)
+                ? $error("line " & LIN.e1 & " is delivered in several parts or places (LOC, SCC): not supported")
+                : $exists($date) and $not($date in $root.DTM[e1.c1 = "2"].e1.c2)
+                  ? $error("line " & LIN.e1 & " has a delivery date of its own, " & $date & ": the order file has one for the order")
+                  : $number(LIN.e1)
+          )
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          description:
+            expression: 'IMD[e1 = "F"].e3.(c4 & c5)'
+            note: A long description goes on in a second part (7008 comes twice).
+      quantity:
+        fields:
+          value:
+            expression: >-
+              ($unread := QTY.e1[$not(c1 in ["21", "59"])];
+              $exists($unread)
+                ? $error("line " & LIN.e1 & " gives a quantity that this mapping does not read: QTY " & $unread[0].c1)
+                : QTY.e1[c1 = "21"].c2)
+            note: 59, the units that one sold holds, orders nothing.
+          unit: { expression: 'QTY.e1[c1 = "21"].c3' }
+      unitPrice:
+        fields:
+          amount:
+            expression: >-
+              ($price := SG28.PRI.e1[c1 = "AAA"];
+              $unit := QTY.e1[c1 = "21"].c3;
+              $exists(SG28.PRI) and $not($exists($price))
+                ? $error("line " & LIN.e1 & " gives a price that this mapping does not read: PRI " & SG28.PRI.e1.c1[0])
+                : $price.c6 and $price.c6 != $unit
+                ? $error("line " & LIN.e1 & ": the price is for " & $price.c6 & ", and the quantity is in " & ($unit ?? "no unit"))
+                : $number($price.c5 ?? "1") != 1
+                ? $error("line " & LIN.e1 & ": a price for " & $price.c5 & " units, and the order file gives the price of one")
+                : $price.c2)
+fixtures:
+  - name: an order of one line, with a contract reference
+    input:
+      interchange:
+        sender: { id: "9520000000011", qualifier: "14" }
+        recipient: { id: "9520000000035", qualifier: "14" }
+        reference: IC000101
+      message: { reference: "1", type: ORDERS, version: D, release: 96A, agency: UN }
+      BGM: { e1: { c1: "220" }, e2: PO-0100, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301015", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301022", c3: "102" } }
+      SG1:
+        - RFF: { e1: { c1: CT, c2: CONTRACT-X1 } }
+      SG2:
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" }, e4: { c1: SAMPLE RETAIL SA } }
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "9" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+          PIA: [{ e1: "1", e2: { c1: SUP-001, c2: SA } }]
+          IMD: [{ e1: F, e3: { c4: SAMPLE BISCUITS 200G } }]
+          QTY: [{ e1: { c1: "21", c2: "12", c3: PCE } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "1.00" } } }]
+      UNS: { e1: S }
+      CNT: [{ e1: { c1: "2", c2: "1" } }]
+    expected:
+      documentType: order
+      schemaVersion: 1
+      documentNumber: PO-0100
+      issueDate: "2030-10-15"
+      requestedDeliveryDate: "2030-10-22"
+      currency: EUR
+      parties:
+        buyer: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+        supplier: { gln: "9520000000035" }
+      references:
+        - { type: contract, value: CONTRACT-X1 }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", supplierItemId: SUP-001, description: SAMPLE BISCUITS 200G }
+          quantity: { value: "12", unit: PCE }
+          unitPrice: { amount: "1.00" }

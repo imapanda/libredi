@@ -394,8 +394,8 @@ export interface OutboundFlow {
   readonly overrides?: readonly OverridesView[];
   /** The ERP mappings first, the partner's mapping last. */
   readonly mappings: readonly FlowMapping[];
-  /** The ERP format it reads: CSV or fixed width. */
-  readonly format: CsvFormat | FixedWidthFormat;
+  /** The ERP format it reads; an XML or JSON format describes its file (`fields`, `records`). */
+  readonly format: CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
   /**
    * The envelope of the interchanges, without the reference and the date of each, nor the test
    * indicator, which the environment of the message gives (#604).

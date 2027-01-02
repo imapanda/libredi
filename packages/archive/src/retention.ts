@@ -332,9 +332,16 @@ export interface RetentionResult {
 }
 
 /**
+ * Files removed at the same time: each waits for its disk or its store, and a sweep that holds a
+ * transaction should be short, without taking the store from the messages.
+ */
+const REMOVALS_AT_ONCE = 8;
+
+/**
  * Carries out a plan. With `dryRun` (the default), removes nothing and only counts: run it, read
  * `formatRetentionPlan`, then run again with `dryRun: false`. A file that fails to go does not stop
- * the others.
+ * the others, and a plan that was stopped half-way is carried out again from its start: what went
+ * already counts as missing.
  */
 export async function applyRetention(
   plan: RetentionPlan,
@@ -344,13 +351,18 @@ export async function applyRetention(
   const dryRun = options.dryRun ?? true;
   const result: RetentionResult = { dryRun, removed: 0, missing: 0, failed: [] };
   if (dryRun) return result;
-  for (const { sha256 } of plan.removals) {
-    try {
-      if (await archive.remove(sha256)) result.removed++;
-      else result.missing++;
-    } catch (error) {
-      result.failed.push({ sha256, error: error instanceof Error ? error.message : String(error) });
+  const removals = plan.removals.values();
+  const removing = Array.from({ length: REMOVALS_AT_ONCE }, async () => {
+    for (const { sha256 } of removals) {
+      try {
+        if (await archive.remove(sha256)) result.removed++;
+        else result.missing++;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        result.failed.push({ sha256, error: message });
+      }
     }
-  }
+  });
+  await Promise.all(removing);
   return result;
 }
