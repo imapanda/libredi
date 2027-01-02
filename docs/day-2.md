@@ -14,6 +14,8 @@ is another matter: [security operations](security-operations.md#when-something-l
 | [Rotate the sealing keys](#rotate-the-sealing-keys) | Once a year, or when someone who had `.env` leaves | The api and the connectors, a few seconds |
 | [Certificates and host keys](#certificates-and-host-keys) | When an alert says so | The connectors, a few seconds |
 | [Add a partner](#add-a-partner) | | The connectors, a few seconds |
+| [Hold a flow, or everything](#hold-a-flow-or-everything) | When what goes out is wrong | What you choose |
+| [Take back a promotion](#take-back-a-promotion) | When a change was wrong | Nothing |
 | [Who changed what: the audit log](#who-changed-what-the-audit-log) | | Nothing |
 | [One message: find it, get its file, send it again](#one-message-find-it-get-its-file-send-it-again) | | Nothing |
 | [One file out of a backup](#one-file-out-of-a-backup) | | Nothing |
@@ -171,6 +173,52 @@ In this order; each step is a page of its own:
 4. In `production`: the same partner and endpoints, its real account, and the address of the
    partner opened in the firewall.
 5. `scripts/check-go-live.sh --backups /backups`: no new problem.
+
+## Hold a flow, or everything
+
+Production has no switch for one flow yet
+([#782](https://github.com/imapanda/libredi/issues/782)). What holds the files, and loses none:
+
+**Everything, now.** The files go on arriving and wait in their queues; nothing is mapped and nothing
+leaves:
+
+```bash
+docker compose stop worker connectors
+```
+
+`docker compose up --detach --wait` takes it up again where it was. The alert `LibrediServiceDown`
+fires meanwhile.
+
+**One flow: hold what it starts from**, in `config/connectors/connectors.json`, then
+`docker compose restart connectors`. What was received before goes on to its end.
+
+- Files uploaded to the SFTP gateway: take its user out of `sftpGateway.endpoints`. The uploads wait
+  in the user's `in/.waiting/`, and the alert `LibrediIntakeRefused` fires.
+- A drop folder, a partner's server or a mailbox: take its entry out of `endpoints`. The files wait
+  where they are.
+
+Put it back, restart the connectors, and the files are taken. **Do not disable the flow** to hold its
+files: those that arrive meanwhile fail without a flow, and cannot be replayed
+([#680](https://github.com/imapanda/libredi/issues/680)).
+
+## Take back a promotion
+
+Nothing keeps the flow that a promotion replaced: the audit log has the versions of its mappings, and
+not its ERP format, its envelope or its endpoints
+([#782](https://github.com/imapanda/libredi/issues/782)). So **keep the folder of each flow in a Git
+repository of your own**, and mark the commit of each promotion. To go back, import that commit into
+test and promote it, as any change ([partner onboarding](partner-onboarding.md#7-put-it-in-test-and-promote-it)):
+
+```bash
+git -C flows checkout promoted-2027-01-15 -- retailer-orders      # your repository, the mark of the last good one
+LIBREDI_API_TOKEN="$(cat ~/libredi-admin-token)" pnpm --filter @libredi/cli libredi flow import \
+  "$PWD/flows/retailer-orders/flow.yaml" --api http://127.0.0.1:8080/api \
+  --partner 'Sample Retail' --source retailer-sftp --destination erp-orders
+```
+
+The command says which version of each mapping it took again or made. Hold the flow first when it does
+harm meanwhile (above), and [send again](#one-message-find-it-get-its-file-send-it-again) what it
+delivered wrong, once whoever received it knows.
 
 ## Who changed what: the audit log
 

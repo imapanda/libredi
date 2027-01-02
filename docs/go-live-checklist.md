@@ -148,6 +148,9 @@ own.
   The command counts the flows enabled in production: none is a problem.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
+- **An ERP that takes a file once** (by hand): drop a file of test again in its folder, the same
+  under the same name, once the ERP has taken the first. A crash can do that
+  ([why](connectors.md#files-out)), and the ERP must not book the order twice.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note
   (when the connectors' intake token expires, the files wait at their source, and
   `LibrediIntakeRefused` fires); so is an admin token that lasts
