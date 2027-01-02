@@ -67,7 +67,7 @@ export function createApp(
   const pool = createMappingPool({
     size: config.poolSize,
     limits: { timeoutMs: config.timeoutMs },
-    longestMs: Math.min(config.timeoutMs * 10, LONGEST_MS),
+    longestMs: LONGEST_MS,
     memoryMb: config.memoryMb,
     isolation: config.isolation,
     idleMs: config.idleMs,
@@ -128,6 +128,13 @@ export function createApp(
 
 /** A document of this size takes about 100 ms of a worker, where most take a few. */
 const LARGE_BYTES = 512 * 1024;
+/**
+ * The time of a document: the one of the settings for each MiB, and for one at least. Mapping takes
+ * as long as the document is long. With one limit for all, either an honest file of 20,000 lines,
+ * well within the size accepted, fails for good, or a small one may loop for as long as that takes.
+ */
+export const timeFor = (bytes: number, timeoutMs: number): number =>
+  Math.min(LONGEST_MS, Math.ceil(timeoutMs * Math.max(1, bytes / (1024 * 1024))));
 /** What a document costs a worker, in milliseconds, as far as its size says (ADR 11). */
 const costOf = (bytes: number): number => 2 + bytes * 0.00018;
 
@@ -309,15 +316,18 @@ class Refusal extends Error {
 
 /** Maps a document, and says what it took of a worker, and which limit stopped it, if one did. */
 async function runMeasured(
-  { pool, metrics }: App,
+  { pool, metrics, config }: App,
   mapping: MappingSource,
   bytes: Uint8Array,
   spent: (workerMs: number) => void,
 ): Promise<Uint8Array> {
   let started: number | undefined;
   try {
-    return await pool.runJson(mapping, bytes, () => {
-      started ??= performance.now();
+    return await pool.runJson(mapping, bytes, {
+      timeoutMs: timeFor(bytes.length, config.timeoutMs),
+      onStart() {
+        started ??= performance.now();
+      },
     });
   } catch (error) {
     if (error instanceof MappingError && error.limit !== undefined) metrics.limited(error.limit);

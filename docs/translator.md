@@ -63,7 +63,7 @@ that stays unavailable makes the promotion answer 503 with the reason, never a p
 | `TRANSLATOR_POOL_SIZE` | cores of the container, as far as its memory goes | Workers: documents mapped at the same time, 1 to 64 |
 | `TRANSLATOR_ISOLATION` | `process` | `process`: each worker is a process of its own; `thread`: a worker thread, lighter, for mappings you trust |
 | `TRANSLATOR_IDLE_MS` | `30000` | A worker that has had nothing to do for this long is stopped (0 keeps it); the next document starts another |
-| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time of a processor for one document, 10 to 25000; a worker that does not end is stopped |
+| `TRANSLATOR_TIMEOUT_MS` | `1000` | Most time of a processor for a document of 1 MiB or less, 10 to 25000, and as much for each MiB of a larger one; a worker that does not end is stopped |
 | `TRANSLATOR_MEMORY_MB` | `128` | Most heap of one worker, 16 to 2048; the worker as a whole may take 160 MiB more |
 | `TRANSLATOR_ARCHIVE_TIMEOUT_MS` | `10000` | Most time for one read or one write of the archive, 10 to 25000 |
 | `TRANSLATOR_MAX_IN_FLIGHT` | 32 × pool size | Calls held at once, running or waiting for their turn, 1 to 1024; the next one is a 503 |
@@ -86,7 +86,7 @@ heap.
 
 | The document | What stops it | Answer |
 | --- | --- | --- |
-| takes too long, between two steps or in a single one that nothing can interrupt | The service stops the worker 100 ms after `TRANSLATOR_TIMEOUT_MS`, with a signal that cannot be caught. What counts is the time of a processor, so that a busy machine does not fail the documents it is slow on | `TIMEOUT`, `timeoutMs` |
+| takes too long, between two steps or in a single one that nothing can interrupt | The service stops the worker 100 ms after its time (`TRANSLATOR_TIMEOUT_MS`, for each MiB of the document), with a signal that cannot be caught. What counts is the time of a processor, so that a busy machine does not fail the documents it is slow on | `TIMEOUT`, `timeoutMs` |
 | has not had that time after ten times as long by the clock (25 s at most) | The service gives it back: the machine is the cause | 503 `worker-failed`, to be sent again |
 | fills the heap | V8, at `TRANSLATOR_MEMORY_MB`; the process that ends is the worker | `OUT_OF_MEMORY`, `memoryMb` |
 | takes memory outside the heap, which V8 does not limit: nesting, a regular expression, a text encoded | The service, which looks at the resident memory of a worker every 25 ms and stops it past `TRANSLATOR_MEMORY_MB` + 160 MiB. Behind it, the container: the kernel stops a worker first, never the service | `OUT_OF_MEMORY`, `residentMb` |

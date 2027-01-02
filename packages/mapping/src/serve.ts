@@ -8,6 +8,8 @@ interface AnyJob {
   readonly key: string;
   /** The mapping as JSON, parsed and compiled once per worker. */
   readonly source: string;
+  /** The time of this document, when it is not that of the limits. */
+  readonly timeoutMs?: number;
 }
 
 /** A document to map, as the pool sends it: a value, or the bytes of a JSON file. */
@@ -106,7 +108,7 @@ export function createHandler(limits: Limits, spent?: () => number): Handler {
       try {
         if ("json" in job) {
           const input = parseJson(job.json);
-          const text = await compiled(job).runToJson(input);
+          const text = await compiled(job).runToJson(input, job.timeoutMs);
           return { id: job.id, ok: true, output: new TextEncoder().encode(text) };
         }
         return { id: job.id, ok: true, output: await compiled(job).run(job.input) };

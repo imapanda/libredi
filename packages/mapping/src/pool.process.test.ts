@@ -234,6 +234,25 @@ describe("what a pool says of its workers", () => {
 });
 
 describe("the time of a document", () => {
+  it("is its own when its caller gives it one, for the worker and for the pool", async () => {
+    const some = pool({ size: 1, limits: { timeoutMs: 20_000 } });
+    const looping = mappingSource(one("($f := function($n){ $f($n) }; $f(1))"));
+    // A single step: the pool is who stops it.
+    const stuck = mappingSource(one(`$match("${"a".repeat(40)}!", /(a+)+$/)`));
+    for (const endless of [looping, stuck]) {
+      await expect(some.runJson(endless, bytes("{}"), { timeoutMs: 100 })).rejects.toMatchObject({
+        code: "TIMEOUT",
+        message: expect.stringContaining("longer than 100 ms"),
+      });
+    }
+    const short = pool({ size: 1, limits: { timeoutMs: 20 } });
+    const long = mappingSource(one("$count([1..100000].$string($))"));
+    await expect(short.runJson(long, bytes("{}"))).rejects.toMatchObject({ code: "TIMEOUT" });
+    expect(text(await short.runJson(long, bytes("{}"), { timeoutMs: 20_000 }))).toBe(
+      '{"a":100000}',
+    );
+  });
+
   it.runIf(linux)(
     "is what the processor gives it: a machine that stops for a while costs it nothing",
     {
@@ -270,8 +289,8 @@ describe("the places of a pool", () => {
   it("tell the caller of a document when a worker starts on it, not when it is given", async () => {
     const slow = poolOf("setTimeout(() => answer(job), 100);", { size: 1 });
     const starts: string[] = [];
-    const first = slow.runJson(source, bytes("{}"), () => starts.push("first"));
-    const second = slow.runJson(source, bytes("{}"), () => starts.push("second"));
+    const first = slow.runJson(source, bytes("{}"), { onStart: () => starts.push("first") });
+    const second = slow.runJson(source, bytes("{}"), { onStart: () => starts.push("second") });
     await vi.waitFor(() => expect(starts).toEqual(["first"]), { interval: 5 });
     await first;
     await second;

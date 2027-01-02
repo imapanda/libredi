@@ -61,10 +61,15 @@ const runOf = ({ base }: Focus["environment"]): Run => {
 };
 const scaleOf = (focus: Focus): Scale => runOf(focus.environment).scale;
 
+/** Stops a document whose time is over: the error says the time this one had. */
+export function checkClock({ time }: Run, limits: Limits): void {
+  if (time.isOver()) throw overLimit("timeoutMs", { ...limits, timeoutMs: time.ms });
+}
+
 /** Stops a document whose time is over, or that has failed elsewhere. */
 function checkTime(run: Run, limits: Limits): void {
   if (run.over) throw new Error("The document has already failed.");
-  if (run.time.isOver()) throw overLimit("timeoutMs", limits);
+  checkClock(run, limits);
 }
 
 /** What the compiler reads in the syntax tree of an expression. */
