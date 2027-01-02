@@ -1,0 +1,76 @@
+# Unit tests of the alerts on backups and certificates (promtool test rules, run by
+# scripts/check-observability.sh), apart from alerts.test.yml: cases of days and weeks, evaluated every
+# 30 minutes rather than every minute.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30m
+
+tests:
+  - name: backups that stop, and backups that are never checked
+    interval: 1m
+    input_series:
+      # The last backup and the last check, both at time 0; node_exporter is up.
+      - series: 'libredi_backup_last_success_timestamp_seconds'
+        values: '0x1800'
+      - series: 'libredi_backup_last_verified_timestamp_seconds'
+        values: '0x13000'
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x13000'
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: LibrediBackupMissing
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: LibrediBackupMissing
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupmissing"
+              summary: "No backup has succeeded for more than a day"
+              description: "Read the output of the cron job of scripts/backup.sh (cron mails it), and run it by hand. See docs/backup.md."
+      - eval_time: 7d
+        alertname: LibrediBackupNotVerified
+        exp_alerts: []
+      - eval_time: 9d
+        alertname: LibrediBackupNotVerified
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredibackupnotverified"
+              summary: "No backup has been restored and checked for more than a week"
+              description: "Run scripts/verify-backup.sh on the latest backup. A backup that was never restored is a hope. See docs/backup.md#verify."
+
+  - name: a certificate that did not renew is told ten days ahead, whichever replica still checks it
+    interval: 30m
+    input_series:
+      # It expires on day 30. Of two replicas that read it, one stopped checking after the first day.
+      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.5:9464"}'
+        values: '2592000x1536'
+      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-a", environment="production", instance="10.0.0.6:9464"}'
+        values: '2592000x48 _x1488'
+      # Renewed on day 15, for 90 days: the other replica still has the old date.
+      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
+        values: '2592000x1536'
+      - series: 'libredi_connector_certificate_expiry_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.6:9464"}'
+        values: '2592000x719 9072000x816'
+    alert_rule_test:
+      - eval_time: 19d
+        alertname: LibrediCertificateExpiring
+        exp_alerts: []
+      - eval_time: 21d
+        alertname: LibrediCertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
+              summary: "The certificate of endpoint partner-a (production) expires in 9d 0h 0m 0s"
+              description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
+      - eval_time: 31d
+        alertname: LibrediCertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning, endpoint: partner-a, environment: production }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredicertificateexpiring"
+              summary: "The certificate of endpoint partner-a (production) has expired"
+              description: "Once expired, every transfer with it is refused. Most renew by themselves well before: this one did not. Tell the partner."
