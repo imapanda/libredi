@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   CANONICAL_DOCUMENTS,
+  type CanonicalDocumentType,
   canonicalAjv,
   loadCanonicalExample,
   loadCanonicalSchema,
@@ -28,6 +29,28 @@ function edit(type: string, path: string, value?: unknown): unknown {
   return editDocument(examples[type], path, value);
 }
 
+/**
+ * What the variants every document shares need to know of each: the properties it cannot do
+ * without, besides its type, its number, its date and its parties; one of its parties; and its
+ * first line.
+ */
+const SHAPES: Record<CanonicalDocumentType, { required: string[]; party: string; line: string }> = {
+  order: trade("lines"),
+  orderResponse: trade("lines"),
+  despatchAdvice: trade("lines"),
+  invoice: trade("lines"),
+  receivingAdvice: trade("lines"),
+  orderChange: trade("references"), // a change of the delivery date alone has no line
+};
+
+function trade(...required: string[]) {
+  return {
+    required: ["parties.buyer", "parties.supplier", ...required],
+    party: "parties.buyer",
+    line: "lines.0",
+  };
+}
+
 describe("canonical documents, version 1", () => {
   it.each(CANONICAL_DOCUMENTS)("$file: the schema is valid and strict", ({ file }) => {
     expect(ajv.getSchema(loadCanonicalSchema(file).$id)).toBeTypeOf("function");
@@ -43,17 +66,17 @@ describe("canonical documents, version 1", () => {
   });
 
   describe.each(CANONICAL_DOCUMENTS)("$file: broken variants", ({ type }) => {
+    const { required, party, line } = SHAPES[type];
+
     it.each([
       "documentType",
       "schemaVersion",
       "documentNumber",
       "issueDate",
       "parties",
-      "parties.buyer",
-      "parties.supplier",
-      "lines",
-      "lines.0.lineNumber",
-      "lines.0.product",
+      ...required,
+      `${line}.lineNumber`,
+      `${line}.product`,
     ])("rejects a document without %s", (path) => {
       expect(validate(type, edit(type, path))).toBe(false);
     });
@@ -62,17 +85,17 @@ describe("canonical documents, version 1", () => {
       ["another schema version", "schemaVersion", 2],
       ["another document type", "documentType", "creditNote"],
       ["an unknown property", "reference", "PO-1"],
-      ["no line", "lines", []],
-      ["a line number of 0", "lines.0.lineNumber", 0],
-      ["an unknown property in a line", "lines.0.colour", "red"],
-      ["an empty party", "parties.buyer", {}],
-      ["a GLN of 12 digits", "parties.buyer.gln", "952000000001"],
-      ["a GLN given as a number", "parties.buyer.gln", 9520000000011],
-      ["a GTIN with letters", "lines.0.product.gtin", "95200000100AB"],
+      ["no line", line.split(".")[0] as string, []],
+      ["a line number of 0", `${line}.lineNumber`, 0],
+      ["an unknown property in a line", `${line}.colour`, "red"],
+      ["an empty party", party, {}],
+      ["a GLN of 12 digits", `${party}.gln`, "952000000001"],
+      ["a GLN given as a number", `${party}.gln`, 9520000000011],
+      ["a GTIN with letters", `${line}.product.gtin`, "95200000100AB"],
       ["an invalid calendar date", "issueDate", "2030-13-01"],
       ["a date-time without offset", "issueDate", "2030-10-15T09:00:00"],
-      ["a country in three letters", "parties.buyer.address.country", "FRA"],
-      ["an unknown property in an address", "parties.buyer.address.region", "X"],
+      ["a country in three letters", `${party}.address`, { country: "FRA" }],
+      ["an unknown property in an address", `${party}.address`, { country: "FR", region: "X" }],
       ["an unknown reference type", "references", [{ type: "waybill", value: "W-1" }]],
       ["a reference without value", "references", [{ type: "order" }]],
     ])("rejects %s", (_label, path, value) => {
@@ -105,14 +128,17 @@ describe("canonical documents, version 1", () => {
     });
   });
 
-  describe.each(["order", "orderResponse", "despatchAdvice"])("%s function", (type) => {
-    it.each(["original", "replacement", "cancellation"])("accepts %s", (value) => {
-      expect(validate(type, edit(type, "documentFunction", value))).toBe(true);
-    });
-    it("rejects an unknown function", () => {
-      expect(validate(type, edit(type, "documentFunction", "copy"))).toBe(false);
-    });
-  });
+  describe.each(["order", "orderResponse", "despatchAdvice", "receivingAdvice"])(
+    "%s function",
+    (type) => {
+      it.each(["original", "replacement", "cancellation"])("accepts %s", (value) => {
+        expect(validate(type, edit(type, "documentFunction", value))).toBe(true);
+      });
+      it("rejects an unknown function", () => {
+        expect(validate(type, edit(type, "documentFunction", "copy"))).toBe(false);
+      });
+    },
+  );
 
   describe("order", () => {
     it("rejects a line without quantity", () => {
@@ -159,6 +185,85 @@ describe("canonical documents, version 1", () => {
       ["a nested package that is invalid", [{ packages: [{ sscc: "1" }] }]],
     ])("rejects %s", (_label, value) => {
       expect(validate("despatchAdvice", packages(value))).toBe(false);
+    });
+  });
+
+  describe("receiving advice", () => {
+    const line = (path: string, value?: unknown) =>
+      validate("receivingAdvice", edit("receivingAdvice", `lines.0.${path}`, value));
+
+    it.each(["receivedQuantity", "acceptedQuantity", "despatchedQuantity"])(
+      "rejects a negative %s: what was counted is never below zero",
+      (path) => {
+        expect(line(`${path}.value`, "-1")).toBe(false);
+      },
+    );
+    it("rejects a negative discrepancy: its reason says which way it goes", () => {
+      expect(line("discrepancies.0.quantity.value", "-6")).toBe(false);
+    });
+    it("asks how much is accepted of a line whose goods may not be, and of no other", () => {
+      for (const reason of ["damaged", "expired", "wrongProduct", "missing", "late"]) {
+        const document = edit("receivingAdvice", "lines.0.discrepancies", [{ reason }]);
+        const unsaid = editDocument(document, "lines.0.acceptedQuantity");
+        expect(validate("receivingAdvice", unsaid), reason).toBe(
+          reason === "missing" || reason === "late",
+        );
+      }
+    });
+    it("accepts a line of which nothing arrived", () => {
+      expect(line("receivedQuantity.value", "0")).toBe(true);
+    });
+    it.each([
+      ["a line without the quantity received", "receivedQuantity", undefined],
+      ["an unknown reason", "discrepancies", [{ reason: "broken" }]],
+      ["a discrepancy without a reason", "discrepancies", [{ quantity: { value: "6" } }]],
+      ["an SSCC of 17 digits", "sscc", ["39520000000000001"]],
+      ["an SSCC outside a list", "sscc", "395200000000000012"],
+    ])("rejects %s", (_label, path, value) => {
+      expect(line(path, value)).toBe(false);
+    });
+  });
+
+  describe("order change", () => {
+    const change = (path: string, value?: unknown) =>
+      validate("orderChange", edit("orderChange", path, value));
+
+    it("accepts a cancellation of the whole order, without lines", () => {
+      const cancelled = editDocument(edit("orderChange", "lines"), "changeKind", "cancellation");
+      expect(validate("orderChange", cancelled)).toBe(true);
+    });
+    it("accepts a replacement: every line with its quantity, and no action", () => {
+      const line = { product: { gtin: "9520000010010" }, quantity: { value: "18", unit: "PCE" } };
+      const whole = { ...(edit("orderChange", "changeKind", "replacement") as object) };
+      expect(validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...line }] })).toBe(true);
+      const { quantity: _, ...unquantified } = line;
+      expect(
+        validate("orderChange", { ...whole, lines: [{ lineNumber: 1, ...unquantified }] }),
+      ).toBe(false);
+      expect(validate("orderChange", { ...whole, lines: [] })).toBe(false);
+      expect(validate("orderChange", editDocument(whole, "lines"))).toBe(false);
+    });
+    it("accepts a cancelled line without a quantity", () => {
+      expect(
+        change("lines.1", {
+          lineNumber: 3,
+          action: "cancelled",
+          product: { gtin: "9520000010034" },
+        }),
+      ).toBe(true);
+    });
+    it.each([
+      ["a change without its kind", "changeKind", undefined],
+      ["an unknown kind", "changeKind", "amendment"],
+      ["a cancellation that has lines", "changeKind", "cancellation"],
+      ["a replacement whose lines have an action", "changeKind", "replacement"],
+      ["a change that does not name the order", "references", [{ type: "contract", value: "C-1" }]],
+      ["a change without any reference", "references", []],
+      ["a line without its action", "lines.0.action", undefined],
+      ["an unknown action", "lines.0.action", "deleted"],
+      ["an added line without a quantity", "lines.2.quantity", undefined],
+    ])("rejects %s", (_label, path, value) => {
+      expect(change(path, value)).toBe(false);
     });
   });
 

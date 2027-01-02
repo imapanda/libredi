@@ -45,6 +45,7 @@ Each limit has a name, a setting of `limits` that can lower or raise it. The err
 | --- | --- | --- | --- |
 | `timeoutMs` | 1,000 ms | One document, all its fields together. Checked after every step of an evaluation, and at every call of a function. In a pool, the time of a processor: see below | `TIMEOUT` |
 | `maxDepth` | 500 | Nested evaluations: about 100 levels of a recursive function | `TOO_DEEP` |
+| `maxAtOnce` | 100,000 | In an expression that writes no function, and so cannot recurse: the evaluations under way at once. JSONata starts the groups of `rows{key: value}` together, and this lets it group tens of thousands of rows; with a function in the expression, `maxDepth` counts them, and a few hundred groups are too many | `TOO_DEEP` |
 | `maxSequence` | 1,000,000 | The items of a list, ranges `[1..n]` included | `TOO_LONG` |
 | `maxPadLength` | 100,000 | The characters that `$pad` adds | `TOO_LONG` |
 | `maxPictureLength` | 1,000 | The picture of a date or of a number, which JSONata reads in quadratic time | `TOO_LONG` |

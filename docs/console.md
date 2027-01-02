@@ -96,10 +96,10 @@ read-only users do not see the guide.
 Every file Libredi received, newest first: when, the file, the partner, the state and the size.
 Everyone sees it.
 
-- **Filters**: the environment (test or production), the state, the partner, a period, or a file
-  name or message id; *Show* applies them, and *Show more* loads the next page. The days of the
-  period are those of your browser's time zone: *Received from* starts at your midnight, and
-  *Received before* stops at the midnight that starts its day.
+- **Filters**: the environment (test or production), the state, the partner, a period, or a part
+  of a file name or the start of a message id; *Show* applies them, and *Show more* loads the next
+  page. The days of the period are those of your browser's time zone: *Received from* starts at
+  your midnight, and *Received before* stops at the midnight that starts its day.
 - **States**: *Received*, *Duplicate* (the same file was already received: recorded, never
   processed), then, as the worker takes it through its pipeline, *Parsed*, *Validated*, *Mapped*,
   *Delivered*, *Acknowledged*, or *Failed*.
@@ -240,9 +240,11 @@ A flow is a partner, a direction and a message (type and version), with its vali
 acknowledgement, its source and destination endpoints, and its chain of mappings, each at a
 version. Everyone sees them; an administrator creates them, **in test only**.
 
+- Each flow says what its message is in words next to its code: `RECADV`, a receiving advice.
 - *New flow*: the partner, the direction (inbound or outbound), the message type (in capitals,
-  such as `ORDERS`) and version, validation strict or lenient, the acknowledgement (none or
-  CONTRL), the endpoints, then the mapping and its version.
+  such as `ORDERS`; the form suggests those of the reference flows) and version, validation strict
+  or lenient, the acknowledgement (none or CONTRL), the endpoints, then the mapping and its
+  version.
 - **In production, flows are never edited**: they arrive by promotion from test.
 
 ### Promotion to production
@@ -306,7 +308,9 @@ Everyone sees it; it shows the environment chosen (production first, when the to
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
 it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. It uses the thresholds saved through the API, or else
+and says when there are more than it shows. A message sent before the upgrade that records whether an
+interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
+or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ
 from those of the worker's file.
 
