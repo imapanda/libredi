@@ -99,9 +99,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("the flows that the last release store
     /** The same file of another day: another interchange, another despatch. */
     const again = (file: string) =>
       file.replaceAll(/IC000\d{3}/g, "IC000777").replaceAll("DES-0001", "DES-0777");
-    /** An interchange says when it was prepared, and has the next number of its partner. */
+    /**
+     * An interchange says when it was prepared, has the next number of its partner, and may say that
+     * it is a test (UNB 0035), which no release had to.
+     */
     const undated = (file: string) =>
-      again(file).replace(/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/m, "$1<prepared>");
+      again(file)
+        .replace(/^(UNB\+[^+]*\+[^+]*\+[^+]*\+)[^+]*/m, "$1<prepared>")
+        .replace(/^(UNB\+.*?\+IC000777)\+*1?'/m, "$1'");
 
     for (const one of delivered) {
       const fileSha256 = await archive.put(Buffer.from(again(await text(one.source)), "latin1"));
