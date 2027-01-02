@@ -93,8 +93,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
     "takes a job of %s in a few pages with its own role, whatever waits before it",
     async (queue) => {
       await owner.query(
-        `INSERT INTO pgmq.q_${queue} (vt, read_ct, headers, message)
-        SELECT now() + interval '1 hour', g % 2, jsonb_build_object('x-pgmq-group', 'down'), '{}'
+        `INSERT INTO pgmq.q_${queue} (vt, read_ct, last_read_at, headers, message)
+        SELECT now() + interval '1 hour', g % 2, CASE WHEN g % 2 = 1 THEN now() END,
+          jsonb_build_object('x-pgmq-group', 'down'), '{}'
         FROM generate_series(1, 20000) g`,
       );
       await owner.query("SELECT pgmq.send($1, '{}'::jsonb)", [queue]);

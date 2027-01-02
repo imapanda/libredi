@@ -43,7 +43,7 @@ BEGIN
   END IF;
   ready := 0;
   estimated := false;
-  FOREACH kind IN ARRAY ARRAY['read_ct = 0', 'read_ct > 0'] LOOP
+  FOREACH kind IN ARRAY ARRAY['last_read_at IS NULL', 'last_read_at IS NOT NULL'] LOOP
     EXECUTE format('SELECT count(*) FROM (SELECT FROM %s WHERE %s%s
         AND vt <= (SELECT clock_timestamp()) LIMIT $1) AS counted_jobs', q, kind, mine)
       INTO counted USING p_cap, p_group;
