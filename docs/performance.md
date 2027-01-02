@@ -556,11 +556,8 @@ request, that a page reads a few pages of the tables.
   on 2026-12-12 on the fixture of 793 bytes only).
 - The pilot's volume on a quiet machine of the size of the first production (the times of
   2027-01-02 are those of a saturated one), and for hours.
-- The SFTP gateway under load: the partners' files were polled from their servers.
-
 - Reception over SFTP with the real api behind it (the load of the chain goes through a polled
   folder), and the outbound flows.
-
 - `pg_stat_statements` (not loaded in the image of `infra/postgres`).
 - The cost for the hosted offer beyond CPU: storage, disk and network.
 - Orders of a typical size (about 10 KB, 100 lines): the fixture is 793 bytes, which sets the
