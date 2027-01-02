@@ -1,11 +1,11 @@
 # Draft: AS4 and Peppol
 
 - Status: **proposed**, a draft for the founder. It gets its number when it is accepted
-- Date: 2027-01-01
+- Date: 2027-01-02
 - Decided by: nobody yet
 
-> Libredi has no AS4 transport, is not a Peppol Service Provider or access point, and gives no access
-> to the Peppol Network. Nothing below changes that by itself.
+> Libredi has no AS4 transport, is not a Peppol Service Provider or access point, and gives no
+access > to the Peppol Network. Nothing below changes that by itself.
 
 ## Context
 
@@ -38,38 +38,74 @@ What ADR 13 did for AS2: a third-party station in its own container, driven thro
 its configuration generated from Libredi's partners and certificates.
 
 - For **plain AS4** with known partners, two candidates:
-  - **Holodeck B2B** (GPL-3.0): a ready gateway, driven through folders like OpenAS2. But its last
-    release (8.1.1, April 2026) ships libraries with 27 known findings, 4 of them critical, the
-    cryptography library among them. Libredi's image would have to replace them, and prove that the
-    gateway still works;
-  - **a small service of ours around the phase4 library** (Apache-2.0, Java): a very active library,
-    whose sister product phoss AP shows no finding in the 210 libraries we could identify. But it is
-    a Java service to write and maintain, and Libredi has none ([ADR
-    4](0004-language-per-service.md)).
+  - **Holodeck B2B** (GPL-3.0): a ready gateway, driven through folders like OpenAS2. Its last
+    release (8.1.1, April 2026) bundles older libraries: our scan found 27 public advisories, 4 of
+    them critical, in the 70 libraries we could identify out of 74, the cryptography library among
+    them. That does not show that the gateway can be attacked through them, but Libredi's image
+    would have to replace them, and prove that the gateway still works;
+  - **a small service of ours around the phase4 library** (Apache-2.0, Java): a very active library.
+    The same scan found nothing in phoss AP, an access point built on it (210 libraries identified
+    out of 269).
+
+  Both mean Java of our own, in modules around the one or in a service around the other, when
+  Libredi has none today and [ADR 4](0004-language-per-service.md) keeps its own code to one
+  language. ADR 4 would have to say so first.
 - For an operator that **is or becomes a Peppol Service Provider**: phoss AP (Apache-2.0) or
   Oxalis-NG, run by that operator next to Libredi, under its own name. phoss AP does not start
   without a certificate of the Peppol PKI.
 
-Measured once, on 2027-01-01, with two Holodeck B2B stations and an independent Python station (the
-bench `infra/as4-eval`, [#735](https://github.com/imapanda/libredi/pull/735)):
+**Only Holodeck B2B was run**, on 2027-01-02: two stations of it and an independent one in Python
+(the bench `infra/as4-eval`, [#735](https://github.com/imapanda/libredi/pull/735)), on a loaded
+machine, with a heap of 1,024 MB and the parts of a message kept on the disk, which is not its
+default. It exchanged signed and encrypted messages both ways, with itself and with the independent
+station; refused six kinds of bad message with nothing delivered; recovered from a lost receipt and
+from a stopped receiver; and delivered 200 orders exactly once. Three weak points:
 
-- it exchanged signed and encrypted messages both ways between its own stations and received from
-  the independent one; refused six kinds of bad message with nothing delivered; delivered a
-  duplicate once; recovered from a lost receipt and from a receiver stopped for a few seconds; and
-  delivered 200 orders exactly once;
-- **it does not tie a signature to the partner the message names, nor require encryption**, by its
-  own documentation. With certificates issued by a common authority, one partner could send in the
-  name of another. Libredi would have to add both checks; how was not studied;
-- a 50 MiB message failed with a heap of 384 MB, the size that suffices to OpenAS2; a larger heap
-  was not tried. Restarts during a transfer, and sending to the independent station, are not known
-  yet.
+- **large messages**: 50 MiB cost the receiver 94 seconds of processor time, when 10 MiB cost it 6.
+  Peppol asks its providers for up to 100 MB;
+- **a transfer that a stop of the sender cuts off** is not sent again after the restart, and no error
+  says so. After a kill, OpenAS2 does not send it again either, but reports it when it starts (ADR
+  13);
+- **one message at a time** as it ships: a message for another partner waited 107 seconds behind a
+  large one. A setting changes that.
 
-Cost: about **10 days** with Holodeck B2B *(estimate, from the 8 days of ADR 13: a P-Mode carries
-more settings than an AS2 partnership, and the image, folders, results and supervision are the same
-work again)*, and about **15 to 20** with a service around phase4 *(estimate)*. Running cost: a
-second JVM next to the AS2 gateway's.
+**phase4 was not run.** What follows about it comes from [its
+documentation](https://github.com/phax/phase4/wiki/Security-Hardening), read on 2027-01-02, which
+describes its version 5.0. Today's stable version is 4.9.3.
 
-Risks: one lead developer on each of the candidate projects; a transport to maintain with no user.
+#### Reused means wrapped
+
+The gate of AS2 taught one thing ([#167](https://github.com/imapanda/libredi/issues/167), in
+[#726](https://github.com/imapanda/libredi/pull/726), not merged yet). A gateway can speak the
+protocol well and still have defaults made for a station that an administrator watches. Libredi has
+nobody watching: it decides alone that an invoice was delivered. What it puts around OpenAS2 came to
+1,350 lines of Java and two small patches, more work than the 8 days of ADR 13 foresaw.
+
+Any AS4 implementation will need the same. So **Libredi checks the rules below itself, whatever the
+gateway does, and a test fails when one stops holding**. A candidate is tested against all of them
+before it is chosen.
+
+| Rule | With Holodeck B2B 8.1.1 | What phase4's documentation says (not run) |
+| --- | --- | --- |
+| 1. A message is taken only if it is signed and encrypted as agreed | unsigned: refused. In clear: taken, so a check to add | a setting, on by default from 5.0 |
+| 2. The signer is the partner the message names | not checked, so a check to add | trust goes to authorities; the partner would be for our service to check |
+| 3. A delivery counts only on a receipt that is signed, by that partner, for the content sent | a check of ours, as for AS2 | the digests: a setting, on by default from 5.0, for the receipts that hold them. The rest would be for our service |
+| 4. No name chosen by a sender becomes a path | held in the bench | our service would name the files |
+| 5. What is announced, sent or expanded has a limit before it takes memory or disk | limits of ours, in the proxy and around the gateway, as for AS2 | settings for the message, its parts and the ratio of expansion |
+| 6. What is acknowledged is delivered, once | held, but for an identifier that another partner has used: acknowledged, not delivered | a duplicate gets an error by default; identifiers are remembered for 10 minutes by default |
+
+About rule 6: the standard has a receiver detect duplicates on the `MessageId` (AS4 §3.2), whoever
+sent the first message. Libredi has to notice that the content is not the same, and say so.
+
+Cost *(estimates, with what the AS2 gate has taught)*:
+
+- **about 20 days with Holodeck B2B**: the 8 days of ADR 13, the P-Modes, newer libraries in its
+  image, and rules 1, 2, 3, 5 and 6 in modules of ours, in Java, as around OpenAS2;
+- **about 20 days with a service around phase4**: a server, folders, retries and the memory of
+  duplicates to write in Java, with fewer rules to add.
+
+Running cost: a second JVM next to the AS2 gateway's. Risks: one lead developer on each of the
+candidate projects; a transport to maintain with no user.
 
 ### B. Build the subset ourselves
 
@@ -84,9 +120,9 @@ TypeScript or Go to lean on. Nothing in our needs calls for it.
 
 ### C. Stay out of the protocol; connect to a provider's API
 
-A customer that must reach Peppol signs with a certified Service Provider. Libredi hands it the
-documents over its API and collects what arrives, as it will with a *plateforme agréée*
-([#170](https://github.com/imapanda/libredi/issues/170)).
+Outside the invoices that the French reform covers, a customer that must reach Peppol signs with a
+certified Service Provider. Libredi hands it the documents over its API and collects what arrives,
+as it will with a *plateforme agréée* ([#170](https://github.com/imapanda/libredi/issues/170)).
 
 Cost: about **5 days** for the first provider, 2 to 3 for each next one *(estimate)*: an endpoint
 type in the connectors, credentials in the sealed store, statuses turned into `transport.result`.
@@ -111,7 +147,7 @@ Scores from 0 to 5, higher is better, with today's knowledge:
 | Effort | 3 | 0 | 4 | 5 |
 | Security carried by Libredi | 3 | 1 | 4 | 5 |
 | Upkeep | 3 | 1 | 3 | 5 |
-| Shown to work today | 3: exchanges and refusals pass; large files and restarts not known | 0 | 1: providers exist, none tried | — |
+| Shown to work today | 3: Holodeck B2B does, with the limits above; phase4 was not run | 0 | 1: providers exist, none tried | — |
 
 The two needs do not compete: **A answers "a partner wants AS4", C answers "a customer must reach
 Peppol"**.
@@ -122,9 +158,11 @@ Peppol"**.
    comes first (ADR 13, milestone 8): our research calls it the most popular EDI channel worldwide,
    and what it builds (outbox folders, results, supervision, purge) is what option A would reuse.
 2. **When a customer must reach Peppol: option C**, with the provider that customer chooses.
-3. **When a partner asks for plain AS4: option A.** Which of the two candidates is decided that day,
-   on the bench and a scan of the versions of that day. Holodeck B2B is the cheaper one only if it
-   has a release with current libraries by then, and if the two missing checks are easy to add.
+3. **When a partner asks for plain AS4: option A, wrapped.** Which of the two candidates is decided
+   that day, on the bench and a scan of the versions of that day. Today nothing settles it: Holodeck
+   B2B was run and has the limits above; phase4 looks better on paper (current libraries, and
+   several of the rules are its settings) but nobody here has run it. **So the first step is to run
+   phase4 on the bench, in its 5.0**, before any choice.
 4. **Never option B.**
 5. **The Libredi project does not seek to become a Peppol Service Provider.** The hosted offer
    (milestone 10) is the one place where the question could come back: it would then be a decision
@@ -140,7 +178,8 @@ Peppol"**.
 - Option C lets a customer use the network through the provider it pays. The membership, the audits
   and the service levels stay with that provider; Libredi only writes a connector.
 - Nothing is lost by waiting: the candidates are free software, and the specifications are moving
-  (eDelivery 2.0, a new message status mandatory in March 2027, the SP2SP domain).
+  (eDelivery 2.0, a new message status that providers must receive by 28 February 2027 and send by
+  31 March 2027, the SP2SP domain).
 
 ### What would change this recommendation
 
