@@ -1324,7 +1324,9 @@ type Flow struct {
 	SourceEndpointId      *string                `json:"sourceEndpointId"`
 	Syntax                FlowSyntax             `json:"syntax"`
 	UpdatedAt             time.Time              `json:"updatedAt"`
-	Validation            FlowValidation         `json:"validation"`
+
+	// Validation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+	Validation FlowValidation `json:"validation"`
 }
 
 // FlowAcknowledgement defines model for Flow.Acknowledgement.
@@ -1336,7 +1338,7 @@ type FlowDirection string
 // FlowSyntax defines model for Flow.Syntax.
 type FlowSyntax string
 
-// FlowValidation defines model for Flow.Validation.
+// FlowValidation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
 type FlowValidation string
 
 // FlowList defines model for FlowList.
@@ -1359,13 +1361,18 @@ type FlowUpdate struct {
 	Name                  *string                    `json:"name,omitempty"`
 	Settings              *map[string]interface{}    `json:"settings,omitempty"`
 	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
-	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *FlowUpdateValidation `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
 type FlowUpdateAcknowledgement string
 
-// FlowUpdateValidation defines model for FlowUpdate.Validation.
+// FlowUpdateValidation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type FlowUpdateValidation string
 
 // Health defines model for Health.
@@ -1798,7 +1805,10 @@ type NewFlow struct {
 	Settings              *map[string]interface{} `json:"settings,omitempty"`
 	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
 	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
-	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *NewFlowValidation `json:"validation,omitempty"`
 }
 
 // NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
@@ -1810,7 +1820,9 @@ type NewFlowDirection string
 // NewFlowSyntax defines model for NewFlow.Syntax.
 type NewFlowSyntax string
 
-// NewFlowValidation defines model for NewFlow.Validation.
+// NewFlowValidation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type NewFlowValidation string
 
 // NewInterchangeNumbering defines model for NewInterchangeNumbering.

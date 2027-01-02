@@ -169,10 +169,7 @@ export function FlowsPage() {
                       ))}
                     </ol>
                   </td>
-                  <td>
-                    {t(`flows.validation.${flow.validation}`)},{" "}
-                    {t(`flows.acknowledgement.${flow.acknowledgement}`)}
-                  </td>
+                  <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
                   <td>
                     {t(flow.enabled ? "flows.enabled" : "flows.disabled")}
                     <FlowNeeds needs={needsOf(flow, (of) => endpointNames.get(of))} />

@@ -109,13 +109,16 @@ describe("what a form saves", () => {
 
     await user.click(screen.getByRole("link", { name: "Flows" }));
     await user.click(await screen.findByRole("button", { name: "Change the flow “orders”" }));
-    Object.assign(api.config.flows[0] as object, { validation: "lenient", sourceEndpointId: "12" });
+    Object.assign(api.config.flows[0] as object, {
+      acknowledgement: "contrl",
+      sourceEndpointId: "12",
+    });
     await user.type(screen.getByLabelText("Name"), " D96A");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("“orders D96A” is saved.")).toBeTruthy();
     expect(api.config.flows[0]).toMatchObject({
       name: "orders D96A",
-      validation: "lenient",
+      acknowledgement: "contrl",
       sourceEndpointId: "12",
     });
   }, 20_000);

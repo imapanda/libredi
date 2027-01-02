@@ -68,10 +68,7 @@ describe("compareFlows", () => {
     const changed = compareFlows(test, production, context)
       .filter((row) => row.changed)
       .map((row) => [row.field, row.production, row.test]);
-    expect(changed).toEqual([
-      ["validation", "strict", "lenient"],
-      ["mappings", "orders in v2", "orders in v3"],
-    ]);
+    expect(changed).toEqual([["mappings", "orders in v2", "orders in v3"]]);
   });
 
   it("does not see a change in settings written in another key order", () => {

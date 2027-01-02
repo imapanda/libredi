@@ -144,12 +144,14 @@ test("a flow is created with what the worker needs, and changed", async ({ page 
   const change = page.getByRole("form", { name: /^Change the flow/ });
   await expect(change.getByLabel("Sender: your identifier")).toHaveValue("9520000000035");
   await expect(change.getByRole("group", { name: "Mapping 2" })).toBeVisible();
-  await change.getByLabel("Validation").selectOption({ label: "Lenient validation" });
+  await change.getByLabel("After each segment").selectOption({ label: "A line feed (LF)" });
   await change.getByRole("button", { name: "Save" }).click();
   const row = page.getByRole("row", { name: new RegExp(FLOW) });
-  await expect(row).toContainText("Lenient validation");
   // Everything else is as it was: the worker can still run it.
   await expect(row).not.toContainText("The worker cannot run this flow yet:");
+  await edit.click();
+  await expect(change.getByLabel("After each segment")).toHaveValue("lf");
+  await change.getByRole("button", { name: "Cancel" }).click();
 });
 
 test("the alert settings of an environment are saved, and kept", async ({ page }) => {

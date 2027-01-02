@@ -64,7 +64,6 @@ describe("a flow and its form (#734)", () => {
       expect(settings(draft, before)).toEqual(before);
       expect(flowFields(draft)).toEqual({
         name: flow.name,
-        validation: flow.validation,
         acknowledgement: flow.acknowledgement,
         sourceEndpointId: "2",
         destinationEndpointId: "3",
