@@ -3,11 +3,12 @@
 # that runs. Run it with the stack of the current version running and the code of the new version
 # checked out (docs/upgrades.md, "Running an upgrade"); install.sh --upgrade runs it for you. Each
 # file of scripts/upgrade-checks/ is a query that reads only; a row it returns is something to fix
-# before starting the new version.
+# before starting the new version, unless the file gives an advice (`-- Advice:`): then it is
+# something to look at after it.
 #
 #   scripts/check-upgrade.sh
 #
-# Exit status: 0 when no check found anything, 1 when one did, 2 when the database could not be
+# Exit status: 0 when no check found anything to fix, 1 when one did, 2 when the database could not be
 # read. COMPOSE_PROJECT_NAME selects another stack, as for scripts/backup.sh.
 set -eu
 
@@ -41,12 +42,15 @@ for check in "$repo"/scripts/upgrade-checks/*.sql; do
     exit 2
   }
   if [ -n "$rows" ]; then
-    found=1
+    # A check that gives an advice lists what the new version leaves as it is: it stops nothing.
+    advice=$(sed -n 's/^-- Advice: //p' "$check")
+    [ -n "$advice" ] || found=1
     echo "$name: $(sed -n 's/^-- Title: //p' "$check")"
     sed -n 's/^-- Columns: \(.*\)\.$/  \1/p' "$check"
     # Values come from files (a sender of an interchange): no control character reaches the
     # terminal.
     printf '%s\n' "$rows" | tr -d '\000-\010\013-\037\177' | sed 's/^/  /'
+    [ -z "$advice" ] || echo "  $advice"
   fi
 done
 
