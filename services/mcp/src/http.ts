@@ -25,8 +25,6 @@ export interface McpHttpOptions {
    * (LIBREDI_TRUSTED_FORWARDERS, see server.ts). The private networks and this host by default.
    */
   readonly trustForwarder?: (address: string) => boolean;
-  /** Longest wait for the api to check a token, in milliseconds. Default 10 000; the tests set it. */
-  readonly checkTimeoutMs?: number;
   /** The clock, in milliseconds; the tests set it. */
   readonly now?: () => number;
   /**
@@ -145,8 +143,6 @@ export const KNOWN_CHECKS_AT_ONCE = 100;
 const TOKEN_FORM = /^libredi_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/;
 export const REFUSALS_PER_MINUTE = 20;
 const MINUTE_MS = 60_000;
-/** When a client may ask again after an api that did not answer, in seconds: it says so itself otherwise. */
-const API_DOWN_RETRY_SECONDS = 10;
 /**
  * Most entries of a table. Beyond, it forgets what has expired, then its oldest entries (a Map
  * keeps the order entries were set in): memory stays bounded, and a flood of new addresses cannot
@@ -494,21 +490,18 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     // A client that leaves stops the work done for it: the check of its token first.
     const left = new AbortController();
     response.once("close", () => left.abort());
-    // The api's Retry-After, when it limits this client or cannot answer now: passed on.
+    // The answer's Retry-After, when the api limits this client: passed on with the 429.
     const seen: { retryAfter: string | null } = { retryAfter: null };
     try {
       await createApiClient({
         baseUrl: options.apiUrl,
         token,
-        timeoutMs: options.checkTimeoutMs ?? 10_000,
         fetch: async (input, init) => {
-          const answer = await fromClient(address)(input, init);
+          const answer = await fromClient(address)(input, { ...init, signal: left.signal });
           seen.retryAfter = answer.headers.get("retry-after");
           return answer;
         },
-        // Given to the client, which adds its time limit to it: an api that hangs holds neither the
-        // request nor its place among the checks of its address.
-      }).getCurrentToken({ signal: left.signal });
+      }).getCurrentToken();
       refusals.accepted(token, now());
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
@@ -530,10 +523,7 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
           response,
           503,
           problem(503, "Service Unavailable", "The API cannot be reached to check the token."),
-          {
-            "content-type": "application/problem+json",
-            "retry-after": seen.retryAfter ?? String(API_DOWN_RETRY_SECONDS),
-          },
+          { "content-type": "application/problem+json" },
         );
       }
       return;

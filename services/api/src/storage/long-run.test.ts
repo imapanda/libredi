@@ -22,12 +22,14 @@ import { type ApiServer, createApiServer } from "../server.ts";
 const TOKEN = `libredi_0123456789abcde7_${"s".repeat(43)}`;
 const CONNECTIONS = 4;
 const CALLERS = 8;
+/** A token may send 60 files a minute, those the api could not record included. */
+const TOKENS = 60 * Math.min(longRuns, 4);
 /** Requests of a round, and rounds before and after the first count. */
 const REQUESTS = 200;
 const WARM_UP = 2;
 const ROUNDS = 4 * longRuns;
 /** What a caller may be told while the database comes and goes. */
-const EXPECTED = new Set([200, 202, 503]);
+const EXPECTED = new Set([200, 201, 202, 503]);
 
 describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL", () => {
   let database: TestDatabase;
@@ -37,6 +39,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
   let api: ApiServer;
   let base: string;
   let partner: string;
+  const senders: string[] = [];
 
   beforeAll(async () => {
     database = await freshDatabase();
@@ -77,6 +80,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
     });
     expect(created.status).toBe(201);
     partner = String(((await created.json()) as { id: string | number }).id);
+    for (let i = 0; i < TOKENS; i++) {
+      const given = await fetch(`${base}/tokens`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+        body: JSON.stringify({ name: `erp-${i}`, role: "operator", environments: ["test"] }),
+      });
+      senders.push(((await given.json()) as { secret: string }).secret);
+    }
+    expect(senders[TOKENS - 1]).toMatch(/^libredi_/);
   }, 60_000);
   afterAll(async () => {
     await api?.close();
@@ -138,13 +150,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("a long run of the api on PostgreSQL",
             {
               method: "POST",
               headers: {
+                authorization: `Bearer ${senders[n % TOKENS]}`,
                 "content-type": "application/edifact",
                 "idempotency-key": `long-run-${n}`,
               },
               body: `UNB+UNOC:3+SENDER+RECEIVER+301015:0830+L${n}'UNZ+0+L${n}'`,
             },
           );
-          if (status === 200 || status === 202) return;
+          // Recorded, or refused for good, which is told as wrong.
+          if (status !== undefined && status !== 503) return;
           await pause(5 + random() * 40);
         }
       };
