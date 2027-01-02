@@ -333,6 +333,48 @@ describe.skipIf(TEST_DATABASE_URL === "")("the worker on PostgreSQL", () => {
     expect(new Set(history.map((row) => row.login_role))).toEqual(new Set(["libredi_test_worker"]));
   }, 30_000);
 
+  it("records a delivery whose result could not be written for some minutes", async () => {
+    const id = await receive("test", ids["test flow"] as string);
+    const delivery = async () =>
+      (
+        await owner.query<{ msg_id: string; message: { payload: Record<string, string> } }>(
+          "SELECT msg_id, message FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = $1",
+          [id],
+        )
+      ).rows[0];
+    for (let i = 0; i < 100 && (await delivery()) === undefined; i++)
+      await new Promise((r) => setTimeout(r, 100));
+    const sent = await delivery();
+    // A disk that was full refused it eight times: the ninth is not one too many. Sent and counted
+    // in one transaction, so that the worker is told of it once it is as it must be.
+    const client = await owner.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT pgmq.send('worker_events', $1::jsonb)", [
+      JSON.stringify({
+        type: "transport.result",
+        version: 1,
+        messageId: id,
+        environment: "test",
+        enqueuedAt: new Date().toISOString(),
+        payload: {
+          deliveryId: String(sent?.msg_id),
+          archiveSha256: sent?.message.payload["archiveSha256"],
+          outcome: "delivered",
+          at: new Date().toISOString(),
+          attempt: 1,
+        },
+      }),
+    ]);
+    await client.query(
+      "UPDATE pgmq.q_worker_events SET read_ct = 8 WHERE message ->> 'messageId' = $1",
+      [id],
+    );
+    await client.query("COMMIT");
+    client.release();
+    expect((await until(id, ["delivered"])).state).toBe("delivered");
+    expect((await owner.query("SELECT FROM pgmq.q_worker_events_dlq")).rowCount).toBe(0);
+  }, 30_000);
+
   it("alerts a message left received for two hours, through the scheduler and the sweep (#420)", async () => {
     const stuck = (
       await one(

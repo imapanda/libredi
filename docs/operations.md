@@ -541,8 +541,8 @@ What a delivery sent twice does depends on the endpoint:
 
 A pipeline job (reading, mapping, writing the ERP files) is tried again for about 50 minutes
 (16 attempts, the delay doubling from 5 s up to 5 minutes), so an outage of the translator, the
-archive's disk or the database that ends within that time needs nobody (#439). When the worker
-gives a job up:
+archive's disk or the database that ends within that time needs nobody (#439). The results of
+deliveries (`worker_events`) are tried as long. When the worker gives a job of the pipeline up:
 
 - **Its message is `failed`, at once**, with the code `PROCESSING_STOPPED` and a sentence that
   names the step, the attempts and the reason. It is moved in the same transaction as the letter,
