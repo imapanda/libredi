@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"regexp"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -313,15 +312,19 @@ func (c *Consumer) takeJobs() {
 			}
 			jobs, err := c.o.Queue.Claim(ctx, q, free, c.o.Lease)
 			if err != nil {
-				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
-				continue
+				// What was claimed before it failed is held, and runs.
+				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q, "claimed", len(jobs))
+			} else {
+				c.claimed.Store(time.Now().UnixNano())
 			}
-			c.claimed.Store(time.Now().UnixNano())
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {
-					// Handed over while stopping: straight back, unrun.
-					_, _ = c.o.Queue.Release(ctx, job.Claim, 0)
+					// Handed over while stopping: straight back, unrun, its attempt not counted.
+					if _, err := c.o.Queue.Defer(ctx, job.Claim, 0); err != nil {
+						obs.LogWarn(ctx, c.o.Logger, "could not give a job back while stopping: it waits for its lease to end", err,
+							"queue", q, "jobId", job.ID)
+					}
 					continue
 				}
 				c.launch(job)
@@ -668,7 +671,7 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		if !retry.IsPermanent(err) {
 			reason = fmt.Sprintf("%d attempts, the last failed: %v", job.Attempt, err)
 		}
-		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, storable(reason), c.result(job, err)...)
+		ok, qerr := o.Queue.DeadLetter(ctx, job.Claim, reason, c.result(job, err)...)
 		switch {
 		case qerr != nil:
 			obs.LogError(ctx, log, "could not give the failed job back", qerr)
@@ -687,19 +690,6 @@ func (c *Consumer) fail(ctx context.Context, job ClaimedJob, kind string, log *s
 		c.count(job, kind, "retried")
 		obs.LogWarn(ctx, log, "job will be tried again", err, "attempt", job.Attempt, "delayMs", delay.Milliseconds())
 	}
-}
-
-// maxReason is the longest reason kept with a dead letter, in characters (ADR 14).
-const maxReason = 2000
-
-// storable is a reason as PostgreSQL can keep it: an error may quote what a server answered, of
-// any length and with any bytes, and a job whose reason is refused would never end.
-func storable(reason string) string {
-	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
-	if kept := []rune(reason); len(kept) > maxReason {
-		reason = string(kept[:maxReason-1]) + "…"
-	}
-	return reason
 }
 
 // endingGrace is how long Stop waits for the jobs past NoReturn that it cancelled.

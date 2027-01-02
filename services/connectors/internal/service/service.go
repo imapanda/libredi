@@ -77,6 +77,8 @@ type Service struct {
 	foreignWait  time.Duration
 	foreignDelay time.Duration
 	elsewhere    elsewhere // the environments other deployments serve
+	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
+	shadow string
 
 	retryFor    time.Duration // how long a delivery that fails for what may pass is tried again
 	outages     outages
@@ -115,6 +117,8 @@ type Options struct {
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
+	// Shadow is the folder of the shadow mode (ShadowDir); empty, the mode is off.
+	Shadow string
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -204,7 +208,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints())}
+		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
+	if opt.Metrics != nil {
+		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
+			Set(map[bool]float64{true: 1}[s.shadow != ""])
+	}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -262,11 +270,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
+		if s.metrics != nil { // at zero: Prometheus sees the first of each (startRefusals)
+			for _, o := range sftpgateway.Outcomes {
+				s.metrics.uploads.Add(0, string(o))
+			}
+		}
 		s.hook = &sftpgateway.Hook{
+			Log:      log.With("component", "sftp-gateway-hook"),
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Answered: func(o sftpgateway.Outcome) {
+				s.metrics.hooked(string(o))
+			},
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
 					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
@@ -285,6 +302,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 	var errs []error
 	for _, e := range cfg.Endpoints {
+		// In shadow mode, before anything of the endpoint is read, its secrets first.
+		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
+			continue
+		}
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
@@ -309,7 +330,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		return nil, err
 	}
 
-	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+	if cc := cfg.CertificateCheck; s.shadow == "" && (cc == nil || !cc.Off) {
 		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
@@ -910,11 +931,13 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
-	try, err := s.waitsFor(job, string(env.Environment), d.Endpoint)
-	if err != nil {
+	if s.shadow != "" {
+		// Every delivery passes here, whatever registered its destination: in shadow mode, nothing
+		// else is called, so that no endpoint is down.
+		send = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, string(env.Environment), d) }
+	} else if try, err := s.waitsFor(job, string(env.Environment), d.Endpoint); err != nil {
 		return err
-	}
-	if try != nil {
+	} else if try != nil {
 		defer s.outages.tried(try)
 		ctx = retry.Once(ctx) // one connection, as the others wait for what it says
 	}
@@ -1056,6 +1079,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
 	}
 	environments := slices.Sorted(maps.Keys(s.serves))
+	if s.shadow != "" {
+		s.log.Warn("shadow mode: every delivery goes to the shadow folder, and none to its endpoint", "folder", s.shadow)
+	}
 	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm,
 		"environments", environments)
 	<-ctx.Done()
@@ -1110,14 +1136,9 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
-	client := &http.Client{
-		Timeout: 2 * time.Minute,
-		// The key is a header of every request: a redirect must not carry it elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1133,17 +1154,39 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
 	s.metrics.gateway(interval, s.clock())
 	leaseKey := sweepLease(environment, sw)
+	told := func(report sftpgateway.SweepReport, err error) {
+		s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
+		s.metrics.wait(sweeper.Backlog())
+	}
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
-			report, err := sweeper.Sweep(ctx)
-			h.Rest(interval)
-			s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
-			return err
+			defer h.Rest(interval)
+			for {
+				began := time.Now()
+				report, err := sweeper.Sweep(ctx)
+				told(report, err)
+				// After an outage, the files that wait are more than one sweep takes: the next one starts at
+				// once, as long as each takes some. It is about the users that have them, until the interval
+				// is over and every user is looked at again.
+				for report.More && ctx.Err() == nil && time.Since(began) < interval {
+					var more error
+					report, more = sweeper.Continue(ctx)
+					err = errors.Join(err, more)
+					told(report, err)
+				}
+				if !report.More || ctx.Err() != nil {
+					return err
+				}
+				if err != nil {
+					s.metrics.sweepFailed()
+					obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+				}
+			}
 		})
 		if errors.Is(err, lease.ErrHeld) {
 			s.metrics.sweptElsewhere()
