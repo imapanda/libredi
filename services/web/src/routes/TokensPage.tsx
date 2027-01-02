@@ -1,14 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useId, useState } from "react";
+import { BusyButton, useFocusNext, useFocusOnOpen } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { type ApiToken, type Role, roleAllows, useMe, useSession } from "../session.tsx";
 
 type Environment = ApiToken["environments"][number];
 const ALL_ENVIRONMENTS: readonly Environment[] = ["test", "production"];
 
 const ROLES: readonly Role[] = ["viewer", "operator", "admin"];
+
+/** How many days a token was made for, which the one that replaces it gets too. */
+function lifetime({ createdAt, expiresAt }: ApiToken): number {
+  if (expiresAt === null) return 90;
+  const days = Math.round((Date.parse(expiresAt) - Date.parse(createdAt)) / 86_400_000);
+  return Math.min(Math.max(days, 1), 3_650);
+}
 
 function status(token: ApiToken, now: number): "active" | "retiring" | "revoked" | "expired" {
   if (token.revokedAt !== null) return "revoked";
@@ -36,11 +44,28 @@ function TokensAdmin() {
   const { t, language } = useI18n();
   const { api } = useSession();
   const queryClient = useQueryClient();
+  const me = useMe();
   const tokens = useQuery({ queryKey: ["tokens"], queryFn: () => api.listTokens() });
-  const [created, setCreated] = useState<{ name: string; secret: string } | undefined>();
+  const [created, setCreated] = useState<
+    { id: string; name: string; secret: string } | undefined
+  >();
+  const [revoked, setRevoked] = useState<string | undefined>();
+  const rowId = useId();
+  const focusNext = useFocusNext();
   const dates = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" });
   const now = Date.now();
 
+  // Same name, role and environments, and a day for both to work: a program changes its token
+  // without a gap, and nobody has to remember what the old one could do.
+  const rotate = useMutation({
+    mutationFn: (token: ApiToken) =>
+      api.rotateToken({ params: { id: token.id }, body: { expiresInDays: lifetime(token) } }),
+    onSuccess: ({ token, secret }) => {
+      setRevoked(undefined);
+      setCreated({ id: token.id, name: token.name, secret });
+      return queryClient.invalidateQueries({ queryKey: ["tokens"] });
+    },
+  });
   const revoke = useMutation({
     mutationFn: (id: string) => api.revokeToken({ params: { id } }),
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["tokens"] }),
@@ -54,23 +79,32 @@ function TokensAdmin() {
         {created === undefined ? "" : t("tokens.created.announce", { name: created.name })}
       </p>
       {created !== undefined && (
-        <CreatedSecret secret={created.secret} onDismiss={() => setCreated(undefined)} />
+        <CreatedSecret
+          key={created.id}
+          secret={created.secret}
+          onDismiss={() => {
+            setCreated(undefined);
+            focusNext(`${rowId}-${created.id}`, `${rowId}-list`);
+          }}
+        />
       )}
       <CreateTokenForm
         onCreated={(token) => {
           // A new token makes an earlier refusal to revoke stale.
           revoke.reset();
+          setRevoked(undefined);
           setCreated(token);
         }}
       />
+      <StaleNotice query={tokens} />
       {tokens.isPending ? (
         <p role="status">{t("tokens.loading")}</p>
-      ) : tokens.isError ? (
+      ) : tokens.data === undefined ? (
         <ProblemMessage error={tokens.error} message="tokens.error" />
       ) : tokens.data.items.length === 0 ? (
         <p>{t("tokens.empty")}</p>
       ) : (
-        <table>
+        <table id={`${rowId}-list`} tabIndex={-1}>
           <caption className="visually-hidden">{t("tokens.title")}</caption>
           <thead>
             <tr>
@@ -88,7 +122,9 @@ function TokensAdmin() {
               const state = status(token, now);
               return (
                 <tr key={token.id}>
-                  <th scope="row">{token.name}</th>
+                  <th scope="row" id={`${rowId}-${token.id}`} tabIndex={-1}>
+                    {token.name}
+                  </th>
                   <td>
                     {t(`role.${token.role}`)}
                     {token.assistant && `, ${t("tokens.assistant")}`}
@@ -108,19 +144,43 @@ function TokensAdmin() {
                       : t(`tokens.status.${state}`)}
                   </td>
                   <td>
+                    {state === "active" && (
+                      <>
+                        <BusyButton
+                          aria-label={t("tokens.rotateLabel", { name: token.name })}
+                          busy={rotate.isPending}
+                          // A secret is shown once: not before the one on the page was copied.
+                          disabled={created !== undefined}
+                          onClick={() => {
+                            const question = t(
+                              token.id === me.id ? "tokens.rotateOwn" : "tokens.rotateConfirm",
+                              { name: token.name, days: lifetime(token) },
+                            );
+                            if (globalThis.confirm(question)) rotate.mutate(token);
+                          }}
+                        >
+                          {t("tokens.rotate")}
+                        </BusyButton>{" "}
+                      </>
+                    )}
                     {(state === "active" || state === "retiring") && (
-                      <button
-                        type="button"
+                      <BusyButton
                         aria-label={t("tokens.revokeLabel", { name: token.name })}
-                        disabled={revoke.isPending}
+                        busy={revoke.isPending}
                         onClick={() => {
                           if (globalThis.confirm(t("tokens.revokeConfirm", { name: token.name }))) {
-                            revoke.mutate(token.id);
+                            // The button goes with the life of the token: what was done is said.
+                            revoke.mutate(token.id, {
+                              onSuccess: () => {
+                                setRevoked(token.name);
+                                focusNext(`${rowId}-revoked`);
+                              },
+                            });
                           }
                         }}
                       >
                         {t("tokens.revoke")}
-                      </button>
+                      </BusyButton>
                     )}
                   </td>
                 </tr>
@@ -129,8 +189,14 @@ function TokensAdmin() {
           </tbody>
         </table>
       )}
+      {revoked !== undefined && (
+        <p id={`${rowId}-revoked`} tabIndex={-1}>
+          {t("tokens.revoked", { name: revoked })}
+        </p>
+      )}
       {/* A refused revoke says why (#585): the api's reason, such as the last admin token. */}
       <div aria-live="polite">
+        {rotate.isError && <ProblemMessage error={rotate.error} message="tokens.rotateError" />}
         {revoke.isError && <ProblemMessage error={revoke.error} message="tokens.revokeError" />}
       </div>
     </section>
@@ -140,7 +206,7 @@ function TokensAdmin() {
 function CreateTokenForm({
   onCreated,
 }: {
-  onCreated: (created: { name: string; secret: string }) => void;
+  onCreated: (created: { id: string; name: string; secret: string }) => void;
 }) {
   const { t } = useI18n();
   const { api } = useSession();
@@ -150,9 +216,11 @@ function CreateTokenForm({
   const [role, setRole] = useState<Role>("viewer");
   const [days, setDays] = useState("");
   const [assistant, setAssistant] = useState(false);
-  // Test only unless production is ticked: the least access. Only what this token has is offered.
+  // Test only unless production is ticked: the least access. Only what this token has is offered,
+  // and nothing it does not have is sent.
   const mine = useMe().environments;
-  const [environments, setEnvironments] = useState<Environment[]>(["test"]);
+  const least: Environment[] = mine.includes("test") ? ["test"] : mine.slice(0, 1);
+  const [environments, setEnvironments] = useState<Environment[]>(least);
 
   const create = useMutation({
     mutationFn: () =>
@@ -167,11 +235,11 @@ function CreateTokenForm({
         },
       }),
     onSuccess: (created) => {
-      onCreated({ name: created.token.name, secret: created.secret });
+      onCreated({ id: created.token.id, name: created.token.name, secret: created.secret });
       setName("");
       setDays("");
       setAssistant(false);
-      setEnvironments(["test"]);
+      setEnvironments(least);
       return queryClient.invalidateQueries({ queryKey: ["tokens"] });
     },
   });
@@ -249,9 +317,9 @@ function CreateTokenForm({
         value={days}
         onChange={(event) => setDays(event.target.value)}
       />
-      <button type="submit" disabled={create.isPending || environments.length === 0}>
+      <BusyButton type="submit" busy={create.isPending} disabled={environments.length === 0}>
         {t("tokens.create.submit")}
-      </button>
+      </BusyButton>
       {create.isError && <ProblemMessage error={create.error} message="tokens.create.error" />}
     </form>
   );
@@ -261,11 +329,8 @@ function CreateTokenForm({
 function CreatedSecret({ secret, onDismiss }: { secret: string; onDismiss: () => void }) {
   const { t } = useI18n();
   const id = useId();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const heading = useFocusOnOpen<HTMLHeadingElement>();
   const [copy, setCopy] = useState<"tokens.created.copied" | "tokens.created.copyFailed">();
-  useEffect(() => {
-    heading.current?.focus();
-  }, []);
 
   const copyToClipboard = async () => {
     try {

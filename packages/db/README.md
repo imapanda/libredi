@@ -319,8 +319,10 @@ Replay (#98, reliability rule 6) and idempotent delivery (rule 3).
   job in the same transaction, as at intake. The audit log keeps who asked and why. Only the api
   may replay, and a message may be replayed again.
 - A replay has the bytes of its original, so duplicate detection on content leaves replays out;
-  the inbound interchanges of a replay carry the partner's references again, so they are marked
-  (`interchanges.replay`, set from the message by a trigger) and left out of the reference key.
+  the inbound interchanges of a replay carry the partner's references again, so a trigger marks
+  them (`interchanges.replay`) and leaves them out of the reference key, when another message of
+  the file holds them or the replay repeats a duplicate. Otherwise the replay claims them
+  ([`0049`](migrations/0049_replays_claim.sql)).
   An outbound replay numbers its interchanges anew and stays under that key.
 
 ### Dates and statuses in order ([`0042`](migrations/0042_dates_and_statuses_in_order.sql))
@@ -500,8 +502,11 @@ validated it, in the transaction of the step.
   whose unique index of 0008 makes one original of each key, and gives back those an original
   holds already, with the original's message. It claims all or none: a file that also repeats an
   interchange, or holds one twice, claims nothing, so that its new interchanges stay free. Two
-  copies claimed at the same moment wait for each other on the index. A replay claims nothing
-  new (0008 marks its interchanges).
+  copies claimed at the same moment wait for each other on the index. A replay claims what no
+  message of its file holds ([`0049`](migrations/0049_replays_claim.sql)): after an original refused
+  before its claim, it claims as an original does, and is a duplicate of a copy that came first.
+  Otherwise its interchanges are marked as a replay's (0008), outside the index: it processes again,
+  on purpose, those its file holds, or those of a duplicate that somebody found to be new.
 - `api.worker_mark_duplicate(message, component, original)` moves a received message to
   `duplicate` of its original, which `api.try_transition` cannot say. The move adds an entry to the
   audit log (`message.duplicate-interchange`, with the original, the partner and the endpoint).
@@ -707,8 +712,9 @@ works in a database of its own, copied from a template.
 - **Replay**: outputs numbered and linked, a delivery retried with its key, a replay as a new
   message linked to its original with the versions chosen and its audit entry, the original
   unchanged, versions refused (wrong order, too few, unknown, a draft in production), a message
-  still in progress refused, the worker refused, a second replay, and the interchanges of an
-  inbound replay outside the reference key while an outbound one stays under it; the late
+  still in progress refused, the worker refused, a second replay, and the interchanges of the
+  replay of an original that holds them outside the reference key, while those of an outbound one
+  stay under it (the worker's tests have the replays that claim); the late
   delivery of a failed message, with its entry in the audit log; a replay asked twice with its
   key, also at the same moment, and the key refused for another message; a CONTRL acknowledged.
 - **Numbering**: a [fast-check](https://fast-check.dev) property runs up to 40 transactions at once
@@ -764,6 +770,15 @@ works in a database of its own, copied from a template.
 whose delivery was given up back from `connectors_deliver_dlq` into `connectors_deliver`, as it was:
 the partner gets the same file, under the same name and reference. The CONTRL is then on its way
 again. In one transaction, with its row locked: of two calls at the same moment, one sends it.
+
+### The flow that reads a file ([`0050`](migrations/0050_flow_of_the_message.sql))
+
+- `api.worker_route_message(message, type, version, association code)` gives a received inbound
+  message the flow that reads what its file holds, and returns it (#679): an enabled flow of its
+  partner, for the files of its endpoint or of any, of that type and version, and of several the one
+  of the association assigned code. The intake, which does not read the files, gave it the first flow
+  of its endpoint. When no flow reads it, the message keeps the one it has. The worker calls it once
+  it has read the UNH of the first message, in the transaction of the step.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

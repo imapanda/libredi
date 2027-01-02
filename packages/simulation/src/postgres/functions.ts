@@ -149,6 +149,35 @@ const lastInterchange = (tx: Transaction, messageId: string) =>
     .filter((row) => row.messageId === messageId)
     .sort((a, b) => b.position - a.position)[0];
 
+/** The ids of a message, its replays, theirs, and so on. */
+const replaysOf = (tx: Transaction, first: string): ReadonlySet<string> => {
+  const family = new Set([first]);
+  const all = tx.all(messages);
+  for (let size = 0; size < family.size; ) {
+    size = family.size;
+    for (const row of all) if (family.has(row.replayOf ?? "")) family.add(row.id);
+  }
+  return family;
+};
+
+/**
+ * Whether the interchanges of a replay are marked as a replay's (0049): another message of its file
+ * holds some, or it repeats a duplicate.
+ */
+const heldByItsFile = (tx: Transaction, replay: MessageRow): boolean => {
+  let first = replay;
+  for (;;) {
+    const repeated = first.replayOf === null ? undefined : tx.get(messages, first.replayOf);
+    if (repeated === undefined) break;
+    if (repeated.duplicateOf !== null) return true;
+    first = repeated;
+  }
+  const family = replaysOf(tx, first.id);
+  return tx
+    .all(interchanges)
+    .some((row) => row.messageId !== replay.id && family.has(row.messageId));
+};
+
 const awaiting = (tx: Transaction, environment: string): [MessageRow, InterchangeRow][] =>
   tx.all(messages).flatMap((message): [MessageRow, InterchangeRow][] => {
     if (message.environment !== environment || message.direction !== "outbound") return [];
@@ -466,7 +495,8 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
       row.reference,
     ];
     items.sort((a, b) => order(columns(a), columns(b)) || a.position - b.position);
-    const replay = message.replayOf !== null;
+    // 0049: a replay claims what no other message of its file holds, unless it repeats a duplicate.
+    const replay = message.replayOf !== null && heldByItsFile(tx, message);
     const repeated: Rows = [];
     for (const { row, position, key } of items) {
       await tx.between();
@@ -559,12 +589,7 @@ export const API_FUNCTIONS: Readonly<Record<string, ApiFunction>> = {
     if (first === undefined) return [];
     await tx.lock(messages, first.id, "no key update");
     await tx.between();
-    const family = new Set([first.id]);
-    const all = tx.all(messages);
-    for (let size = 0; size < family.size; ) {
-      size = family.size;
-      for (const row of all) if (family.has(row.replayOf ?? "")) family.add(row.id);
-    }
+    const family = replaysOf(tx, first.id);
     return tx
       .all(transitions)
       .filter((move) => move.from === "received" && family.has(move.messageId))
