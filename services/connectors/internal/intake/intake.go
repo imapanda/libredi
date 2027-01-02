@@ -69,38 +69,46 @@ type File struct {
 var ErrNoMessageID = errors.New("intake: answer without a message id")
 
 // StatusError is an answer of the api that is not a recorded message. RetryAfter is the wait
-// its Retry-After header asked for (429: a partner's quota, #480), zero when it gave none. Reason is
-// the stable code of its problem (Problem.code of the contract), "" when it gave none.
+// its Retry-After header asked for (429: a partner's quota, #480), zero when it gave none.
 type StatusError struct {
 	StatusCode int
 	RetryAfter time.Duration
-	Reason     string
+	// Problem is the stable code of the problem document, for programs ("" when it has none).
+	Problem string
 }
 
 func (e *StatusError) Error() string {
-	if e.Reason == "" {
+	if e.Problem == "" {
 		return fmt.Sprintf("intake answered %d", e.StatusCode)
 	}
-	return fmt.Sprintf("intake answered %d (%s)", e.StatusCode, e.Reason)
+	return fmt.Sprintf("intake answered %d (%s)", e.StatusCode, e.Problem)
 }
 
 // RefusesTheFile reports whether the api refuses the file itself, so that sending it again cannot
 // help: 413, over what its partner may send.
 func (e *StatusError) RefusesTheFile() bool { return e.StatusCode == http.StatusRequestEntityTooLarge }
 
+// TurnedOff reports whether an administrator turned off the endpoint or the partner of the file in
+// the api: the file waits at its source until it is turned on again, as the administrator wants.
+func (e *StatusError) TurnedOff() bool {
+	return e.Problem == "ENDPOINT_DISABLED" || e.Problem == "PARTNER_INACTIVE"
+}
+
 // RefusesTheCaller reports whether the api refuses what the connectors or the configuration say
 // rather than the file: their token expired or revoked, its role or its environments (401, 403),
 // an endpoint or a partner the api does not have, an archive that is not the api's (422), a route
 // or a field one of the two versions does not know (404, 400). Every file gets the same answer
-// until a person fixes it (#648).
+// until a person fixes it (#648). What an administrator turned off needs no fixing.
 func (e *StatusError) RefusesTheCaller() bool {
 	c := e.StatusCode
-	return c >= 400 && c < 500 && !e.RefusesTheFile() && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
+	return !e.TurnedOff() && c >= 400 && c < 500 && !e.RefusesTheFile() && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
 }
 
 // Code is the errorCode of the logs (obs.Coder).
 func (e *StatusError) Code() string {
 	switch {
+	case e.TurnedOff():
+		return "INTAKE_TURNED_OFF"
 	case e.StatusCode == http.StatusUnauthorized, e.StatusCode == http.StatusForbidden:
 		return "INTAKE_TOKEN_REFUSED"
 	case e.RefusesTheCaller():
@@ -266,7 +274,7 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 // refused is the error of an answer that is not the one asked for.
 func (c *Client) refused(resp *http.Response, answer []byte) *StatusError {
 	code, _ := problemOf(resp.StatusCode, answer)
-	return &StatusError{StatusCode: resp.StatusCode, Reason: code,
+	return &StatusError{StatusCode: resp.StatusCode, Problem: code,
 		RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
 }
 

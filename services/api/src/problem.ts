@@ -5,10 +5,17 @@ import { ZodError } from "zod";
 import type { Problem, ValidationIssue } from "./schemas.ts";
 import { retryAfterSeconds, unavailable } from "./unavailable.ts";
 
+/** What a caller reads of a failure of the api: the log says the rest, under the request id. */
+const FAILED = "The server could not process the request. Quote the request id to report it.";
+
 export const PROBLEM_TYPE = "application/problem+json; charset=utf-8";
 
 type Location = ValidationIssue["location"];
 const LOCATIONS: readonly Location[] = ["body", "querystring", "params", "headers"];
+
+/** Parts of a request that an answer says are wrong, and the length of what it says of each. */
+const MOST_ISSUES = 20;
+const LONGEST_MESSAGE = 300;
 
 /** JSON Pointer (RFC 6901) of a Zod issue path. */
 function pointer(path: readonly PropertyKey[]): string {
@@ -25,7 +32,7 @@ export function sendProblem(
   request: FastifyRequest,
   reply: FastifyReply,
   status: number,
-  fields: Partial<Pick<Problem, "detail" | "code" | "errors" | "promotion">> = {},
+  fields: Partial<Pick<Problem, "code" | "detail" | "errors" | "promotion">> = {},
 ): FastifyReply {
   const problem: Problem = {
     type: "about:blank",
@@ -39,10 +46,14 @@ export function sendProblem(
 }
 
 function validationIssues(error: ZodError, location: Location): ValidationIssue[] {
-  return error.issues.map((issue) => ({
+  // Bounded: a message names the keys that the schema does not know, as many as the caller sent.
+  return error.issues.slice(0, MOST_ISSUES).map((issue) => ({
     location,
-    ...(issue.path.length > 0 ? { path: pointer(issue.path) } : {}),
-    message: issue.message,
+    ...(issue.path.length > 0 ? { path: pointer(issue.path).slice(0, LONGEST_MESSAGE) } : {}),
+    message:
+      issue.message.length > LONGEST_MESSAGE
+        ? `${issue.message.slice(0, LONGEST_MESSAGE).toWellFormed()}…`
+        : issue.message,
   }));
 }
 
@@ -56,6 +67,31 @@ const CLOSED = new Set(["ECONNRESET", "EPIPE", "ECONNABORTED"]);
  */
 const leftByItsClient = (request: FastifyRequest, error: unknown): boolean =>
   request.socket?.destroyed === true && CLOSED.has(String((error as { code?: unknown }).code));
+
+/**
+ * A path that Fastify refuses before it finds a route: percent-encoding that is no text, or a part
+ * longer than any id. A problem document, as every error; without the path, which it would quote.
+ */
+export function refusePath(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+  const status = error.statusCode ?? 500;
+  if (status >= 500) {
+    request.log.error(errorFields(error), "request failed");
+    return sendProblem(request, reply, 500, { detail: FAILED });
+  }
+  request.log.info(errorFields(error), "request refused: its path cannot be read");
+  return sendProblem(request, reply, status, {
+    detail:
+      status === 414
+        ? "A part of the path is longer than any id of the api."
+        : "The path is not a URL the api reads.",
+  });
+}
+
+/** The code of a problem that programs tell apart, when the error gives one (`problemCode`). */
+function codeOf(error: unknown): Pick<Problem, "code"> {
+  const code = (error as { problemCode?: unknown }).problemCode;
+  return typeof code === "string" ? { code } : {};
+}
 
 /** Every error leaves the service as a problem document; server errors hide their details. */
 export function registerProblemHandlers(app: FastifyInstance): void {
@@ -80,12 +116,24 @@ export function registerProblemHandlers(app: FastifyInstance): void {
           "An archived file of this request is being removed by retention: send the request again.",
       });
     }
+    // A statement that ran past the api's statement_timeout (server.ts): too much was asked for, or
+    // the database is too busy. The caller can ask for less, or later.
+    if ((error as { code?: unknown }).code === "57014") {
+      // For the operator: a query that often takes this long needs an index or a larger machine.
+      request.log.error(errorFields(error), "request stopped: the database took too long");
+      reply.header("retry-after", "30");
+      return sendProblem(request, reply, 503, {
+        detail:
+          "The database took too long to answer, and the request was stopped. Ask for less at once (a shorter period, a filter), or try again later.",
+      });
+    }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
       return sendProblem(request, reply, status, {
-        detail: error.message,
         // The limit per client address (@fastify/rate-limit), which has set Retry-After.
         ...(status === 429 ? { code: "RATE_LIMITED" } : {}),
+        ...codeOf(error),
+        detail: error.message,
       });
     }
     const down = leftByItsClient(request, error) ? undefined : unavailable(error);
@@ -119,7 +167,7 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     request.log.error(errorFields(error), "request failed");
     request.log.debug(errorDetails(error), "request failed");
     return sendProblem(request, reply, status >= 500 && status <= 599 ? status : 500, {
-      detail: "The server could not process the request. Quote the request id to report it.",
+      detail: FAILED,
     });
   });
 }
