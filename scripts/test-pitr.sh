@@ -92,8 +92,11 @@ expect_rows() {
 counter() { sql "SELECT c.next_value FROM api.reference_counters c JOIN api.partners p ON p.id = c.partner_id WHERE c.kind = 'interchange' AND p.name = 'Sample Retail'"; }
 clock() { sql "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"; }
 archived() { [ "$(sql "SELECT coalesce(last_archived_wal, '') >= '$1' FROM pg_stat_archiver")" = t ]; }
-# Closes the file of the log that is open, and waits until it is in the repository.
+# Closes the file of the log that is open, and waits until it is in the repository. Something is
+# written first, as the scripts do: with nothing since the last time, PostgreSQL closes no file, and
+# names the one that is still open.
 close_log() {
+  sql "SELECT pg_current_xact_id()" >/dev/null
   closed=$(sql "SELECT pg_walfile_name(pg_switch_wal())")
   wait_for "$closed in the repository" test -e "$repository/$(system)/wal/$closed.zst.age"
 }
