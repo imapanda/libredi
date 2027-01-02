@@ -51,8 +51,9 @@ BEGIN
     day = EXCLUDED.day,
     files = EXCLUDED.files + CASE WHEN d.day = EXCLUDED.day THEN d.files ELSE 0 END,
     bytes = EXCLUDED.bytes + CASE WHEN d.day = EXCLUDED.day THEN d.bytes ELSE 0 END
-  -- A message recorded with a time of before (by hand) is not of the day that is counted.
-  WHERE d.day <= EXCLUDED.day;
+  -- A message recorded with a time of before (by hand) is not of the day that is counted; and one
+  -- of a day to come, by hand or by a clock that was put right since, does not stop the count.
+  WHERE d.day <= EXCLUDED.day OR d.day > (clock_timestamp() AT TIME ZONE 'UTC')::date;
   RETURN NULL;
 END
 $$;

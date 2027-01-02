@@ -412,8 +412,8 @@ with `CONTRL_SENDER_NOT_PARTNER` (0017).
 
 ### What a partner sent ([`0027`](migrations/0027_partner_count.sql))
 
-The api's intake counts the inbound files of a partner since midnight (UTC) and in the last
-minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
+The api's intake counts the inbound files of a partner since midnight (UTC; until `0054`, below) and
+in the last minute, for every file it records (#398). `api.messages.recorded_at` is when the database recorded
 a message (`clock_timestamp()` by default, the time of the insert): the count reads it, not
 `received_at`, which a connector gives for the files it archived, on the partial index
 `messages_partner_recorded` (environment, partner, `recorded_at`; inbound, replays left out). The
@@ -426,7 +426,8 @@ partner sent since midnight is in its row of `api.partner_days` (the day, the fi
 originals), which a trigger on `api.messages` keeps as they are recorded: the intake reads one row
 where it read every message of the day, twice for each file. The row is that of the last day (UTC, by
 the database's clock) the partner sent something, so the table has one for each partner at most. It
-counts from the migration on: on the day of the upgrade, not what was sent before.
+counts from the migration on: on the day of the upgrade, not what was sent before. Loading many
+messages of one partner by hand updates its row for each: commit every thousand or so.
 
 ### The floor of retention ([`0029`](migrations/0029_retention_floors.sql))
 

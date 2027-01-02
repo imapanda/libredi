@@ -113,6 +113,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the day of a partner", () => {
     expect(await day(sender)).toEqual({ today: true, files: 1, bytes: 10 });
   });
 
+  it("goes on after a message of a day to come", async () => {
+    const sender = await partner("Early Retail");
+    await send(sender, `${midnight} + interval '3 days'`);
+    expect(await day(sender)).toMatchObject({ today: false });
+    await send(sender);
+    await send(sender);
+    expect(await day(sender)).toEqual({ today: true, files: 2, bytes: 20 });
+  });
+
   it("counts each file once when many are recorded together, and none that is undone", async () => {
     const sender = await partner("Hurried Retail");
     await Promise.all(Array.from({ length: 40 }, () => send(sender)));

@@ -192,6 +192,18 @@ export async function seedYear(connection: string, options: SeedOptions): Promis
       options.onDay?.(days - left.length + index + 1, days);
     }
     await client.query("RESET session_replication_role");
+    // What the trigger of api.partner_days would have counted today.
+    await client.query(
+      `INSERT INTO api.partner_days (partner_id, environment_id, day, files, bytes)
+        SELECT m.partner_id, m.environment_id, (now() AT TIME ZONE 'UTC')::date, count(*),
+          coalesce(sum(a.size) FILTER (WHERE m.duplicate_of IS NULL), 0)
+        FROM api.messages m LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
+        WHERE m.direction = 'inbound' AND m.partner_id IS NOT NULL AND m.replay_of IS NULL
+          AND m.recorded_at >= date_trunc('day', now(), 'UTC')
+          AND m.recorded_at < date_trunc('day', now(), 'UTC') + interval '1 day'
+        GROUP BY m.partner_id, m.environment_id
+        ON CONFLICT (partner_id) DO NOTHING`,
+    );
     // The visibility map and the statistics that autovacuum would have made over the year.
     await client.query("VACUUM (ANALYZE)");
     const { rows: orphans } = await client.query<{ constraint_name: string; orphans: string }>(
