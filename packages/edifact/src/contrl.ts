@@ -21,7 +21,8 @@ import { type ValidateOptions, type ValidationReport, validate } from "./validat
  * CONTRL interchange that accepts, rejects or partly rejects what was received. The layout is the
  * one of the sample corpus (samples/edifact, the CONTRL samples):
  *
- *     UNB   sender and recipient swapped, its own reference, date and time
+ *     UNB   sender and recipient swapped, its own reference, date and time, and the test
+ *           indicator (0035) when the interchange answered has it
  *     UNH   CONTRL:D:3:UN (syntax 3) or CONTRL:4:2:UN (syntax 4)
  *     UCI   reference, sender and recipient of the interchange answered, action [error, tag, position]
  *     UCM   one per message: reference, identifier, action [error, tag, position]
@@ -69,6 +70,11 @@ export interface ContrlOptions {
   readonly syntaxVersion?: "3" | "4";
   /** Answer an interchange whose UNB does not ask for an acknowledgement. Default false. */
   readonly always?: boolean;
+  /**
+   * Mark the CONTRL as a test (UNB 0035 = 1), as a writer that sends nothing but tests does. The
+   * CONTRL of an interchange marked as a test always is one. Default false.
+   */
+  readonly test?: boolean;
   /** CR and LF after the UNA string and every segment. Default one LF, as in the corpus. */
   readonly lineBreak?: string;
   /**
@@ -334,6 +340,8 @@ export function contrlData(
           party(sender),
           [date, time],
           options.reference,
+          // 0035 is the eleventh element of UNB, and the reference the fifth: five empty between.
+          ...(options.test === true || summary.testIndicator ? ["", "", "", "", "", "1"] : []),
         ],
       },
       ...body,
@@ -461,7 +469,11 @@ export interface InterchangeAcknowledgement extends ErrorReport {
   readonly action: string;
   readonly status: AcknowledgementStatus;
   readonly messages: readonly MessageAcknowledgement[];
-  /** Accepted whole, in part, or rejected: from the action of the UCI and of its UCMs. */
+  /**
+   * Accepted whole, in part, or rejected: from the action of the UCI and of its UCMs. An interchange
+   * only received (8) whose UCMs reject a message is rejected in part. `unknown` when the action of
+   * the UCI, or of a UCM that decides, is not 4, 7 or 8.
+   */
   readonly outcome: AcknowledgementOutcome | "received" | "unknown";
 }
 
@@ -517,9 +529,12 @@ function errorOf(segment: Segment, first: number): ErrorReport {
 export interface ContrlReading {
   /** The acknowledgements found, in file order. */
   readonly acknowledgements: readonly InterchangeAcknowledgement[];
-  /** The whole file was read. False when it is damaged: what comes before the damage is here. */
+  /**
+   * The whole file was read. False when it is damaged: what comes before the damage is here. False
+   * too when a CONTRL message says something of no interchange (it has no UCI, or a UCM before it).
+   */
   readonly complete: boolean;
-  /** What stopped the reading, and where; null when `complete`. */
+  /** What stopped the reading, and where; null when the file was read to its end. */
   readonly stopped: TokenizeError | ParseError | null;
 }
 
@@ -533,11 +548,12 @@ export interface ContrlReading {
  */
 export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): ContrlReading {
   const reader = new ResponseReader();
+  let whole = true;
   let stopped: TokenizeError | ParseError | null = null;
   try {
     for (const message of parseMessages(bytes, options)) {
       if (message.unh.text(2, 1) === "CONTRL") {
-        reader.read(message);
+        if (!reader.read(message)) whole = false;
       }
     }
   } catch (error) {
@@ -546,7 +562,7 @@ export function readContrl(bytes: Uint8Array, options: ParseOptions = {}): Contr
     }
     stopped = error;
   }
-  return { acknowledgements: reader.found, complete: stopped === null, stopped };
+  return { acknowledgements: reader.found, complete: whole && stopped === null, stopped };
 }
 
 /** An acknowledgement while its segments are read: each segment adds to a list, and copies none. */
@@ -559,12 +575,18 @@ class ResponseReader {
   /** Where a UCD goes: the data elements of the last UCS; null before the first of a UCM. */
   #elements: ElementError[] | null = null;
   #responses = 0;
+  /** A UCM came before any UCI. */
+  #orphan = false;
 
-  read(message: Message): void {
+  /** False when a part of the message is under no UCI. */
+  read(message: Message): boolean {
+    const before = this.found.length;
+    this.#orphan = false;
     for (let i = 1; i < message.segmentCount; i++) {
       this.#segment(message.segment(i) as Segment, message);
     }
     this.#close();
+    return !this.#orphan && this.found.length > before;
   }
 
   #close(): void {
@@ -586,7 +608,9 @@ class ResponseReader {
         break;
       case "UCM":
         this.#count(segment, message);
-        if (this.#head !== null) {
+        if (this.#head === null) {
+          this.#orphan = true;
+        } else {
           const segmentErrors: SegmentError[] = [];
           this.#messages.push(messageResponse(segment, segmentErrors));
           this.#segmentErrors = segmentErrors;
@@ -663,15 +687,13 @@ function withOutcome(
   head: InterchangeAcknowledgement,
   messages: MessageAcknowledgement[],
 ): InterchangeAcknowledgement {
-  let outcome: InterchangeAcknowledgement["outcome"];
-  if (head.status === "rejected") {
-    outcome = "rejected";
-  } else if (head.status === "accepted") {
-    outcome = messages.some((message) => message.status === "rejected")
-      ? "partially_rejected"
-      : "accepted";
-  } else {
-    outcome = head.status;
+  let outcome: InterchangeAcknowledgement["outcome"] = head.status;
+  // A rejected or an unknown interchange is that, whatever is said of its messages.
+  if (head.status === "accepted" || head.status === "received") {
+    const any = (status: AcknowledgementStatus) =>
+      messages.some((message) => message.status === status);
+    if (any("rejected")) outcome = "partially_rejected";
+    else if (any("unknown")) outcome = "unknown";
   }
   return { ...head, messages, outcome };
 }

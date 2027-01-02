@@ -54,6 +54,8 @@ export interface InterchangeSummary {
   readonly una: boolean;
   /** UNB asks for an acknowledgement: its element 0031 is 1. */
   readonly acknowledgementRequest: boolean;
+  /** UNB marks the interchange as a test: its element 0035 is 1. */
+  readonly testIndicator: boolean;
   readonly start: number;
   readonly end: number;
   /** The interchange was read to its UNZ. False for one that is cut off or has no UNZ. */
@@ -204,6 +206,7 @@ export class Summaries {
       separators: DEFAULT_SEPARATORS,
       una: false,
       acknowledgementRequest: false,
+      testIndicator: false,
       start: offset,
       end: offset,
       closed: false,
@@ -235,6 +238,7 @@ export class Summaries {
       separators: interchange.separators,
       una: interchange.una !== null,
       acknowledgementRequest: unb?.text(9) === "1",
+      testIndicator: unb?.text(11) === "1",
       start: interchange.una?.start ?? item.start,
       end: item.end,
       closed: false,
