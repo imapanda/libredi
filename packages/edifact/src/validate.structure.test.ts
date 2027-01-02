@@ -79,6 +79,7 @@ const registry: RegistryView = {
 };
 
 const UNB = "UNB+UNOB:3+A:1+B:1+301015:0830+R1";
+const UNB_4 = "UNB+UNOB:4+A:1+B:1+20301015:0830+R1";
 
 /** A TEST message with the segments given, and the UNT, UNZ and counts that make it sound. */
 function file(segments: string[], options: { unb?: string; una?: string; unh?: string } = {}) {
@@ -252,9 +253,9 @@ describe("data elements", () => {
     expect(check(["AAA+W", "BBB+W:1:Ab", "EEE+W"])).toEqual([]);
     const issue = check(["AAA+W+ONE", "EEE+W"])[0];
     expect(issue?.message).toBe(
-      'The AAA segment has ONE for count (N001), but the value must be a number (digits, with "." as the decimal mark).',
+      'The AAA segment has ONE for count (N001), but the value must be a number (digits, with "." or "," as the decimal mark).',
     );
-    expect(issue?.expected).toBe('a number (digits, with "." as the decimal mark)');
+    expect(issue?.expected).toBe('a number (digits, with "." or "," as the decimal mark)');
     expect(issue?.found).toBe("ONE");
   });
 
@@ -264,7 +265,7 @@ describe("data elements", () => {
     expect(summary(check(["AAA+W+1.5", "EEE+W"], comma))).toEqual([
       ["INVALID_DATA_TYPE", 3, "AAA", 2, null],
     ]);
-    expect(summary(check(["AAA+W+1,5", "EEE+W"]))).toEqual([
+    expect(summary(check(["AAA+W+1,5", "EEE+W"], { una: "UNA:+.? '\n" }))).toEqual([
       ["INVALID_DATA_TYPE", 3, "AAA", 2, null],
     ]);
   });
@@ -295,7 +296,7 @@ describe("data elements", () => {
     const unoc = { unb: "UNB+UNOC:3+A:1+B:1+301015:0830+R1" };
     const text = new Uint8Array(Buffer.from(file(["AAA+ééééé", "EEE+W"], unoc), "latin1"));
     expect(validate(text, { registries: [registry] }).issues).toEqual([]);
-    const unow = { unb: "UNB+UNOW:4+A:1+B:1+301015:0830+R1" };
+    const unow = { unb: "UNB+UNOW:4+A:1+B:1+20301015:0830+R1" };
     const utf8 = new Uint8Array(Buffer.from(file(["AAA+é€ééé", "EEE+W"], unow), "utf8"));
     expect(validate(utf8, { registries: [registry] }).issues).toEqual([]);
     const tooLong = new Uint8Array(Buffer.from(file(["AAA+é€éééé", "EEE+W"], unow), "utf8"));
@@ -368,7 +369,7 @@ describe("data elements", () => {
 });
 
 describe("repetition of an element", () => {
-  const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+301015:0830+R1" };
+  const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+20301015:0830+R1" };
   const v3 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:3+A:1+B:1+301015:0830+R1" };
 
   it("is allowed in syntax version 4 up to maxOccurs, and names the repetition that is too many", () => {
@@ -422,7 +423,7 @@ describe("the fictitious registry of contracts/registry/examples", () => {
     "UNS+S",
     "XTT+1",
   ];
-  const run = (segments: string[], unb = UNB.replace(":3", ":4")) =>
+  const run = (segments: string[], unb = UNB_4) =>
     validate(bytesOf(file(segments, { unh: "UNH+1+SAMPLE:Z:00A:ZZ", unb })), {
       registries: [fictitious],
     }).issues;
@@ -522,7 +523,7 @@ describe("registries that differ in agency, version or release", () => {
 
 describe("an empty repetition", () => {
   it("is not an element with a missing component", () => {
-    const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+301015:0830+R1" };
+    const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+20301015:0830+R1" };
     expect(check(["AAA+W", "BBB+W:1*", "EEE+W"], v4)).toEqual([]);
     expect(check(["AAA+W", "BBB+W:1*:2", "EEE+W"], v4).map((i) => i.code)).toEqual([
       "ELEMENT_REPEATED_TOO_OFTEN",
@@ -545,7 +546,9 @@ describe("what the review found", () => {
   it("a message type from the file is never a property of the registry", () => {
     for (const type of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
       const issues = check(["AAA+W"], { unh: `UNH+1+${type}:Z:00A:ZZ` });
-      expect(issues.map((i) => i.code)).toEqual(["MESSAGE_NOT_CHECKED"]);
+      // Most of them are longer than a message type may be, which the envelope says.
+      expect(issues.map((i) => i.code).at(-1)).toBe("MESSAGE_NOT_CHECKED");
+      expect(issues.filter((i) => i.code !== "VALUE_TOO_LONG")).toHaveLength(1);
     }
   });
 
@@ -588,7 +591,7 @@ describe("what the review found", () => {
     ) as RegistryView;
     const text = file(["XHD+DOC1:1", "UNS+D", "UNS+S"], {
       unh: "UNH+1+SAMPLE:Z:00A:ZZ",
-      unb: UNB.replace(":3", ":4"),
+      unb: UNB_4,
     });
     const issues = validate(bytesOf(text), { registries: [fictitious] }).issues;
     expect(issues.map((i) => [i.code, i.position.segment, i.position.tag, i.expected])).toEqual([
@@ -642,7 +645,7 @@ describe("what the review found", () => {
     for (const value of ["-", ".", "-.", "."]) {
       expect(check(["AAA+W+" + value, "EEE+W"]).map((i) => i.code)).toEqual(["INVALID_DATA_TYPE"]);
     }
-    const unow = { unb: "UNB+UNOW:4+A:1+B:1+301015:0830+R1" };
+    const unow = { unb: "UNB+UNOW:4+A:1+B:1+20301015:0830+R1" };
     const utf8 = new Uint8Array(Buffer.from(file(["AAA+W+é", "EEE+W"], unow), "utf8"));
     expect(validate(utf8, { registries: [registry] }).issues.map((i) => i.code)).toEqual([
       "INVALID_DATA_TYPE",
@@ -664,7 +667,7 @@ describe("what the review found", () => {
   });
 
   it("an empty repetition at the end is not a repetition", () => {
-    const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+301015:0830+R1" };
+    const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+20301015:0830+R1" };
     expect(check(["AAA+W", "CCC+X*Y*", "DDD+W", "EEE+W"], v4)).toEqual([]);
     expect(check(["AAA+W", "CCC+X*Y*Z*", "DDD+W", "EEE+W"], v4).map((i) => i.found)).toEqual([
       "3 times",
@@ -688,7 +691,7 @@ describe("what the review found", () => {
   });
 
   it("a letter counts once in UNOW whatever its bytes, and a letter with an accent is a letter", () => {
-    const unow = { unb: "UNB+UNOW:4+A:1+B:1+301015:0830+R1" };
+    const unow = { unb: "UNB+UNOW:4+A:1+B:1+20301015:0830+R1" };
     const astral = new Uint8Array(
       Buffer.from(
         file(["AAA+\u{1f600}\u{1f600}\u{1f600}\u{1f600}\u{1f600}", "EEE+W"], unow),
@@ -725,14 +728,17 @@ describe("what the review found", () => {
 });
 
 describe("more of what the mutants showed", () => {
-  const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+301015:0830+R1" };
+  const v4 = { una: "UNA:+.?*'\n", unb: "UNB+UNOB:4+A:1+B:1+20301015:0830+R1" };
 
   it("a mandatory element is only needed in its first repetition", () => {
     expect(check(["AAA+W*", "EEE+W"], v4).map((i) => i.code)).toEqual([]);
   });
 
   it("an escaped sign alone is not a number either", () => {
-    expect(check(["AAA+W+?-", "EEE+W"]).map((i) => i.code)).toEqual(["INVALID_DATA_TYPE"]);
+    expect(check(["AAA+W+?-", "EEE+W"]).map((i) => i.code)).toEqual([
+      "INVALID_DATA_TYPE",
+      "UNNEEDED_RELEASE_CHARACTER",
+    ]);
   });
 
   it("a mandatory element with an empty first repetition is told at the element", () => {
@@ -767,5 +773,108 @@ describe("more of what the mutants showed", () => {
     expect(issues.map((i) => [i.code, i.position.component, i.line, i.column])).toEqual([
       ["MISSING_MANDATORY_ELEMENT", 2, 3, 6],
     ]);
+  });
+});
+
+describe("groups in groups, at their limits", () => {
+  const seg = (tag: string, status: "M" | "C" = "C", maxOccurs = 1) =>
+    ({ kind: "segment", tag, status, maxOccurs }) as const;
+  const nested: RegistryView = {
+    directory: { agency: "ZZ", version: "Z", release: "00A" },
+    dataElements: { A001: { type: "an", minLength: 1, maxLength: 9 } },
+    composites: {},
+    segments: Object.fromEntries(
+      ["TOP", "LIN", "QTY", "LOC", "TXT", "END"].map((tag) => [
+        tag,
+        { elements: [{ ref: "A001", status: "M" as const }] },
+      ]),
+    ),
+    codeLists: {},
+    messages: {
+      TEST: {
+        nodes: [
+          seg("TOP", "M"),
+          {
+            kind: "group",
+            id: "SG1",
+            status: "M",
+            maxOccurs: 3,
+            trigger: { tag: "LIN" },
+            nodes: [
+              seg("TXT", "C", 2),
+              {
+                kind: "group",
+                id: "SG2",
+                status: "C",
+                maxOccurs: 2,
+                trigger: { tag: "QTY" },
+                nodes: [seg("TXT"), seg("LOC", "M", 2)],
+              },
+            ],
+          },
+          seg("TXT"),
+          seg("END", "M"),
+        ],
+      },
+    },
+  };
+  /** `H` TOP, `L` LIN, `Q` QTY, `O` LOC, `T` TXT, `E` END. */
+  const TAGS: Record<string, string> = {
+    H: "TOP",
+    L: "LIN",
+    Q: "QTY",
+    O: "LOC",
+    T: "TXT",
+    E: "END",
+  };
+  const run = (letters: string) =>
+    check(
+      [...letters].map((letter) => `${TAGS[letter]}+X`),
+      {},
+      nested,
+    ).map((issue) => [issue.code, issue.position.segment - 2, issue.expected]);
+
+  it.each([
+    "HLE",
+    "HLLLE", // three lines, the most
+    "HLQOLQOLQOE",
+    "HLTTQTOOQTOOLTTQTOOQTOOLTTQTOOQTOOTE", // everything as often as it may be
+    "HLTLTE",
+    "HLQOTE", // the text after the group, since the one in it comes before the place
+  ])("accepts %s", (letters) => {
+    expect(run(letters)).toEqual([]);
+  });
+
+  it.each([
+    // [the message, [code, which segment of it, what was expected]...]
+    ["HE", [["MISSING_MANDATORY_SEGMENT", 2, "LIN"]]],
+    ["HLLLLE", [["TOO_MANY_REPETITIONS", 5, "3 occurrences"]]],
+    ["HLQOQOQOE", [["TOO_MANY_REPETITIONS", 7, "2 occurrences"]]],
+    ["HLQOOOE", [["TOO_MANY_REPETITIONS", 6, "2 occurrences"]]],
+    ["HLQE", [["MISSING_MANDATORY_SEGMENT", 4, "LOC"]]],
+    ["HLQLQOE", [["MISSING_MANDATORY_SEGMENT", 4, "LOC"]]],
+    [
+      "HLQ",
+      [
+        ["MISSING_MANDATORY_SEGMENT", 4, "LOC"],
+        ["MISSING_MANDATORY_SEGMENT", 4, "END"],
+      ],
+    ],
+    [
+      "HQOLE",
+      [
+        ["SEGMENT_OUT_OF_ORDER", 2, "LIN"],
+        ["SEGMENT_OUT_OF_ORDER", 3, "LIN"],
+      ],
+    ],
+    [
+      "LHE",
+      [
+        ["MISSING_MANDATORY_SEGMENT", 1, "TOP"],
+        ["SEGMENT_OUT_OF_ORDER", 2, "TXT, QTY, LIN or END"],
+      ],
+    ],
+  ] as const)("says of %s where it goes wrong", (letters, expected) => {
+    expect(run(letters)).toEqual(expected);
   });
 });

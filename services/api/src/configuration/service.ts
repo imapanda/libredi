@@ -327,6 +327,24 @@ export function isSecretReference(value: unknown): boolean {
 }
 
 /**
+ * The settings that name a secret by a variable or a file of the connectors (`env`, `file`, in any
+ * case: the connectors read them so). Neither is a property of the endpoint, as the secret a person
+ * stored for it is (`stored`): which one an endpoint reads, and where it then goes, is a person's
+ * choice (ADR 8).
+ */
+export function secretsOfTheConnectors(settings: unknown): string[] {
+  const walk = (value: unknown, at: string, depth: number): string[] => {
+    if (value === null || typeof value !== "object" || depth > SETTINGS_DEPTH) return [];
+    return Object.entries(value).flatMap(([name, inner]) =>
+      !Array.isArray(value) && /^(?:env|file)$/i.test(name)
+        ? [at === "" ? name : at]
+        : walk(inner, at === "" ? name : `${at}.${name}`, depth + 1),
+    );
+  };
+  return walk(settings, "", 0);
+}
+
+/**
  * Whether a text is an address with a password in it, such as `sftp://edi:secret@example.com`, or a
  * web address with a user, which is often a token.
  */
@@ -463,6 +481,8 @@ function clashingIdentifier(partner: Partner, others: readonly Partner[]): strin
   }
   return undefined;
 }
+
+type Settings = Readonly<Record<string, unknown>>;
 
 /**
  * Partners, endpoints, mappings and flows. Configuration is made in a test environment and
@@ -748,6 +768,8 @@ export class ConfigurationService {
       enabled?: boolean | undefined;
     },
     expectedUpdatedAt?: Date,
+    /** The settings to save, of those given and those saved: for a caller that reads them masked. */
+    meant: (given: Settings, saved: Settings) => Settings = (given) => given,
   ) {
     const key = this.environment(environment).key;
     // Asked before the endpoint is held: it may read every message.
@@ -759,14 +781,15 @@ export class ConfigurationService {
       unchangedSince("endpoint", endpoint, expectedUpdatedAt);
       // Settings sent back as they are were taken by an earlier rule: an endpoint can always be
       // turned off by a form that sends the whole of it.
-      const { settings } = input;
+      const settings =
+        input.settings === undefined ? undefined : meant(input.settings, endpoint.settings);
       if (settings !== undefined && canonicalJson(settings) !== canonicalJson(endpoint.settings)) {
         checkSettings(settings);
       }
       if (input.name !== undefined) await this.#checkEndpointName(key, input.name, id);
       const { partnerId } = input;
       if (partnerId !== undefined) await this.#checkEndpointPartner(endpoint, partnerId, used);
-      const updated = merge(endpoint, { ...input, updatedAt: this.#now() });
+      const updated = merge(endpoint, { ...input, settings, updatedAt: this.#now() });
       await this.#repository.saveEndpoint(updated);
       return updated;
     });
