@@ -425,7 +425,8 @@ def many_at_once(bench):
 
     partners = (["gosync", "goasync", "gosyncz", "goasyncz"] if "go" in bench.stations else []) + ["r-good"]
     deliveries = [bench.hand_over(partners[n % len(partners)], name) for n, name in enumerate(names)]
-    outcomes = [bench.wait_outcome(d, 300).get("outcome") for d in deliveries]
+    with concurrent.futures.ThreadPoolExecutor(10) as pool:
+        outcomes = [o.get("outcome") for o in pool.map(lambda d: bench.wait_outcome(d, 300), deliveries)]
     bench.record(group, "go, openssl", "ten files of 50 MB sent at once", "all delivered",
                  f"{outcomes.count('delivered')} delivered", outcomes.count("delivered") == 10)
     for name in names:
@@ -459,7 +460,8 @@ def nothing_lost(bench):
     say_current(config, "3")
     taken = wait_for(lambda: "configuration 3 handed over" in bench.log(), 60, 2)
     waiting = len(os.listdir(os.path.join(EXCHANGE, "outbox", bench.endpoints["r-silent"])))
-    ended = [bench.wait_outcome(d, 300) for d in backlog]
+    with concurrent.futures.ThreadPoolExecutor(len(backlog)) as pool:
+        ended = list(pool.map(lambda d: bench.wait_outcome(d, 300), backlog))
     asked = sum(o.get("outcome") == "failed" and "timed out" in str(o.get("detail")) for o in ended)
     bench.record(group, "openssl", "a new configuration while files wait", "each waiting file is sent all the same",
                  f"{'taken' if taken else 'NOT taken'} while {waiting} waited, {asked} of 60 sent", taken and waiting > 5 and asked == 60)
