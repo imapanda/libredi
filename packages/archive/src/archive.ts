@@ -13,7 +13,13 @@ export type ArchiveErrorCode =
   /** The stored bytes no longer hash to their address: the object is damaged. */
   | "CORRUPTED"
   /** The bytes given to `put` do not hash to the address the caller expected. */
-  | "HASH_MISMATCH";
+  | "HASH_MISMATCH"
+  /**
+   * The store could not be read or written: a full disk, a volume that went, a connection cut. It
+   * says nothing against the object or the bytes: the same call may work later. `cause` is the
+   * system's own error.
+   */
+  | "UNAVAILABLE";
 
 /** The one error of an archive, with a code to switch on and a message for people. */
 export class ArchiveError extends Error {
@@ -22,8 +28,13 @@ export class ArchiveError extends Error {
   /** The address concerned, when there is one. */
   readonly address: string | null;
 
-  constructor(code: ArchiveErrorCode, message: string, address: string | null = null) {
-    super(message);
+  constructor(
+    code: ArchiveErrorCode,
+    message: string,
+    address: string | null = null,
+    options?: { cause: unknown },
+  ) {
+    super(message, options);
     this.code = code;
     this.address = address;
   }
@@ -55,9 +66,9 @@ export type Content = Uint8Array | AsyncIterable<Uint8Array>;
  */
 export interface Archive {
   /**
-   * Stores bytes and returns their address. Atomic: a reader sees the whole object or nothing,
-   * and a failed or interrupted write leaves nothing behind. Storing bytes already there does
-   * not write them again.
+   * Stores bytes and returns their address, once they would survive a power cut. Atomic: a reader
+   * sees the whole object or nothing, whenever a write is interrupted. An object already there stays
+   * as it is, unless it is damaged. An error thrown by `content` itself comes back as it is.
    */
   put(content: Content, options?: PutOptions): Promise<PutResult>;
   /** The bytes of an object, checked against their address: CORRUPTED when they do not match. */
@@ -130,8 +141,34 @@ export const mismatch = (expected: Sha256, actual: Sha256): ArchiveError =>
     expected,
   );
 
-/** Joins chunks into one array. */
+export const unavailable = (what: string, cause: unknown, address: string | null = null) =>
+  new ArchiveError(
+    "UNAVAILABLE",
+    `The archive could not ${what}: ${cause instanceof Error ? cause.message : String(cause)}`,
+    address,
+    { cause },
+  );
+
+/** Runs a step of a store: what it throws that is not an answer of the archive is UNAVAILABLE. */
+export async function answering<T>(
+  what: string,
+  address: string | null,
+  step: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    throw error instanceof ArchiveError ? error : unavailable(what, error, address);
+  }
+}
+
+/**
+ * Joins chunks into one array. The only chunk is given as it is, unless it is a Buffer: that one may
+ * be a view of a pool that others write to, and its `slice` is not that of a Uint8Array.
+ */
 export function concat(chunks: readonly Uint8Array[], size: number): Uint8Array {
+  const [only] = chunks;
+  if (only && chunks.length === 1 && !Buffer.isBuffer(only)) return only;
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) {

@@ -17,15 +17,34 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/libredi pnpm --filter
 ```ts
 import { migrate } from "@libredi/db";
 
-const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
+const { applied } = await migrate({ connection: process.env.LIBREDI_DATABASE_URL });
 ```
 
 - **Plain SQL files** in [`migrations/`](migrations), named `NNNN_name.sql` and applied in the
   order of their number. Plain SQL is what a reviewer, a DBA and a service written in another
   language (connectors, in Go) all read, and it uses everything PostgreSQL has.
-- **One transaction per file**: a migration that fails leaves nothing behind, and the runner stops
-  there. (A statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, would
-  need a file marked as such; none needs it yet.)
+- **An upgrade is applied whole or not at all**: the migrations that are missing run in one
+  transaction, with their records. If the last one fails, if the runner is killed or PostgreSQL
+  restarts, the database is as it was, and the version that ran on it can start again. The error
+  says the migration, its line when PostgreSQL gives one, and the number the database is still at.
+  (So a statement that cannot run in a transaction, such as `CREATE INDEX CONCURRENTLY`, has no
+  place in a migration, nor has a `COMMIT`: the runner stops on it and says that the backup is
+  needed. And a table that one migration locks stays locked until the end of the upgrade.)
+- **The services are stopped**: when migrations are missing, the runner refuses to start while the
+  api, the worker or the connectors are connected (by their login roles). It is a guard, not a
+  proof: an api with nothing to do holds no connection, so whoever upgrades stops all three.
+  The code of one release is not made to run on the schema of another
+  ([what breaks](../../docs/upgrades.md#why-the-services-stop)).
+- **Another session in the way**, a lock or a service that is stopping: the upgrade is tried again
+  from its start, five times at most, with a longer pause each time.
+- **Large tables are not held for long by surprise**: from the times that the migrations give
+  ([the linter](#the-linter)) and the rows of the database, the runner estimates how long it will
+  hold the large tables. Over 60 seconds, it refuses to start and says how to accept it
+  (`LIBREDI_MIGRATE_MAX_WAIT_SECONDS`, or `maxWaitSeconds`). `migrate --plan` says what would be
+  applied and the estimate, and changes nothing.
+- **The database is closed to the other roles of its server**: the runner checks it at each run
+  ([`src/access.ts`](src/access.ts)), since a dump does not hold that and a restored database is open
+  to every role. A role that the operator grants `CONNECT` by name keeps it.
 - **No long wait for a lock**: a migration waits 5 seconds at most for each lock it takes, since
   every query of a table queues behind a migration that waits for it. The migration may set a limit
   of its own (`SET LOCAL lock_timeout`).
@@ -35,10 +54,8 @@ const { applied, unknown } = await migrate({ connection: process.env.LIBREDI_DAT
 - **A migration never changes once applied**: the runner records the SHA-256 of each file
   (`libredi_migrations.applied`) and refuses to go on when an applied file has changed, or when a
   new file is numbered before one already applied. Fix forward, with a new file.
-- **Rolling upgrades**: versions in the database that this code does not have (a newer release
-  ran) are reported, not refused, so that an older replica still starts during an upgrade.
-  Migrations are therefore written expand then contract: add, deploy, then remove in a later
-  release.
+- **Not on the database of a newer release**: the runner refuses versions in the database that this
+  code does not have, so an older version is not started on a schema it was not made for.
 - **Who runs them**: a role that may create schemas and roles, the owner of the database (the
   `POSTGRES_USER` of [`compose.yaml`](../../compose.yaml)). In Compose, the one-shot `migrate`
   service runs [`src/main.ts`](src/main.ts), bundled in the api's image as `dist/migrate.js`, before
@@ -424,6 +441,24 @@ From the production review of `0021`:
   its database role.
 - A policy without a default is compared on the types it names only.
 
+### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
+
+What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
+they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+
+- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
+  for a partner, for the failed messages and for the duplicates; and one of the groups of three
+  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
+  already), for a search of any part of them.
+- `api.messages_in_progress` has the messages between their reception and the end of their processing
+  (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
+  for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
+- A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
+  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
+  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
+  messages in a hundred.
+- `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
 The second duplicate key of ADR 5, for inbound files (#556): the same interchange (environment,
@@ -473,7 +508,7 @@ schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
 | --- | --- |
-| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: three steps, three HOT updates. Failed and stuck messages are found from `transitions` (BRIN on time) |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: four steps, four HOT updates. Failed messages are found by their error, and those in progress in a table of their own (0039) |
 | Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
 | The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
 | Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |
@@ -550,9 +585,15 @@ skipped otherwise. `scripts/test-database.sh` starts one from the image of `infr
 pgmq), runs them, and removes it; the CI runs it when the database or the image changes. Each test
 works in a database of its own, copied from a template.
 
+- **An upgrade that is stopped** (`src/migrate-failures.test.ts`): a runner killed at its first
+  migration, in the middle and just before the end leaves a database of the first release as it
+  was, and the next run goes through, without waiting for the work of the one that is gone; the
+  same when PostgreSQL closes the connection, or when the last migration fails; a migration that
+  commits is not recorded; an upgrade that meets a lock is tried again; one that would hold a large
+  table for long is refused, and planned without a change.
 - **Migrations**: an empty database gets all of them, then a second run applies nothing; 8 runners
   started at once apply each migration once; a failing migration leaves nothing and can be fixed;
-  a changed or misnumbered migration is refused; versions from a newer release are reported; a
+  a changed or misnumbered migration is refused, and so is the database of a newer release; a
   migration that waits for a lock gives up and leaves nothing.
 - **The linter**: each rule refuses a sample and accepts its other form, the migrations of the
   package have nothing unexplained, and PostgreSQL agrees on what reads or rewrites a large table
@@ -562,7 +603,7 @@ works in a database of its own, copied from a template.
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
-  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  a message that would enter beyond `received`; the HOT updates of four steps, measured; the whole
   lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
@@ -614,6 +655,22 @@ works in a database of its own, copied from a template.
   messages only, stays for the workers of the version before.
 - `api.worker_earlier_readings(message)` gives how the other messages of a replay's file left
   `received` (#606), and locks the first of them until the transaction ends.
+
+### What became of each acknowledgement ([`0038`](migrations/0038_acknowledgements.sql))
+
+- **Asked or not** (#653): `interchanges.acknowledgement_requested` says whether an interchange sent
+  asked for a CONTRL (null: sent before the migration, or by an older worker during an upgrade).
+  `acknowledgement_awaited_since` is set while its message is `delivered`, by a trigger on
+  `transitions`, and its partial index holds only what is outstanding: counting it does not read
+  the history.
+- **`acknowledgements`**: one row for each CONTRL sent (`acknowledgement-sent`, on the message
+  received) or read (`acknowledgement-received`, on the message sent), with its outcome, its file (a
+  row of `message_files`, so that retention keeps it as long as that message and removes it then)
+  and, for one sent, what became of its delivery. An interchange received has one CONTRL at most: a
+  unique index refuses a second.
+- The worker writes through `api.worker_record_acknowledgements_sent`,
+  `api.worker_acknowledgement_result` and `api.worker_record_acknowledgements_received`, which takes
+  the messages sent to the partner of the CONTRL only. The api reads the table.
 
 ### The parties of a message ([`0025`](migrations/0025_party_check_audit.sql))
 

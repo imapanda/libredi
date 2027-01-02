@@ -400,10 +400,15 @@ and, less what an idle stack writes, 16 KiB of journal and 15 transactions. The 
 131 KiB a message, most of it the two files of 50 MiB and the trees made of them: not a figure to
 extrapolate. At most 157 jobs waited for the worker, and PostgreSQL held 22 connections of 200.
 
-**Files of many messages are another matter.** A file of 50 MiB made of 6,309 orders of 90 lines,
-within every limit, took more than the 5 minutes of a job on the same machine: the worker stopped it
-and began again from zero ([#720](https://github.com/imapanda/libredi/issues/720)). Two attempts ran
-out of time that way before the run was stopped.
+**A file of many messages** is another matter. The same 50 MiB made of 6,309 orders of 90 lines,
+within every limit, outlasted the 5 minutes of a job and began again from zero
+([#720](https://github.com/imapanda/libredi/issues/720)). Since
+[#817](https://github.com/imapanda/libredi/pull/817) it goes through: in the ERP's folder 208 s
+after it was sent, in a run of 4 minutes with the same traffic around it
+(`E2E_LOAD_DESCRIPTIONS=1`, `main` at `e6890a68`, the machine as busy), the worker at 43 % of its
+memory. 1,703 messages, none lost, none twice. Meanwhile, though, 5 % of the other files waited 25
+to 30 s in the worker's queue: the cause is not found yet
+([#992](https://github.com/imapanda/libredi/issues/992)).
 
 **One partner sends 120 files a minute at most by default** (`LIBREDI_PARTNER_FILES_PER_MINUTE`), then
 waits for the next minute. The limit was raised for this run, as two partners stand for all of them.
@@ -432,6 +437,65 @@ scripts/e2e-compose.sh` (`e2e/scale.sh`).
 
 The list of flows sends each flow whole
 ([#838](https://github.com/imapanda/libredi/issues/838)). With 7 flows it takes 2 ms.
+
+### The database at a year of production (2027-01-01)
+
+What the api's queries read when the tables are large: 2.2 million messages received over a year, of
+which retention leaves 2.08 million, with 8.2 million moves, 2.5 million documents and 2.5 million
+entries of the audit log, for 200 partners in each of the two environments (9 GB, made by
+[the seeding tool](../packages/db/README.md#a-database-of-a-year)). PostgreSQL has the limits of
+`compose.yaml`: 1 GiB of memory, 2 CPUs.
+
+The figure that counts is the **pages of 8 KB read**, from `EXPLAIN (ANALYZE, BUFFERS)`: it is the
+same on any machine, while the time depends on what the memory holds already. Reading 100,000 pages
+took 0.2 to 1 second when they were in memory, and 5 to 15 seconds from the disk.
+
+| Query | Pages before | Pages after |
+| --- | --- | --- |
+| `GET /messages`, the newest 50 | 262 | 265 |
+| in progress (`mapped`: 15 in the year) | 98,844 | 417 |
+| the failed messages of a partner with little traffic | 122,435 | 2,098 |
+| the messages of a partner with little traffic | 5,038 | 311 |
+| a week six months ago | 67,456 | 263 |
+| a week eleven months ago | 110,833 | 263 |
+| a part of a file name that one message has | 128,977 | 666 |
+| a part of a file name that none has | 129,640 | 23 |
+| `GET /messages/counts`, 7 days | 2,781 | 2,888 |
+| `GET /messages/counts`, 30 days | 98,783 | 12,446 |
+| `GET /audit`, the newest 50 | 7 | 12 |
+| of an action done now and then (`partner.update`) | 140,134 | 55 |
+| of an action nobody did (`token.create`) | 140,117 | 3 |
+| of the console only | 140,194 | 51 |
+| of the `test` environment | 140,194 | 42 |
+
+What changed:
+
+- **An index for each filter, in the order of the list** (migration 0039): a page then stops after its
+  50 rows, however rare they are. Before, PostgreSQL read from the newest row until the page was full,
+  so that a filter that few rows pass read the whole table: a search without a result was the slowest
+  one.
+- **No index on `state`**: it would make every move of a message write to all the indexes of the
+  table. Failed messages and duplicates are found by what only they have (an error, an original), and
+  the messages in progress are in a small table of their own. A BRIN index on `state` was tried:
+  it read 485 pages on a table only added to, and the whole table once rows had been removed and
+  others had taken their place, as retention does every hour.
+- **The list is in the order of reception**, no longer of the ids, so that a period of the past is
+  read where it is.
+- **`random_page_cost = 1.1` and `jit = off`** for PostgreSQL: with the default of 4, made for disks
+  with a spindle, it read the whole table for the counts of 30 days. Compiling the larger queries took
+  0.2 to 0.4 second at each run.
+
+Still proportional to the table, and why:
+
+- A list of the `delivered` or `acknowledged` messages where there are none reads them all: these are
+  the states nearly every message ends in, and an index would cost each of them.
+- A search of one or two characters that no recent file name has: the index knows groups of three.
+- The gauges of the messages, counted by the api every minute, read 4.1 million pages (17 seconds):
+  [#653](https://github.com/imapanda/libredi/issues/653).
+
+To measure again: fill a database with the seeding tool, and run `EXPLAIN (ANALYZE, BUFFERS)` on the
+queries of `services/api/src/storage`. `volume.test.ts` there checks on 30,000 messages, at each pull
+request, that a page reads a few pages of the tables.
 
 ### What is not measured yet
 

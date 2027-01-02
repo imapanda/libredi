@@ -20,6 +20,14 @@ const STATES = [
   "failed",
 ] as const;
 
+/** Why an incident that gives no error is one. */
+const WHY = {
+  failed: "alerts.waiting.whyFailed",
+  stuck: "alerts.waiting.whyStuck",
+  "missing-acknowledgement": "alerts.waiting.whyMissing",
+  "acknowledgement-not-delivered": "alerts.waiting.whyNotDelivered",
+} as const satisfies Record<Incident["kind"], string>;
+
 /** How often the list is read again: the worker sweeps every minute. */
 const REFRESH_MS = 60_000;
 
@@ -156,14 +164,7 @@ function IncidentRow({
       </td>
       <td>
         {incident.error === null ? (
-          t(
-            incident.kind === "failed"
-              ? "alerts.waiting.whyFailed"
-              : incident.kind === "stuck"
-                ? "alerts.waiting.whyStuck"
-                : "alerts.waiting.whyMissing",
-            { state: stateName(incident.state) },
-          )
+          t(WHY[incident.kind], { state: stateName(incident.state) })
         ) : (
           <>
             <code>{incident.error.code}</code> <span lang="en">{incident.error.message}</span>
