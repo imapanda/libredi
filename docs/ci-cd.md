@@ -160,9 +160,9 @@ built.
 [`rotations.yml`](../.github/workflows/rotations.yml) runs
 [`scripts/test-rotations.sh`](../scripts/test-rotations.sh) every week, by hand, and on a pull
 request that changes [the rotations](security-operations.md#rotations). An installation of its own
-takes an order every second while each of its secrets is changed, one of the changes being killed
-in the middle and run again. Every order must be received and delivered once, no secret may be
-printed or logged, and the diagnosis must find the installation whole at the end.
+takes an order every second while each secret that `rotate.sh` changes is changed, one of the
+changes being killed in the middle and run again. Every order must be received and delivered once,
+no secret may be printed or logged, and the diagnosis must find the installation whole at the end.
 
 ### Container images
 

@@ -9,7 +9,8 @@
 #
 # It fails when an order is lost, refused or delivered twice; when a rotation fails, or prints a secret;
 # when the workers are not as many as before; when a stored secret does not open any more; and when
-# scripts/diagnose.sh finds something wrong at the end. It prints how long the orders waited at most.
+# scripts/diagnose.sh finds something wrong at the end. It prints how long an order waited at most, from
+# the partner's folder to the ERP's.
 #
 # Needs docker compose, node and pnpm install (for libredi flow import and the registries), curl, jq,
 # ssh-keyscan and ssh-keygen. Fictitious data only.
@@ -159,6 +160,7 @@ mkdir "$work/taken"
       "$repo/examples/flows/orders-to-csv/fixtures/po-0100.edi" >"$work/order"
     chmod 644 "$work/order"
     mv "$work/order" "traffic/partner/out/po-$n.edi"
+    echo "PO-$n $(date +%s)" >>"$work/drops"
     i=$((i + 1))
     echo "$i" >"$work/dropped"
     sleep 1
@@ -203,14 +205,19 @@ secrets() {
 secrets >"$work/secrets"
 # The logs so far: those of a container go with it, and a rotation replaces most of them.
 keep_logs() { docker compose logs --no-color >>"$work/logs" 2>"$work/logs.error" || fail "the logs cannot be read: $(tail -n 1 "$work/logs.error")"; }
+rotations=0
 rotation() {
   keep_logs
-  log="$work/rotation-$(echo "$*" | tr ' ' '_').log"
+  rotations=$((rotations + 1))
+  log="$work/rotation-$rotations.log"
+  # What is rotated, without the paths and the public keys.
+  name=""
+  for word; do case "$word" in */* | age1*) ;; *) name="$name $word" ;; esac; done
   began=$(date +%s)
   # shellcheck disable=SC2024 # its own log
   scripts/rotate.sh "$@" </dev/null >"$log" 2>&1 || fail "scripts/rotate.sh $* failed"
   secrets >>"$work/secrets"
-  echo "  $*: $(($(date +%s) - began)) s, $(cat "$work/dropped") orders dropped, $(delivered) delivered"
+  echo " $name: $(($(date +%s) - began)) s, $(cat "$work/dropped") orders dropped, $(delivered) delivered"
   flowing "after $*"
 }
 echo "Changing each secret, with an order every second..."
@@ -240,6 +247,21 @@ rotation sealing-keys
 rotation sealing-keys --finish --old-keys-kept
 rotation sftp-host-keys --prepare
 rotation sftp-host-keys --switch
+# The key of the backups: a second one, a backup that both open, then the first one goes.
+image=$(docker compose config --images postgres | grep postgres | head -n 1)
+mkdir "$work/backups"
+for key in first second; do
+  (umask 077 && docker run --rm --network none --entrypoint age-keygen "$image" 2>/dev/null >"$work/$key.key")
+  docker run --rm --interactive --network none --entrypoint age-keygen "$image" -y <"$work/$key.key" >"$work/$key.pub"
+  grep '^AGE-SECRET-KEY-' "$work/$key.key" >>"$work/secrets"
+done
+cp "$work/first.pub" "$work/recipients"
+rotation backup-key --recipients "$work/recipients" --add "$work/second.pub"
+scripts/backup.sh --recipients "$work/recipients" --out "$work/backups/one" --archive ./data/archive >"$work/backup.log" 2>&1 ||
+  { cat "$work/backup.log" >&2; fail "the backup to both keys failed"; }
+rotation backup-key --recipients "$work/recipients" --remove "$(cat "$work/first.pub")" --backups "$work/backups"
+[ "$(grep '^age1' "$work/recipients")" = "$(cat "$work/second.pub")" ] ||
+  fail "the next backups are not encrypted to the second key only"
 
 # 5. Every order is there once, and the installation is whole.
 touch "$work/stop"
@@ -269,8 +291,13 @@ files=$(wc -l <"$work/orders" | tr -d ' ')
 unique=$(sort -u "$work/orders" | wc -l | tr -d ' ')
 echo "  Files the ERP took: $files, distinct orders among them: $unique"
 [ "$files" = "$dropped" ] && [ "$unique" = "$dropped" ] || fail "an order was lost, or delivered twice"
-echo "  From received to delivered: $(query "SELECT extract(epoch FROM max(t.delivered - m.received_at))::int || ' s at most, ' || round(extract(epoch FROM percentile_cont(0.5) WITHIN GROUP (ORDER BY t.delivered - m.received_at))::numeric, 1) || ' s for half of them'
-  FROM api.messages m JOIN (SELECT message_id, max(at) AS delivered FROM api.transitions WHERE to_state = 'delivered' GROUP BY message_id) t ON t.message_id = m.id WHERE m.direction = 'inbound'")"
+# The file of an order has the time of its delivery, which the move kept.
+for f in "$work"/taken/*.csv; do
+  echo "$(awk -F';' '$1 ~ /H$/ { sub(/\r$/, "", $4); print $4; exit }' "$f") $(stat -c %Y "$f")"
+done | sort >"$work/arrivals"
+sort "$work/drops" | join - "$work/arrivals" | awk '{ print $3 - $2, $1 }' | sort -n >"$work/waits"
+[ "$(wc -l <"$work/waits" | tr -d ' ')" = "$dropped" ] || fail "the time of every order is not known"
+echo "  From the partner's folder to the ERP's: $(tail -n 1 "$work/waits" | cut -d ' ' -f 1) s at most, $(sed -n "$(((dropped + 1) / 2))p" "$work/waits" | cut -d ' ' -f 1) s for half of them"
 
 [ "$(docker compose ps --quiet worker | wc -l | tr -d ' ')" = "$workers" ] || fail "the workers are not as many as before"
 grep . "$work/secrets" | sort -u >"$work/known"
