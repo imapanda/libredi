@@ -1,0 +1,178 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP sales prices (CSV) to canonical price catalogue
+description: >-
+  Reads one price list of the ERP (its H row, its L rows and its P rows) and builds the canonical
+  price catalogue. Prices are copied as the ERP computed them. Refused: a P row whose product is not
+  in the list, a line number given twice, a product without a price, unless it is withdrawn or
+  unchanged, and two prices of one kind for the same quantity and dates. A VAT rate above zero is
+  the standard category in France; the others are refused.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: sales-prices
+    version: "1"
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  kinds:
+    FULL: full
+    CHANGES: changes
+  actions:
+    ADD: added
+    CHG: changed
+    DEL: withdrawn
+    NOP: unchanged
+  priceKinds:
+    NET: net
+    GROSS: gross
+    PROMO: promotional
+    RETAIL: suggestedRetail
+fields:
+  documentType:
+    expression: '"priceCatalogue"'
+  schemaVersion:
+    expression: "1"
+  catalogueKind:
+    expression: '$lookup($lookups.kinds, header.kind) ?? $error("unknown kind of price list " & header.kind)'
+  documentNumber:
+    expression: >-
+      ($known := lines{$string(line): true};
+      $lost := prices[$not($exists($lookup($known, $string(line))))];
+      $exists($lost)
+        ? $error("price list " & header.catalogueNumber & " has a P row for line " & $lost[0].line & ", which has no L row")
+        : $count($keys($known)) < $count(lines)
+          ? $error("price list " & header.catalogueNumber & " has two L rows with the same line number")
+          : header.catalogueNumber)
+  issueDate:
+    expression: header.issueDate
+  validFrom:
+    expression: header.validFrom
+  validTo:
+    expression: header.validTo
+  currency:
+    expression: header.currency
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+  lines:
+    forEach: >-
+      ($byLine := prices{$string(line): [$]};
+      lines.{"row": $, "prices": $lookup($byLine, $string(line))})
+    note: An L row with its P rows, found by the number of the line.
+    fields:
+      lineNumber: { expression: row.line }
+      action:
+        expression: >-
+          $root.header.kind = "CHANGES"
+            ? $lookup($lookups.actions, row.action)
+              ?? $error("line " & row.line & " of a list of changes has no action, or an unknown one: " & row.action)
+            : row.action
+              ? $error("line " & row.line & " of a full list has an action, which only a list of changes gives")
+      product:
+        fields:
+          gtin: { expression: row.gtin }
+          supplierItemId: { expression: row.supplierItem }
+          buyerItemId: { expression: row.buyerItem }
+          description: { expression: row.description }
+      validFrom: { expression: row.validFrom }
+      validTo: { expression: row.validTo }
+      prices:
+        forEach: >-
+          ($row := row;
+          $not($exists(prices)) and $not($row.action in ["DEL", "NOP"])
+            ? $error("line " & $row.line & " has no price")
+            : $count($distinct(prices.$join([kind, fromQuantity ?? "", validFrom ?? "", validTo ?? ""], "/"))) < $count(prices)
+              ? $error("line " & $row.line & " has two prices of one kind for the same quantity and dates")
+              : prices.{"item": $, "unit": $row.unit})
+        fields:
+          kind:
+            expression: '$lookup($lookups.priceKinds, item.kind) ?? $error("unknown kind of price " & item.kind)'
+          amount: { expression: item.price }
+          basisQuantity: { expression: item.per }
+          unit: { expression: 'item.per ? unit' }
+          minimumQuantity:
+            fields:
+              value: { expression: item.fromQuantity }
+              unit: { expression: 'item.fromQuantity ? unit' }
+          validFrom: { expression: item.validFrom }
+          validTo: { expression: item.validTo }
+      tax:
+        fields:
+          category:
+            expression: >-
+              row.vatRate
+                ? $number(row.vatRate) > 0 ? "standard" : $error("line " & row.line & ": no VAT category for the rate " & row.vatRate)
+            confidence: medium
+            note: The ERP gives a rate only; at 0 % the category is the partner's to agree on.
+          rate: { expression: row.vatRate }
+      ordering:
+        fields:
+          minimumQuantity:
+            fields:
+              value: { expression: row.minimumOrder }
+              unit: { expression: 'row.minimumOrder ? row.unit' }
+          unitsPerPackage:
+            fields:
+              value: { expression: row.unitsPerPackage }
+              unit: { expression: 'row.unitsPerPackage ? row.unit' }
+      countryOfOrigin: { expression: row.origin }
+      netWeight:
+        fields:
+          value: { expression: row.netWeight }
+          unit: { expression: 'row.netWeight ? "KGM"' }
+      grossWeight:
+        fields:
+          value: { expression: row.grossWeight }
+          unit: { expression: 'row.grossWeight ? "KGM"' }
+fixtures:
+  - name: a product with a price by quantity
+    input:
+      header:
+        kind: FULL
+        catalogueNumber: CAT-2030-21
+        issueDate: "2030-10-15"
+        validFrom: "2030-11-01"
+        currency: EUR
+        supplierGln: "9520000000035"
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          supplierItem: SUP-001
+          unit: PCE
+          minimumOrder: "12"
+          grossWeight: "0.23"
+          vatRate: "5.5"
+      prices:
+        - { line: 1, kind: NET, price: "1.00", per: "1" }
+        - { line: 1, kind: NET, price: "0.95", per: "1", fromQuantity: "120" }
+    expected:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-21
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", supplierItemId: SUP-001 }
+          prices:
+            - { kind: net, amount: "1.00", basisQuantity: "1", unit: PCE }
+            - kind: net
+              amount: "0.95"
+              basisQuantity: "1"
+              unit: PCE
+              minimumQuantity: { value: "120", unit: PCE }
+          tax: { category: standard, rate: "5.5" }
+          ordering: { minimumQuantity: { value: "12", unit: PCE } }
+          grossWeight: { value: "0.23", unit: KGM }

@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Party } from "@libredi/contracts/canonical/v1";
-import { canonicalSchemas } from "@libredi/contracts/canonical-schemas";
 import { fixtureProblems } from "@libredi/contracts/fixtures";
 import { parseInterchanges, readMessage, validate } from "@libredi/edifact";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
@@ -12,11 +11,10 @@ import type { EInvoiceData, EInvoiceFormat } from "@libredi/einvoice";
 import { readFiles } from "@libredi/erp-formats";
 import { compileMapping, diffJson } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
-import Ajv2020 from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import { afterAll, describe, expect, it } from "vitest";
 import { loadFlow } from "./flow.ts";
 import { convertInbound, convertOutbound } from "./pipeline.ts";
+import { canonicalValidators } from "./testing.ts";
 
 /*
  * The reference flows of examples/flows: each mapping passes its own fixtures, and each fixture of
@@ -26,15 +24,7 @@ import { convertInbound, convertOutbound } from "./pipeline.ts";
 
 const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));
 
-/** The validators of the canonical documents (contracts/canonical/v1), by document type. */
-const canonical = (() => {
-  const ajv = new Ajv2020({ strict: true, allErrors: true });
-  addFormats(ajv);
-  ajv.addSchema(canonicalSchemas.common);
-  return Object.fromEntries(
-    Object.entries(canonicalSchemas.documents).map(([type, schema]) => [type, ajv.compile(schema)]),
-  );
-})();
+const canonical = canonicalValidators();
 const names = readdirSync(flows, { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name);
@@ -46,18 +36,30 @@ describe("the reference flows", () => {
   it("are those of the examples", () => {
     expect(names.sort()).toEqual([
       "csv-to-desadv",
+      "csv-to-iftmin",
       "csv-to-invoic",
+      "csv-to-invrpt",
       "csv-to-ordchg",
       "csv-to-ordrsp",
+      "csv-to-partin",
+      "csv-to-pricat",
       "csv-to-recadv",
+      "csv-to-remadv",
+      "csv-to-slsrpt",
       "desadv-to-csv",
+      "iftmin-to-csv",
       "invoic-to-csv",
       "invoic-to-einvoice",
+      "invrpt-to-csv",
       "ordchg-to-csv",
       "orders-to-csv",
       "orders-to-json",
       "ordrsp-to-csv",
+      "partin-to-csv",
+      "pricat-to-csv",
       "recadv-to-csv",
+      "remadv-to-csv",
+      "slsrpt-to-csv",
       "xml-to-desadv",
     ]);
   });

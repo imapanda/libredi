@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP supplier prices, catalogue, products and prices in one file
+description: >-
+  The price lists of suppliers, as a fictitious ERP imports them: one H row per catalogue, then one
+  L row per product and one P row per price, with the number of its line. French conventions:
+  semicolons, a decimal comma, UTF-8 with a byte order mark, CRLF.
+encoding: utf-8
+bom: true
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+files:
+  - name: supplier-prices.csv
+    records:
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: KIND, field: header.kind, required: true }
+          - { name: CATALOGUE_NO, field: header.catalogueNumber, required: true }
+          - { name: ISSUE_DATE, field: header.issueDate, required: true }
+          - { name: VALID_FROM, field: header.validFrom }
+          - { name: VALID_TO, field: header.validTo }
+          - { name: CURRENCY, field: header.currency, required: true }
+          - { name: SUPPLIER_GLN, field: header.supplierGln, required: true }
+          - { name: BUYER_GLN, field: header.buyerGln }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: ACTION, field: action }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: GTIN, field: gtin }
+          - { name: SUPPLIER_ITEM, field: supplierItem }
+          - { name: BUYER_ITEM, field: buyerItem }
+          - { name: DESCRIPTION, field: description }
+          - { name: VALID_FROM, field: validFrom }
+          - { name: VALID_TO, field: validTo }
+          - { name: UNIT, field: unit }
+          - { name: MINIMUM_ORDER, field: minimumOrder, type: decimal }
+          - { name: UNITS_PER_PACKAGE, field: unitsPerPackage, type: decimal }
+          - { name: ORIGIN, field: origin }
+          - { name: NET_WEIGHT_KG, field: netWeight, type: decimal }
+          - { name: GROSS_WEIGHT_KG, field: grossWeight, type: decimal }
+          - { name: VAT_RATE, field: vatRate, type: decimal }
+      - name: price
+        source: prices
+        columns:
+          - { name: RECORD, value: P }
+          - { name: LINE, field: line, type: integer, required: true }
+          - { name: KIND, field: kind, required: true }
+          - { name: PRICE, field: price, type: decimal, required: true }
+          - { name: PER, field: per, type: decimal }
+          - { name: FROM_QUANTITY, field: fromQuantity, type: decimal }
+          - { name: VALID_FROM, field: validFrom }
+          - { name: VALID_TO, field: validTo }

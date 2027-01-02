@@ -166,6 +166,12 @@ describe("libredi registry build", () => {
     expect(await readdir(out)).toEqual(["z96a.json"]);
   });
 
+  it("refuses a directory it does not know, and names those it does", async () => {
+    const result = await run(build("--directory", "d97a"));
+    expect(result.status).toBe(2);
+    expect(result.stderr.join("\n")).toContain('unknown directory "d97a" (supported: Z96A, Z01B)');
+  });
+
   it("leaves no temporary file behind", async () => {
     await run(build());
     expect((await readdir(out)).filter((name) => name.endsWith(".tmp"))).toEqual([]);

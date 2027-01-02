@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical remittance advice to the customer payments file of the ERP
+description: >-
+  Turns a canonical remittance advice into what the accounts receivable of the ERP import: a header
+  with the payment, one line per document it settles and one row per deduction, with the number of
+  its line. Refused, as this file has no place for it: notes, references, and an advice that
+  replaces or cancels an earlier one, which the ERP would book as another payment.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: customer-payments
+    version: "1"
+  canonical:
+    documentType: remittanceAdvice
+    schemaVersion: 1
+lookups:
+  methods:
+    creditTransfer: TRANSFER
+    directDebit: DEBIT
+    cheque: CHEQUE
+    card: CARD
+    other: OTHER
+  kinds:
+    invoice: INV
+    creditNote: CRN
+    debitNote: DBN
+  reasons:
+    discount: DISCOUNT
+    shortDelivery: SHORT
+    damagedGoods: DAMAGED
+    returnedGoods: RETURNED
+    priceDifference: PRICE
+    invoiceError: INVOICE_ERROR
+    lateDelivery: LATE
+    bankCharges: BANK
+    offset: OFFSET
+    other: OTHER
+fields:
+  header:
+    fields:
+      remittanceNumber:
+        expression: >-
+          documentFunction in ["replacement", "cancellation"]
+            ? $error("remittance advice " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
+            : $exists([notes, lines.notes, references][0])
+              ? $error("remittance advice " & documentNumber & " has notes or references, which this file has no column for")
+              : documentNumber
+      issueDate: { expression: "$substring(issueDate, 0, 10)" }
+      payerGln: { expression: parties.payer.gln }
+      payeeGln: { expression: parties.payee.gln }
+      paymentDate: { expression: payment.date }
+      method: { expression: 'payment.method ? $lookup($lookups.methods, payment.method)' }
+      paymentReference: { expression: payment.reference }
+      payeeIban: { expression: payment.payeeIban }
+      currency: { expression: currency }
+      amount: { expression: payment.amount }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      kind: { expression: "$lookup($lookups.kinds, document.kind)" }
+      documentNumber: { expression: document.number }
+      documentDate: { expression: document.date }
+      due: { expression: dueAmount }
+      paid: { expression: paidAmount }
+  deductions:
+    forEach: 'lines.($line := lineNumber; deductions.{"line": $line, "item": $})'
+    fields:
+      line: { expression: line }
+      reason: { expression: "$lookup($lookups.reasons, item.reason)" }
+      amount: { expression: item.amount }
+      note: { expression: item.note }
+fixtures:
+  - name: an invoice paid less a discount
+    input:
+      documentType: remittanceAdvice
+      schemaVersion: 1
+      documentNumber: REM-0001
+      issueDate: "2030-11-24"
+      currency: EUR
+      parties:
+        payer: { gln: "9520000000011" }
+        payee: { gln: "9520000000035" }
+      payment: { date: "2030-11-25", amount: "160.00", method: cheque, reference: "0000001" }
+      lines:
+        - lineNumber: 1
+          document: { kind: invoice, number: INV-2030-0001, date: "2030-10-25" }
+          dueAmount: "162.36"
+          paidAmount: "160.00"
+          deductions: [{ reason: discount, amount: "2.36" }]
+    expected:
+      header:
+        remittanceNumber: REM-0001
+        issueDate: "2030-11-24"
+        payerGln: "9520000000011"
+        payeeGln: "9520000000035"
+        paymentDate: "2030-11-25"
+        method: CHEQUE
+        paymentReference: "0000001"
+        currency: EUR
+        amount: "160.00"
+      lines:
+        - line: 1
+          kind: INV
+          documentNumber: INV-2030-0001
+          documentDate: "2030-10-25"
+          due: "162.36"
+          paid: "160.00"
+      deductions: [{ line: 1, reason: DISCOUNT, amount: "2.36" }]

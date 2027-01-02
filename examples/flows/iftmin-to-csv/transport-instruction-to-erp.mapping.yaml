@@ -1,0 +1,212 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical transport instruction to the transport orders file of the ERP
+description: >-
+  Turns a canonical transport instruction into what the ERP of the carrier imports: a header, one
+  row per party with its address, one per reference, one per note, one line per kind of package and
+  one row per SSCC. Refused, as this file has no place for it: an instruction that replaces or
+  cancels an earlier one, which the ERP would book as another transport, a weight that is not in
+  kilograms, a volume that is not in cubic metres, a party known by another number than its GLN, a
+  note on a line, the time of a collection or a delivery, and an instruction that does not say how
+  many packages there are. Left out: the dates of the references.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: transport-orders
+    version: "1"
+  canonical:
+    documentType: transportInstruction
+    schemaVersion: 1
+lookups:
+  services:
+    standard: STANDARD
+    express: EXPRESS
+  payers:
+    consignor: CONSIGNOR
+    consignee: CONSIGNEE
+    thirdParty: THIRD_PARTY
+  kinds:
+    order: ORDER
+    despatchAdvice: DESPATCH
+    contract: CONTRACT
+  packageTypes:
+    pallet: PALLET
+    carton: CARTON
+    container: CONTAINER
+fields:
+  header:
+    fields:
+      transportNumber:
+        expression: >-
+          documentFunction in ["replacement", "cancellation"]
+            ? $error("instruction " & documentNumber & " is a " & documentFunction & ", and the ERP only books new ones")
+            : $exists([lines.notes, parties.*.identifiers][0])
+              ? $error("instruction " & documentNumber & " has a note on a line or a party with other numbers than its GLN, which this file has no column for")
+              : $length(pickupDate) > 10 or $length(deliveryDate) > 10
+                ? $error("instruction " & documentNumber & " gives the time of a collection or a delivery, and this file has dates only")
+                : documentNumber
+      issueDate: { expression: "$substring(issueDate, 0, 10)" }
+      pickupDate: { expression: pickupDate }
+      deliveryDate: { expression: deliveryDate }
+      service:
+        expression: >-
+          serviceLevel
+            ? $lookup($lookups.services, serviceLevel)
+              ?? $error("instruction " & documentNumber & ": this file has no code for the service " & serviceLevel)
+      chargesPaidBy: { expression: 'chargesPaidBy ? $lookup($lookups.payers, chargesPaidBy)' }
+      contact: { expression: deliveryContact.name }
+      phone: { expression: deliveryContact.phone }
+      email: { expression: deliveryContact.email }
+      packages:
+        expression: >-
+          totals.packageCount ?? $error("instruction " & documentNumber & " does not say how many packages there are in all")
+      grossWeight:
+        expression: >-
+          $exists(totals.grossWeight) and $not(totals.grossWeight.unit = "KGM")
+            ? $error("the total weight is in " & (totals.grossWeight.unit ?? "no unit") & ", and this file is in kilograms")
+            : totals.grossWeight.value
+      volume:
+        expression: >-
+          $exists(totals.volume) and $not(totals.volume.unit = "MTQ")
+            ? $error("the total volume is in " & (totals.volume.unit ?? "no unit") & ", and this file is in cubic metres")
+            : totals.volume.value
+  parties:
+    forEach: >-
+      [
+        {"role": "CONSIGNOR", "party": parties.consignor},
+        {"role": "CARRIER", "party": parties.carrier},
+        {"role": "CONSIGNEE", "party": parties.consignee},
+        {"role": "SHIP_FROM", "party": parties.shipFrom},
+        {"role": "SHIP_TO", "party": parties.shipTo},
+        {"role": "FREIGHT_PAYER", "party": parties.freightPayer}
+      ][party]
+    fields:
+      role: { expression: role }
+      gln: { expression: party.gln }
+      name: { expression: party.name }
+      street: { expression: party.address.street }
+      postalCode: { expression: party.address.postalCode }
+      city: { expression: party.address.city }
+      country: { expression: party.address.country }
+  references:
+    forEach: references
+    fields:
+      kind:
+        expression: '$lookup($lookups.kinds, type) ?? $error("no reference kind for " & type)'
+      number: { expression: value }
+  notes:
+    forEach: notes
+    fields:
+      text: { expression: $ }
+  lines:
+    forEach: lines
+    fields:
+      line: { expression: lineNumber }
+      packages: { expression: packageCount }
+      packageType:
+        expression: >-
+          $lookup($lookups.packageTypes, packageType)
+          ?? $error("line " & lineNumber & ": no type of package for " & packageType)
+      goods: { expression: description }
+      grossWeight:
+        expression: >-
+          $exists(grossWeight) and $not(grossWeight.unit = "KGM")
+            ? $error("line " & lineNumber & ": a weight in " & (grossWeight.unit ?? "no unit") & ", and this file is in kilograms")
+            : grossWeight.value
+      volume:
+        expression: >-
+          $exists(volume) and $not(volume.unit = "MTQ")
+            ? $error("line " & lineNumber & ": a volume in " & (volume.unit ?? "no unit") & ", and this file is in cubic metres")
+            : volume.value
+  packages:
+    forEach: 'lines.($line := lineNumber; sscc.{"line": $line, "sscc": $})'
+    fields:
+      line: { expression: line }
+      sscc: { expression: sscc }
+fixtures:
+  - name: a pallet and a carton to a depot
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0001
+      issueDate: "2030-10-20"
+      deliveryDate: "2030-10-22"
+      serviceLevel: express
+      chargesPaidBy: consignee
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        shipTo:
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          address: { street: 2 RUE FICTIVE, city: EXEMPLEVILLE, postalCode: "00000", country: FR }
+      deliveryContact: { name: DOCK 7, phone: "0100000000" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      notes: [TAIL LIFT NEEDED]
+      lines:
+        - lineNumber: 1
+          packageCount: 1
+          packageType: pallet
+          description: SAMPLE BISCUITS
+          grossWeight: { value: "206.3", unit: KGM }
+          sscc: ["395200000000000012"]
+        - { lineNumber: 2, packageCount: 1, packageType: carton }
+      totals: { packageCount: 2 }
+    expected:
+      header:
+        transportNumber: TRA-0001
+        issueDate: "2030-10-20"
+        deliveryDate: "2030-10-22"
+        service: EXPRESS
+        chargesPaidBy: CONSIGNEE
+        contact: DOCK 7
+        phone: "0100000000"
+        packages: 2
+      parties:
+        - { role: CONSIGNOR, gln: "9520000000035" }
+        - { role: CARRIER, gln: "9520000000080" }
+        - { role: CONSIGNEE, gln: "9520000000011" }
+        - role: SHIP_TO
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          street: 2 RUE FICTIVE
+          postalCode: "00000"
+          city: EXEMPLEVILLE
+          country: FR
+      references: [{ kind: DESPATCH, number: DES-0001 }]
+      notes: [{ text: TAIL LIFT NEEDED }]
+      lines:
+        - { line: 1, packages: 1, packageType: PALLET, goods: SAMPLE BISCUITS, grossWeight: "206.3" }
+        - { line: 2, packages: 1, packageType: CARTON }
+      packages: [{ line: 1, sscc: "395200000000000012" }]
+  - name: an express carton that a third party pays
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0002
+      issueDate: "2030-10-20"
+      serviceLevel: express
+      chargesPaidBy: thirdParty
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        freightPayer: { gln: "9520000000042" }
+      lines: [{ lineNumber: 1, packageCount: 1, packageType: carton }]
+      totals: { packageCount: 1 }
+    expected:
+      header:
+        transportNumber: TRA-0002
+        issueDate: "2030-10-20"
+        service: EXPRESS
+        chargesPaidBy: THIRD_PARTY
+        packages: 1
+      parties:
+        - { role: CONSIGNOR, gln: "9520000000035" }
+        - { role: CARRIER, gln: "9520000000080" }
+        - { role: CONSIGNEE, gln: "9520000000011" }
+        - { role: FREIGHT_PAYER, gln: "9520000000042" }
+      lines: [{ line: 1, packages: 1, packageType: CARTON }]

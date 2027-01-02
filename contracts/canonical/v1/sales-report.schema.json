@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/sales-report.schema.json",
+  "title": "SalesReport",
+  "description": "What was sold over a period, by point of sale and product (canonical document, version 1).",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "salesReport" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "periodStart": { "$ref": "common.schema.json#/$defs/date" },
+    "periodEnd": { "$ref": "common.schema.json#/$defs/date" },
+    "currency": { "$ref": "common.schema.json#/$defs/currency" },
+    "parties": {
+      "description": "`reporter` sold the products and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.",
+      "type": "object",
+      "properties": {
+        "reporter": { "$ref": "common.schema.json#/$defs/party" },
+        "recipient": { "$ref": "common.schema.json#/$defs/party" },
+        "supplier": { "$ref": "common.schema.json#/$defs/party" },
+        "buyer": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["reporter", "recipient"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The sales, one line per product and point of sale, and per period when they are given by day.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": [
+    "documentType",
+    "schemaVersion",
+    "documentNumber",
+    "issueDate",
+    "periodStart",
+    "periodEnd",
+    "parties",
+    "lines"
+  ],
+  "if": {
+    "properties": {
+      "lines": {
+        "type": "array",
+        "contains": {
+          "type": "object",
+          "anyOf": [
+            { "properties": { "retailPrice": {} }, "required": ["retailPrice"] },
+            { "properties": { "salesAmount": {} }, "required": ["salesAmount"] }
+          ]
+        }
+      }
+    }
+  },
+  "then": { "properties": { "currency": {} }, "required": ["currency"] },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "SalesLine",
+      "description": "The sales of one product at one point of sale. `periodStart` and `periodEnd` narrow the period of the report, for a report by day. `returnedQuantity` is not deducted from `soldQuantity`; a correction of sales reported before may make `soldQuantity` and `salesAmount` negative. `retailPrice` is the price of one unit to the consumer and `salesAmount` the sum of what was sold, both tax included and in the `currency` of the document.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "location": { "$ref": "common.schema.json#/$defs/party" },
+        "product": { "$ref": "common.schema.json#/$defs/product" },
+        "periodStart": { "$ref": "common.schema.json#/$defs/date" },
+        "periodEnd": { "$ref": "common.schema.json#/$defs/date" },
+        "soldQuantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "returnedQuantity": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "retailPrice": { "$ref": "common.schema.json#/$defs/unsignedDecimal" },
+        "salesAmount": { "$ref": "common.schema.json#/$defs/decimal" },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "product", "soldQuantity"],
+      "additionalProperties": false
+    }
+  }
+}

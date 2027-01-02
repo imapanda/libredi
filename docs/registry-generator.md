@@ -62,6 +62,8 @@ The command writes one file per directory, `d96a.json` and `d01b.json`, in the o
 | D.96A | 3 | `https://unece.org/DAM/trade/untdid/d96a/d96a.zip` | `1f94c7663a48bbc99d48e93bab16ed2ee127fda73682e6f4c80363256cbcdcd2` |
 | D.01B | 3 and 4 | `https://unece.org/DAM/trade/untdid/d01b/d01b.zip` | `53a44f88b8c54793a07281f220bc30dae6a63deec83348587edbf630c14fac85` |
 
+Which one a partner uses, and what differs between them: [Directories and subsets](directories.md).
+
 The table is the source of truth in [`directories.ts`](../packages/registry/src/directories.ts).
 The checksums were computed from the copies kept by the Internet Archive, because `unece.org` refuses
 the machine they were computed on (HTTP 403). The Archive holds several snapshots of each file, from

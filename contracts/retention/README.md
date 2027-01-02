@@ -67,5 +67,11 @@ The database knows the type of a message, in EDIFACT or in X12; a policy names t
 | `invoice` | `INVOIC` | `810` |
 | `receivingAdvice` | `RECADV` | `861` |
 | `orderChange` | `ORDCHG` | `860` |
+| `priceCatalogue` | `PRICAT` | `832` |
+| `inventoryReport` | `INVRPT` | `846` |
+| `salesReport` | `SLSRPT` | `852` |
+| `remittanceAdvice` | `REMADV` | `820` |
+| `partyInformation` | `PARTIN` | `816` |
+| `transportInstruction` | `IFTMIN` | `204` |
 
 The worker warns of a document type that is not in this table: its messages take the default.

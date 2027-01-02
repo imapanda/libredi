@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical sales report to the partner sales file of the ERP
+description: >-
+  Turns a canonical sales report into what the ERP of the recipient imports: one row per product
+  and point of sale. The supplier and the buyer are not written: the reporter and the recipient say
+  who sold. Nor is the buyer's own number of a product, which goes with its GTIN or the supplier's
+  number: a product that has neither is refused. Refused too, as this file has no place for it:
+  notes, references, a point of sale without its GLN, returns in another unit than the sales, and a
+  report that replaces or cancels an earlier one.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: partner-sales
+    version: "1"
+  canonical:
+    documentType: salesReport
+    schemaVersion: 1
+fields:
+  rows:
+    forEach: >-
+      documentFunction in ["replacement", "cancellation"]
+        ? $error("report " & documentNumber & " is a " & documentFunction & ", and the ERP only imports new ones")
+        : $exists([notes, lines.notes, references][0])
+          ? $error("report " & documentNumber & " has notes or references, which this file has no column for")
+          : lines
+    fields:
+      report_number: { expression: $root.documentNumber }
+      issue_date: { expression: "$substring($root.issueDate, 0, 10)" }
+      period_start: { expression: $root.periodStart }
+      period_end: { expression: $root.periodEnd }
+      currency: { expression: $root.currency }
+      reporter_gln: { expression: $root.parties.reporter.gln }
+      recipient_gln: { expression: $root.parties.recipient.gln }
+      location_gln:
+        expression: >-
+          $exists(location) and $not($exists(location.gln))
+            ? $error("line " & lineNumber & " is at a point of sale without a GLN, and the ERP knows them by it")
+            : location.gln
+      sold_from: { expression: periodStart }
+      sold_to: { expression: periodEnd }
+      gtin:
+        expression: >-
+          $exists([product.gtin, product.supplierItemId][0])
+            ? product.gtin
+            : $error("line " & lineNumber & " names its product by neither a GTIN nor the number of its supplier, and the ERP knows it by these")
+      supplier_item: { expression: product.supplierItemId }
+      description: { expression: product.description }
+      sold: { expression: soldQuantity.value }
+      returned: { expression: returnedQuantity.value }
+      unit:
+        expression: >-
+          ($units := $distinct([soldQuantity.unit, returnedQuantity.unit]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per line")
+            : $units[0])
+      retail_price: { expression: retailPrice }
+      sales_amount: { expression: salesAmount }
+fixtures:
+  - name: a product sold and returned at a store
+    input:
+      documentType: salesReport
+      schemaVersion: 1
+      documentNumber: SLS-0001
+      issueDate: "2030-11-04"
+      periodStart: "2030-10-28"
+      periodEnd: "2030-11-03"
+      currency: EUR
+      parties:
+        reporter: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          location: { gln: "9520000000042" }
+          product: { gtin: "9520000010010", description: SAMPLE BISCUITS 200G }
+          soldQuantity: { value: "47", unit: PCE }
+          returnedQuantity: { value: "1", unit: PCE }
+          retailPrice: "1.89"
+          salesAmount: "88.83"
+    expected:
+      rows:
+        - report_number: SLS-0001
+          issue_date: "2030-11-04"
+          period_start: "2030-10-28"
+          period_end: "2030-11-03"
+          currency: EUR
+          reporter_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          location_gln: "9520000000042"
+          gtin: "9520000010010"
+          description: SAMPLE BISCUITS 200G
+          sold: "47"
+          returned: "1"
+          unit: PCE
+          retail_price: "1.89"
+          sales_amount: "88.83"

@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/transport-instruction.schema.json",
+  "title": "TransportInstruction",
+  "description": "What the sender of goods asks a carrier to do: where to collect them, where and when to deliver them, and what the consignment is made of (canonical document, version 1). One instruction is one consignment, by road. Dangerous goods and goods under a controlled temperature need more than this document says: a mapping refuses them rather than leave it out.",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "transportInstruction" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "pickupDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "deliveryDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "serviceLevel": {
+      "description": "How fast the goods travel, as agreed with the carrier.",
+      "enum": ["economy", "standard", "express", "sameDay"]
+    },
+    "chargesPaidBy": {
+      "description": "Who pays the carrier. `thirdParty` is the `freightPayer` of the parties, who is named then and only then.",
+      "enum": ["consignor", "consignee", "thirdParty"]
+    },
+    "parties": {
+      "description": "`consignor` sends the goods, `carrier` moves them and `consignee` receives them. `shipFrom` and `shipTo` are where they are collected and delivered, when these are other places.",
+      "type": "object",
+      "properties": {
+        "consignor": { "$ref": "common.schema.json#/$defs/party" },
+        "carrier": { "$ref": "common.schema.json#/$defs/party" },
+        "consignee": { "$ref": "common.schema.json#/$defs/party" },
+        "shipFrom": { "$ref": "common.schema.json#/$defs/party" },
+        "shipTo": { "$ref": "common.schema.json#/$defs/party" },
+        "freightPayer": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["consignor", "carrier", "consignee"],
+      "additionalProperties": false
+    },
+    "deliveryContact": {
+      "title": "DeliveryContact",
+      "description": "Whom the carrier calls before it delivers: a service rather than a person wherever one exists, since the name of a person is personal data.",
+      "type": "object",
+      "properties": {
+        "name": { "$ref": "common.schema.json#/$defs/text" },
+        "phone": { "$ref": "common.schema.json#/$defs/identifier" },
+        "email": { "$ref": "common.schema.json#/$defs/identifier" }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Includes the orders and the despatch advices of the goods.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The goods, one line per kind of package.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    },
+    "totals": {
+      "title": "TransportTotals",
+      "description": "The whole consignment, as its sender counted and weighed it.",
+      "type": "object",
+      "properties": {
+        "packageCount": {
+          "description": "How many packages the carrier collects.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "grossWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "volume": { "$ref": "common.schema.json#/$defs/unsignedQuantity" }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    }
+  },
+  "required": ["documentType", "schemaVersion", "documentNumber", "issueDate", "parties", "lines"],
+  "if": {
+    "properties": { "chargesPaidBy": { "const": "thirdParty" } },
+    "required": ["chargesPaidBy"]
+  },
+  "then": {
+    "properties": {
+      "parties": {
+        "type": "object",
+        "properties": { "freightPayer": {} },
+        "required": ["freightPayer"]
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "parties": { "type": "object", "properties": { "freightPayer": false } }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "TransportLine",
+      "description": "Packages of one kind that hold the same goods. `grossWeight` and `volume` are those of all of them together.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "packageCount": {
+          "description": "How many packages the line is about.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "packageType": {
+          "description": "What the packages are.",
+          "enum": ["pallet", "carton", "container", "other"]
+        },
+        "description": { "$ref": "common.schema.json#/$defs/text" },
+        "grossWeight": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "volume": { "$ref": "common.schema.json#/$defs/unsignedQuantity" },
+        "sscc": {
+          "description": "The number on the label of each package.",
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/sscc" }
+        },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "packageCount", "packageType"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -50,7 +50,13 @@
                 "despatchAdvice",
                 "invoice",
                 "receivingAdvice",
-                "orderChange"
+                "orderChange",
+                "priceCatalogue",
+                "inventoryReport",
+                "salesReport",
+                "remittanceAdvice",
+                "partyInformation",
+                "transportInstruction"
               ]
             },
             "schemaVersion": { "description": "Only version 1 exists.", "const": 1 }

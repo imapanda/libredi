@@ -48,6 +48,7 @@
 | [Troubleshooting](troubleshooting.md) | What to do when installing, checking a file, testing a mapping, the local MCP server or the Compose stack goes wrong, from what you see |
 | [Accessibility](accessibility.md) | What the automatic audit of the console checks on every change, and what a person checks before a release |
 | [Registry generator](registry-generator.md) | How the EDIFACT definition registry is built from the official UN/ECE directories: download, checksums, offline mode, what is read |
+| [Directories and subsets](directories.md) | Which UN/EDIFACT directory a partner uses, which ones Libredi reads, where the lines are in D.96A and in D.01B, and why EANCOM is not in the box |
 | [Translator service](translator.md) | The stateless REST interface that runs mappings: one call, archive references, answers, settings, scaling |
 | [Observability](observability.md) | Structured logs, metrics and traces of the services, and how to follow a message across them |
 | [Local MCP server](mcp-local.md) | Using Libredi's read-only tools from Claude Code or Claude Desktop: setup, the four tools, privacy notes on partner data |

@@ -10,6 +10,12 @@ export const CANONICAL_DOCUMENTS = [
   { type: "invoice", file: "invoice" },
   { type: "receivingAdvice", file: "receiving-advice" },
   { type: "orderChange", file: "order-change" },
+  { type: "priceCatalogue", file: "price-catalogue" },
+  { type: "inventoryReport", file: "inventory-report" },
+  { type: "salesReport", file: "sales-report" },
+  { type: "remittanceAdvice", file: "remittance-advice" },
+  { type: "partyInformation", file: "party-information" },
+  { type: "transportInstruction", file: "transport-instruction" },
 ] as const;
 
 export type CanonicalDocumentType = (typeof CANONICAL_DOCUMENTS)[number]["type"];

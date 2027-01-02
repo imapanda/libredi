@@ -330,8 +330,8 @@ describe("buildInterchange", () => {
     const written = built([message("ORDERS", document)], { ...ENVELOPE, separators: comma });
     expect(written).toContain("UNA:+,? '");
     expect(written).toContain("PRI+AAA:-1,25'");
-    // Only data elements of type n change: a quantity of type an in this registry, and text, stay.
-    expect(written).toContain("QTY+21:12.5:KGM'");
+    expect(written).toContain("QTY+21:12,5:KGM'");
+    // Only data elements of type n change: text stays.
     expect(written).toContain("IMD+F++:::BISCUITS, 200G'");
 
     const [read] = messagesOf(encode(written));

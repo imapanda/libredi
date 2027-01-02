@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP locations of partners, one row per company or location
+description: >-
+  The companies and locations of partners, as a fictitious ERP imports them: one row per company or
+  location and role, the values of the list repeated on each row.
+encoding: utf-8
+lineEnding: lf
+separator: ","
+decimalMark: "."
+files:
+  - name: partner-locations.csv
+    header: true
+    records:
+      - name: row
+        source: rows
+        columns:
+          - { name: list_number, field: list_number, groupBy: true, required: true }
+          - { name: issue_date, field: issue_date, required: true }
+          - { name: kind, field: kind, required: true }
+          - { name: sender_gln, field: sender_gln, required: true }
+          - { name: recipient_gln, field: recipient_gln, required: true }
+          - { name: action, field: action }
+          - { name: role, field: role, required: true }
+          - { name: gln, field: gln, required: true }
+          - { name: name, field: name }
+          - { name: street, field: street }
+          - { name: postal_code, field: postal_code }
+          - { name: city, field: city }
+          - { name: country, field: country }
+          - { name: vat, field: vat }
+          - { name: registration, field: registration }
+          - { name: valid_from, field: valid_from }
+          - { name: valid_to, field: valid_to }
+          - { name: contact_purpose, field: contact_purpose }
+          - { name: contact_name, field: contact_name }
+          - { name: phone, field: phone }
+          - { name: email, field: email }

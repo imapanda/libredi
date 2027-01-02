@@ -1,0 +1,179 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical sales report to the supplier's SLSRPT (EDIFACT D.96A)
+description: >-
+  Writes the sales report that a fictitious supplier reads: its number, its dates and its period,
+  who reports to whom, then one group per point of sale and period, with its products numbered from
+  1. The name of the document is sent in words, as D.96A has no code for a sales report. SLSRPT
+  D.96A has no free text, so a report with notes is refused rather than sent without them; so are
+  references, which this supplier does not use, a party or a point of sale without a GLN, and a
+  product without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: SLSRPT
+    version: D.96A
+  canonical:
+    documentType: salesReport
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    original: "9"
+    replacement: "5"
+    cancellation: "1"
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c4: { expression: '"SALES REPORT"' }
+      e2:
+        expression: >-
+          $exists([notes, lines.notes, references][0])
+            ? $error("report " & documentNumber & " has notes or references, which this SLSRPT has no place for")
+            : documentNumber
+      e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        {"e1": {"c1": "90", "c2": $replace(periodStart, "-", ""), "c3": "102"}},
+        {"e1": {"c1": "91", "c2": $replace(periodEnd, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  SG1:
+    forEach: >-
+      [
+        {"qualifier": "MS", "party": parties.reporter},
+        {"qualifier": "MR", "party": parties.recipient},
+        {"qualifier": "SU", "party": parties.supplier},
+        {"qualifier": "BY", "party": parties.buyer}
+      ][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+  SG4:
+    expression: 'currency ? [{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "10"}}}]'
+  SG5:
+    forEach: >-
+      lines{
+        $join([location ? location.gln ?? "no GLN" : "none", periodStart ?? "", periodEnd ?? ""], "/"): {"lines": [$]}
+      }.*
+    note: One group per point of sale and period, in the order they first come.
+    fields:
+      LOC:
+        fields:
+          e1: { expression: '"162"' }
+          e2:
+            fields:
+              c1:
+                expression: >-
+                  $exists(lines[0].location) and $not($exists(lines[0].location.gln))
+                    ? $error("line " & lines[0].lineNumber & " is at a point of sale without a GLN")
+                    : lines[0].location.gln
+              c3: { expression: 'lines[0].location.gln ? "9"' }
+      DTM:
+        expression: >-
+          ($line := lines[0];
+          $exists($line.periodStart) or $exists($line.periodEnd)
+            ? [
+                $line.periodStart
+                  ? {"e1": {"c1": "90", "c2": $replace($line.periodStart, "-", ""), "c3": "102"}},
+                $line.periodEnd
+                  ? {"e1": {"c1": "91", "c2": $replace($line.periodEnd, "-", ""), "c3": "102"}}
+              ])
+      SG7:
+        forEach: lines
+        fields:
+          LIN:
+            fields:
+              e1: { expression: $string($index + 1) }
+              e3:
+                fields:
+                  c1:
+                    expression: >-
+                      $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                        ? product.gtin
+                        : $error("line " & lineNumber & " gives no number of its product")
+                  c2: { expression: 'product.gtin ? "EN"' }
+          PIA:
+            expression: >-
+              ($ids := [
+                product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+                product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+              ];
+              $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
+          IMD:
+            expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
+          MOA:
+            expression: 'salesAmount ? [{"e1": {"c1": "203", "c2": salesAmount}}]'
+          PRI:
+            expression: 'retailPrice ? [{"e1": {"c1": "AAE", "c2": retailPrice, "c4": "RTP"}}]'
+          SG8:
+            expression: >-
+              [
+                {"QTY": {"e1": {"c1": "153", "c2": soldQuantity.value, "c3": soldQuantity.unit}}},
+                returnedQuantity
+                  ? {"QTY": {"e1": {"c1": "61", "c2": returnedQuantity.value, "c3": returnedQuantity.unit}}}
+              ]
+fixtures:
+  - name: a product sold at two stores, at one of them on two days
+    input:
+      documentType: salesReport
+      schemaVersion: 1
+      documentNumber: SLS-0101
+      issueDate: "2030-11-04"
+      periodStart: "2030-10-28"
+      periodEnd: "2030-11-03"
+      currency: EUR
+      parties:
+        reporter: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          location: { gln: "9520000000042" }
+          product: { gtin: "9520000010010" }
+          soldQuantity: { value: "47", unit: PCE }
+          returnedQuantity: { value: "1", unit: PCE }
+          retailPrice: "1.89"
+          salesAmount: "88.83"
+        - lineNumber: 2
+          location: { gln: "9520000000059" }
+          product: { gtin: "9520000010010" }
+          periodStart: "2030-10-28"
+          periodEnd: "2030-10-28"
+          soldQuantity: { value: "12", unit: PCE }
+    expected:
+      BGM: { e1: { c4: SALES REPORT }, e2: SLS-0101, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301104", c3: "102" } }
+        - { e1: { c1: "90", c2: "20301028", c3: "102" } }
+        - { e1: { c1: "91", c2: "20301103", c3: "102" } }
+      SG1:
+        - { NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } } }
+        - { NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } } }
+      SG4: [{ CUX: { e1: { c1: "2", c2: EUR, c3: "10" } } }]
+      SG5:
+        - LOC: { e1: "162", e2: { c1: "9520000000042", c3: "9" } }
+          SG7:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              MOA: [{ e1: { c1: "203", c2: "88.83" } }]
+              PRI: [{ e1: { c1: AAE, c2: "1.89", c4: RTP } }]
+              SG8:
+                - { QTY: { e1: { c1: "153", c2: "47", c3: PCE } } }
+                - { QTY: { e1: { c1: "61", c2: "1", c3: PCE } } }
+        - LOC: { e1: "162", e2: { c1: "9520000000059", c3: "9" } }
+          DTM:
+            - { e1: { c1: "90", c2: "20301028", c3: "102" } }
+            - { e1: { c1: "91", c2: "20301028", c3: "102" } }
+          SG7:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              SG8: [{ QTY: { e1: { c1: "153", c2: "12", c3: PCE } } }]

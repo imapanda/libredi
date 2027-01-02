@@ -1,0 +1,220 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Retailer remittance advices (EDIFACT REMADV D.96A) to canonical remittance advice
+description: >-
+  Reads the REMADV a fictitious retailer sends with a payment and builds the canonical remittance
+  advice: the payment with its date, its total, its means and its reference, then per invoice,
+  debit note or credit note the amount due, the amount paid and what was deducted, with the reason.
+  The retailer sends positive amounts, those of a credit note too: a negative one is refused. The
+  total is copied, not added up. Refused too: an amount in another currency than the payment's or
+  with a qualifier that this mapping does not read, the same one twice for a document, and the
+  amounts of each line of an invoice (DLI).
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: REMADV
+    version: D.96A
+  canonical:
+    documentType: remittanceAdvice
+    schemaVersion: 1
+lookups:
+  documentFunctions:
+    "1": cancellation
+    "5": replacement
+    "9": original
+  documentKinds:
+    "380": invoice
+    "381": creditNote
+    "383": debitNote
+  paymentMeans:
+    "30": creditTransfer
+    "31": directDebit
+    "20": cheque
+    "42": creditTransfer
+  deductionReasons:
+    "39": discount
+    "4": shortDelivery
+    "3": damagedGoods
+    "35": returnedGoods
+    "5": priceDifference
+    "9": invoiceError
+    "33": lateDelivery
+    "11": bankCharges
+    "60": offset
+    ZZZ: other
+fields:
+  documentType:
+    expression: '"remittanceAdvice"'
+  schemaVersion:
+    expression: "1"
+  documentFunction:
+    expression: >-
+      $lookup($lookups.documentFunctions, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      (
+        $unread := DTM.e1[$not(c1 in ["137", "138"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
+  currency:
+    expression: >-
+      (
+        $currency := SG3.CUX.e1[c1 = "2"].c2 ?? $error("the remittance advice gives no currency");
+        $other := ([MOA, SG4.MOA, SG4.SG6.MOA].e1.c3)[$not($ = $currency)];
+        $exists($other)
+          ? $error("an amount is in " & $other[0] & ", and the payment in " & $currency)
+          : $count(SG3) > 1 or $exists([SG3.CUX.e2, SG4.SG5][0])
+            ? $error("the remittance advice gives a second currency, which this mapping does not read")
+            : $currency
+      )
+  parties:
+    fields:
+      payer:
+        fields:
+          gln:
+            expression: >-
+              (
+                $other := (SG1.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG1.NAD[e1 = "PR"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
+      payee:
+        fields:
+          gln: { expression: 'SG1.NAD[e1 = "PE"].e2.c1' }
+  payment:
+    fields:
+      date:
+        expression: >-
+          DTM.e1[c1 = "138"].(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the date of the payment is in format " & c3 & ", and this partner sends 102"))
+          ?? $error("the remittance advice does not give the date of the payment (DTM 138)")
+      amount:
+        expression: >-
+          (
+            $total := MOA.e1[c1 = "12"].c2 ?? $error("the remittance advice does not give its total (MOA 12)");
+            $count(MOA) > 1
+              ? $error("the remittance advice gives another amount than its total, or gives it twice (MOA " & $join(MOA.e1.c1, ", ") & ")")
+              : $substring($total, 0, 1) = "-"
+                ? $error("the total of the remittance advice is negative")
+                : $total
+          )
+      method:
+        expression: >-
+          PAI.e1.c3
+            ? $lookup($lookups.paymentMeans, PAI.e1.c3) ?? $error("unknown means of payment " & PAI.e1.c3)
+        specRef:
+          source: UN/EDIFACT D.96A
+          location: Data element 4461, payment means
+      reference: { expression: 'RFF.e1[c1 = "PQ"].c2' }
+      payeeIban: { expression: 'FII[e1 = "PE"].e2.c1' }
+  notes:
+    expression: 'FTX.$join(e4.*, " ")[]'
+  lines:
+    forEach: SG4
+    fields:
+      lineNumber: { expression: $index + 1 }
+      document:
+        fields:
+          kind:
+            expression: >-
+              $lookup($lookups.documentKinds, DOC.e1.c1) ?? $error("unknown kind of document " & DOC.e1.c1)
+          number: { expression: DOC.e2.c1 }
+          date:
+            expression: >-
+              DTM.e1.(c1 = "171" and c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the date of a document is given as DTM " & c1 & " in format " & c3 & ", and this partner sends 171 in 102"))
+      dueAmount: { expression: 'MOA.e1[c1 = "9"].c2' }
+      paidAmount:
+        expression: >-
+          (
+            $of := "the document " & DOC.e2.c1;
+            $unread := MOA.e1[$not(c1 in ["9", "12"])];
+            $exists($unread)
+              ? $error($of & " gives an amount that this mapping does not read: MOA " & $unread[0].c1)
+              : $count($distinct(MOA.e1.c1)) < $count(MOA)
+                ? $error($of & " gives the same amount more than once")
+                : "-" in [MOA, SG6.MOA].e1.$substring(c2, 0, 1)
+                  ? $error($of & " has a negative amount: its kind says which way it goes")
+                  : $exists(SG8)
+                    ? $error($of & " gives amounts line by line (DLI), which this mapping does not read")
+                    : MOA.e1[c1 = "12"].c2 ?? $error($of & " has no amount paid (MOA 12)")
+          )
+      deductions:
+        forEach: SG6
+        fields:
+          reason:
+            expression: >-
+              $lookup($lookups.deductionReasons, AJT.e1)
+              ?? $error("unknown reason of a deduction " & AJT.e1)
+            specRef:
+              source: UN/EDIFACT D.96A
+              location: Data element 4465, adjustment reason
+          amount:
+            expression: >-
+              MOA.e1[c1 = "165"].c2 ?? $error("a deduction gives no amount (MOA 165)")
+          note: { expression: 'FTX.$join(e4.*, " ")' }
+fixtures:
+  - name: an invoice paid less a deduction, and a credit note
+    input:
+      BGM: { e1: { c1: "481" }, e2: REM-0001, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301124", c3: "102" } }
+        - { e1: { c1: "138", c2: "20301125", c3: "102" } }
+      RFF: [{ e1: { c1: PQ, c2: PAY-2030-0001 } }]
+      PAI: { e1: { c3: "30" } }
+      SG1:
+        - NAD: { e1: PR, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: PE, e2: { c1: "9520000000035", c3: "9" } }
+      SG3:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "11" } }
+      SG4:
+        - DOC: { e1: { c1: "380" }, e2: { c1: INV-2030-0001 } }
+          MOA:
+            - { e1: { c1: "9", c2: "162.36" } }
+            - { e1: { c1: "12", c2: "150.36" } }
+          DTM: [{ e1: { c1: "171", c2: "20301025", c3: "102" } }]
+          SG6:
+            - AJT: { e1: "3" }
+              MOA: { e1: { c1: "165", c2: "12.00" } }
+              FTX: [{ e1: AAI, e4: { c1: ONE CARTON CRUSHED } }]
+        - DOC: { e1: { c1: "381" }, e2: { c1: CN-2030-0001 } }
+          MOA: [{ e1: { c1: "12", c2: "14.40" } }]
+      UNS: { e1: S }
+      MOA: [{ e1: { c1: "12", c2: "135.96" } }]
+    expected:
+      documentType: remittanceAdvice
+      schemaVersion: 1
+      documentFunction: original
+      documentNumber: REM-0001
+      issueDate: "2030-11-24"
+      currency: EUR
+      parties: { payer: { gln: "9520000000011" }, payee: { gln: "9520000000035" } }
+      payment:
+        date: "2030-11-25"
+        amount: "135.96"
+        method: creditTransfer
+        reference: PAY-2030-0001
+      lines:
+        - lineNumber: 1
+          document: { kind: invoice, number: INV-2030-0001, date: "2030-10-25" }
+          dueAmount: "162.36"
+          paidAmount: "150.36"
+          deductions: [{ reason: damagedGoods, amount: "12.00", note: ONE CARTON CRUSHED }]
+        - lineNumber: 2
+          document: { kind: creditNote, number: CN-2030-0001 }
+          paidAmount: "14.40"

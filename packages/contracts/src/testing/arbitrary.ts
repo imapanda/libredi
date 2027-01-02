@@ -252,11 +252,39 @@ function consistent(change: Json): Json {
   };
 }
 
+/** A list whose lines say what happens to them when it is one of changes, and only then. */
+const listed =
+  (kind: "catalogueKind" | "listKind") =>
+  (document: Json): Json => ({
+    ...document,
+    lines: (document["lines"] as Json[]).map(({ action, ...line }) =>
+      document[kind] === "changes" ? { ...line, action: action ?? "unchanged" } : line,
+    ),
+  });
+
+/** A sales report that says its currency as soon as a line has a price or an amount. */
+const priced = (report: Json): Json =>
+  (report["lines"] as Json[]).some((line) => "retailPrice" in line || "salesAmount" in line)
+    ? { currency: "EUR", ...report }
+    : report;
+
+/** A transport instruction that names who pays the carrier when that is a third party, and only then. */
+function charged(instruction: Json): Json {
+  const { freightPayer, ...parties } = instruction["parties"] as Json;
+  if (instruction["chargesPaidBy"] !== "thirdParty") return { ...instruction, parties };
+  const payer = freightPayer ?? { name: "PAYER" };
+  return { ...instruction, parties: { ...parties, freightPayer: payer } };
+}
+
 /** What makes true, for a type, what its schema says with a condition or cannot say. */
 const MADE_TRUE: { readonly [documentType: string]: (document: Json) => Json } = {
   despatchAdvice: packed,
   receivingAdvice: received,
   orderChange: consistent,
+  priceCatalogue: listed("catalogueKind"),
+  partyInformation: listed("listKind"),
+  salesReport: priced,
+  transportInstruction: charged,
 };
 
 /** Valid canonical documents of a type, at random. */

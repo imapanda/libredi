@@ -1,0 +1,141 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP locations (CSV) to canonical party information
+description: >-
+  Reads the rows of one list of locations of the ERP, one per company or location and role, and
+  builds the canonical party information. The lines are numbered in the order of the rows. Refused:
+  a row of a list of changes without its action, a code this file does not define, and rows that do
+  not agree on the kind, the date or the parties of the list.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: locations
+    version: "1"
+  canonical:
+    documentType: partyInformation
+    schemaVersion: 1
+lookups:
+  kinds:
+    FULL: full
+    CHANGES: changes
+  actions:
+    ADD: added
+    CHG: changed
+    DEL: removed
+    NOP: unchanged
+  roles:
+    BUYER: buyer
+    SUPPLIER: supplier
+    SHIP_TO: shipTo
+    SHIP_FROM: shipFrom
+    INVOICEE: invoicee
+    PAYER: payer
+    PAYEE: payee
+    HEAD_OFFICE: headOffice
+    WAREHOUSE: warehouse
+    STORE: pointOfSale
+  purposes:
+    ORDERS: orders
+    DELIVERIES: deliveries
+    INVOICES: invoices
+    PAYMENTS: payments
+    EDI: edi
+    OTHER: other
+fields:
+  documentType:
+    expression: '"partyInformation"'
+  schemaVersion:
+    expression: "1"
+  listKind:
+    expression: >-
+      $lookup($lookups.kinds, rows[0].kind) ?? $error("unknown kind of list " & rows[0].kind)
+  documentNumber:
+    expression: >-
+      $count($distinct(rows.$join([kind, issue_date, sender_gln, recipient_gln], " "))) > 1
+        ? $error("the rows of list " & rows[0].list_number & " do not agree on its kind, its date or its parties")
+        : rows[0].list_number
+  issueDate:
+    expression: rows[0].issue_date
+  parties:
+    fields:
+      sender:
+        fields:
+          gln: { expression: 'rows[0].sender_gln' }
+      recipient:
+        fields:
+          gln: { expression: 'rows[0].recipient_gln' }
+  lines:
+    forEach: rows
+    fields:
+      lineNumber: { expression: $index + 1 }
+      action:
+        expression: >-
+          kind = "CHANGES"
+            ? $lookup($lookups.actions, action) ?? $error(gln & " is in a list of changes and has no action, or an unknown one: " & action)
+            : action ? $error(gln & " has an action, and is in a full list")
+      role:
+        expression: '$lookup($lookups.roles, role) ?? $error("unknown role " & role & " of " & gln)'
+      party:
+        fields:
+          gln: { expression: gln }
+          name: { expression: name }
+          address:
+            fields:
+              street: { expression: street }
+              city: { expression: city }
+              postalCode: { expression: postal_code }
+              country: { expression: country }
+          identifiers:
+            expression: >-
+              $exists(vat) or $exists(registration)
+                ? [
+                    vat ? {"scheme": "vat", "value": vat},
+                    registration ? {"scheme": "siret", "value": registration}
+                  ]
+      validFrom: { expression: valid_from }
+      validTo: { expression: valid_to }
+      contacts:
+        forEach: '$exists([contact_purpose, contact_name, phone, email][0]) ? $'
+        fields:
+          purpose:
+            expression: >-
+              contact_purpose
+                ? $lookup($lookups.purposes, contact_purpose) ?? $error("unknown purpose of a contact " & contact_purpose)
+          name: { expression: contact_name }
+          phone: { expression: phone }
+          email: { expression: email }
+fixtures:
+  - name: a buyer with its numbers and its contact
+    input:
+      rows:
+        - list_number: PIN-0101
+          issue_date: "2030-10-01"
+          kind: FULL
+          sender_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          role: BUYER
+          gln: "9520000000011"
+          name: SAMPLE RETAIL SA
+          city: EXEMPLEVILLE
+          country: FR
+          vat: FR00000000000
+          contact_purpose: ORDERS
+          email: orders@example.invalid
+    expected:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: full
+      documentNumber: PIN-0101
+      issueDate: "2030-10-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          role: buyer
+          party:
+            gln: "9520000000011"
+            name: SAMPLE RETAIL SA
+            address: { city: EXEMPLEVILLE, country: FR }
+            identifiers: [{ scheme: vat, value: FR00000000000 }]
+          contacts: [{ purpose: orders, email: orders@example.invalid }]

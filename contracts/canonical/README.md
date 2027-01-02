@@ -13,6 +13,12 @@ meet directly and a new partner or a new ERP format costs one mapping, not one p
 | Despatch advice | [`despatch-advice.schema.json`](v1/despatch-advice.schema.json) | [`despatch-advice.json`](v1/examples/despatch-advice.json) | Despatched lines and, optionally, the nested logistic units with their SSCC, contents and batch numbers |
 | Receiving advice | [`receiving-advice.schema.json`](v1/receiving-advice.schema.json) | [`receiving-advice.json`](v1/examples/receiving-advice.json) | What was received and accepted per line, and the reason of each difference with what was announced |
 | Order change | [`order-change.schema.json`](v1/order-change.schema.json) | [`order-change.json`](v1/examples/order-change.json) | The lines added, changed or cancelled in an order, with their values after the change; or the whole order again, or its cancellation |
+| Price catalogue | [`price-catalogue.schema.json`](v1/price-catalogue.schema.json) | [`price-catalogue.json`](v1/examples/price-catalogue.json) | Products with their prices (net, gross, by quantity, promotional, suggested to the consumer), validity, ordering conditions, weights and tax; whole, or what changes |
+| Inventory report | [`inventory-report.schema.json`](v1/inventory-report.schema.json) | [`inventory-report.json`](v1/examples/inventory-report.json) | The stock per product and location: on hand, available, reserved, in transit, on order..., with batches and expiry dates |
+| Sales report | [`sales-report.schema.json`](v1/sales-report.schema.json) | [`sales-report.json`](v1/examples/sales-report.json) | What was sold and returned over a period, per point of sale and product, with the price and the amount |
+| Remittance advice | [`remittance-advice.schema.json`](v1/remittance-advice.schema.json) | [`remittance-advice.json`](v1/examples/remittance-advice.json) | A payment, the invoices and credit notes it settles, and what was deducted from each with the reason |
+| Party information | [`party-information.schema.json`](v1/party-information.schema.json) | [`party-information.json`](v1/examples/party-information.json) | Companies and locations by role, with their address, numbers, contacts and validity; whole, or what changes |
+| Transport instruction | [`transport-instruction.schema.json`](v1/transport-instruction.schema.json) | [`transport-instruction.json`](v1/examples/transport-instruction.json) | What a carrier is asked to move: where and when to collect and deliver, who pays, the packages with their weight, volume and SSCC |
 | Invoice and credit note | [`invoice.schema.json`](v1/invoice.schema.json) | [`invoice.json`](v1/examples/invoice.json) | Lines, discounts and charges, tax per category and rate, totals, payment terms; optionally, what is invoiced (goods, services or both) and whether the supplier opted for the VAT on debits, the total tax in a second currency and the rounding of the amount due |
 
 [`common.schema.json`](v1/common.schema.json) holds what they share: party, address,
@@ -30,7 +36,7 @@ SSCC. Everything in them is fictitious.
   them as numbers (`"5.5"` and `"5.50"` are the same rate). They have at most 32 characters, and
   every decimal given is kept: nothing is rounded. Prices, rates and the amounts of
   discounts and charges cannot be negative. A credit note keeps positive amounts:
-  `invoiceKind` says which way they go.
+  `invoiceKind` says which way they go, as `document.kind` does in a remittance advice.
 - **Dates** are `YYYY-MM-DD`. Where a time can matter (`issueDate`, `despatchDate`,
   `estimatedDeliveryDate`, `receivedDate`) a date-time with a UTC offset is also accepted: a
   mapping adds the offset of the partner when its message has none.
@@ -43,10 +49,13 @@ SSCC. Everything in them is fictitious.
   matter to the logic, such as the response status or the tax category, are Libredi's own small
   enumerations, which a mapping fills from the partner's codes with a lookup table.
 - **Parties** are named by role (`buyer`, `supplier`, `shipTo`, ...), each with a GLN, a name,
-  an address and extra identifiers such as `vat` or `siret`.
-- **Function.** An order, an order response, a despatch advice or a receiving advice may say it
-  replaces an earlier document of the same number or cancels it (`documentFunction`); absent means
-  original. An order change says what it does to its order instead (`changeKind`).
+  an address and extra identifiers such as `vat` or `siret`. A report names who reports and who is
+  told (`reporter`, `recipient`), since either side of a trade may send one.
+- **Function.** An order, an order response, a despatch advice, a receiving advice, a remittance
+  advice, an inventory report or a sales report may say it replaces an earlier document of the same
+  number or cancels it (`documentFunction`); absent means original. An order change says what it
+  does to its order instead (`changeKind`); a price catalogue and party information whether they are
+  whole (`catalogueKind`, `listKind`).
 - **Resolving `$ref`.** Schemas refer to each other by relative path, and their `$id` is a
   name, not an address to fetch. A validator must load every file of `v1/` from disk (or from
   the release) and never resolve a reference over the network.
@@ -180,9 +189,9 @@ cannot drift from the schemas. Go types come with the generated clients of issue
 3. Add its variants to `canonical.test.ts`, and regenerate: the types (above), then the validator
    of the console (`pnpm --filter @libredi/web generate`).
 4. Add a reference flow each way to [`examples/flows`](../../examples/README.md), and the message
-   type to the tests of `packages/cli/src/reference-messages.test.ts`, to the
-   [mapping reference](../../docs/mapping-reference.md#message-types) and to the names the console
-   shows (`services/web/src/features/message-types`).
+   type to the tests `reference-messages`, `reference-losses` and `reference-scale` of
+   `packages/cli/src`, to the [mapping reference](../../docs/mapping-reference.md#message-types) and
+   to the names the console shows (`services/web/src/features/message-types`).
 
 ## Changing a schema
 

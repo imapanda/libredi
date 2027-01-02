@@ -24,11 +24,23 @@ The partners, companies, products and numbers are fictitious, like the
 | [`csv-to-recadv`](flows/csv-to-recadv) | outbound | CSV of the goods received → ERP mapping → canonical receiving advice → partner mapping → RECADV D.96A, the message that `recadv-to-csv` reads |
 | [`ordchg-to-csv`](flows/ordchg-to-csv) | inbound | ORDCHG D.96A of a distributor → partner mapping → canonical order change → ERP mapping → CSV of the order changes (the lines added, changed or cancelled, or the whole order cancelled) |
 | [`csv-to-ordchg`](flows/csv-to-ordchg) | outbound | CSV of the order changes of a buyer's ERP → ERP mapping → canonical order change → partner mapping → ORDCHG D.96A, the message that `ordchg-to-csv` reads |
+| [`pricat-to-csv`](flows/pricat-to-csv) | inbound | PRICAT D.96A of a supplier → partner mapping → canonical price catalogue → ERP mapping → CSV of the supplier prices (products, and their net, gross, promotional and retail prices) |
+| [`csv-to-pricat`](flows/csv-to-pricat) | outbound | CSV of the price lists of the ERP → ERP mapping → canonical price catalogue → partner mapping → PRICAT D.96A, the message that `pricat-to-csv` reads |
+| [`invrpt-to-csv`](flows/invrpt-to-csv) | inbound | INVRPT D.96A of a retailer → partner mapping → canonical inventory report → ERP mapping → CSV of the partner stock (a row per product, location and state of the stock) |
+| [`csv-to-invrpt`](flows/csv-to-invrpt) | outbound | CSV of the stock of the ERP → ERP mapping → canonical inventory report → partner mapping → INVRPT D.96A, the message that `invrpt-to-csv` reads |
+| [`slsrpt-to-csv`](flows/slsrpt-to-csv) | inbound | SLSRPT D.96A of a retailer → partner mapping → canonical sales report → ERP mapping → CSV of the partner sales (a row per product and point of sale) |
+| [`csv-to-slsrpt`](flows/csv-to-slsrpt) | outbound | CSV of the sales of the ERP → ERP mapping → canonical sales report → partner mapping → SLSRPT D.96A, the message that `slsrpt-to-csv` reads |
+| [`remadv-to-csv`](flows/remadv-to-csv) | inbound | REMADV D.96A of a retailer → partner mapping → canonical remittance advice → ERP mapping → CSV of the customer payments (a payment, the documents it settles, the deductions) |
+| [`csv-to-remadv`](flows/csv-to-remadv) | outbound | CSV of the supplier payments of the ERP → ERP mapping → canonical remittance advice → partner mapping → REMADV D.96A, the message that `remadv-to-csv` reads |
+| [`partin-to-csv`](flows/partin-to-csv) | inbound | PARTIN D.96A of a retailer → partner mapping → canonical party information → ERP mapping → CSV of the partner locations (a row per company or location and role) |
+| [`csv-to-partin`](flows/csv-to-partin) | outbound | CSV of the locations of the ERP → ERP mapping → canonical party information → partner mapping → PARTIN D.96A, the message that `partin-to-csv` reads |
+| [`iftmin-to-csv`](flows/iftmin-to-csv) | inbound | IFTMIN D.96A of a shipper → partner mapping → canonical transport instruction → ERP mapping → CSV of the transport orders of a carrier (a header, its parties with their addresses, references, notes, goods and SSCC) |
+| [`csv-to-iftmin`](flows/csv-to-iftmin) | outbound | CSV of the shipments of the ERP → ERP mapping → canonical transport instruction → partner mapping → IFTMIN D.96A, the message that `iftmin-to-csv` reads |
 
-RECADV and ORDCHG have both directions with one layout of the ERP file, so a file that goes out
-and comes back is the same, byte for byte: `packages/cli/src/reference-messages.test.ts` checks it,
-with what each message is refused for. The
-[mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
+From RECADV on, each message has both directions with one layout of the ERP file, so a file that
+goes out and comes back is the same, byte for byte:
+`packages/cli/src/reference-messages.test.ts` checks it, with what each message is refused for.
+The [mapping reference](../docs/mapping-reference.md#message-types) says what each mapping reads.
 
 **A flow stops at what it would get wrong.** A file of the partner or of the ERP that says
 something the other side has no place for (a cancellation, free goods on an order, a price for a

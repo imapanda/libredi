@@ -1,0 +1,249 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP shipments (CSV) to canonical transport instruction
+description: >-
+  Reads one shipment of the ERP's shipments file (its H row, then its A, R, N, L and S rows) and
+  builds the canonical transport instruction. Weights and volumes are copied as the ERP computed
+  them. Refused: an S row whose line is not in the shipment, a line number given twice, a party
+  that is given twice, in an unknown role or with neither a GLN nor a name, a shipment without its
+  consignor, its carrier or its consignee, an SSCC given twice, and a number of packages that is not
+  that of the lines.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: shipments
+    version: "1"
+  canonical:
+    documentType: transportInstruction
+    schemaVersion: 1
+lookups:
+  services:
+    STANDARD: standard
+    EXPRESS: express
+  payers:
+    CONSIGNOR: consignor
+    CONSIGNEE: consignee
+    THIRD_PARTY: thirdParty
+  kinds:
+    ORDER: order
+    DESPATCH: despatchAdvice
+    CONTRACT: contract
+  packageTypes:
+    PALLET: pallet
+    CARTON: carton
+    CONTAINER: container
+fields:
+  documentType:
+    expression: '"transportInstruction"'
+  schemaVersion:
+    expression: "1"
+  documentNumber:
+    expression: >-
+      (
+        $of := "shipment " & header.transportNumber;
+        $known := lines{$string(line): true};
+        $lost := packages[$not($exists($lookup($known, $string(line))))];
+        $exists($lost)
+          ? $error($of & " has an S row for line " & $lost[0].line & ", which has no L row")
+          : $count($keys($known)) < $count(lines)
+            ? $error($of & " has two L rows with the same line number")
+            : $count($distinct(packages.sscc)) < $count(packages)
+              ? $error($of & " has the same SSCC on two S rows")
+              : $sum(lines.packages) != header.packages
+                ? $error($of & " is of " & header.packages & " packages, and its lines have " & $sum(lines.packages))
+                : header.transportNumber
+      )
+  issueDate: { expression: header.issueDate }
+  pickupDate: { expression: header.pickupDate }
+  deliveryDate: { expression: header.deliveryDate }
+  serviceLevel:
+    expression: >-
+      header.service
+        ? $lookup($lookups.services, header.service) ?? $error("unknown service " & header.service)
+  chargesPaidBy:
+    expression: >-
+      header.chargesPaidBy
+        ? $lookup($lookups.payers, header.chargesPaidBy) ?? $error("unknown payer of the charges " & header.chargesPaidBy)
+  parties:
+    fields:
+      consignor:
+        fields:
+          gln:
+            expression: >-
+              (
+                $of := "shipment " & header.transportNumber;
+                $count($distinct(parties.role)) < $count(parties)
+                  ? $error($of & " has two A rows with the same role")
+                  : $exists(parties[$not(role in ["CONSIGNOR", "CARRIER", "CONSIGNEE", "SHIP_FROM", "SHIP_TO", "FREIGHT_PAYER"])])
+                    ? $error($of & " has an A row with an unknown role")
+                    : $exists(parties[$not($exists([gln, name][0]))])
+                      ? $error($of & " has an A row with neither a GLN nor a name")
+                      : $count(parties[role in ["CONSIGNOR", "CARRIER", "CONSIGNEE"]]) < 3
+                        ? $error($of & " needs an A row for its consignor, its carrier and its consignee")
+                        : parties[role = "CONSIGNOR"].gln
+              )
+            note: All the parties are checked here, once.
+          name: { expression: 'parties[role = "CONSIGNOR"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "CONSIGNOR"].street' }
+              city: { expression: 'parties[role = "CONSIGNOR"].city' }
+              postalCode: { expression: 'parties[role = "CONSIGNOR"].postalCode' }
+              country: { expression: 'parties[role = "CONSIGNOR"].country' }
+      carrier:
+        fields:
+          gln: { expression: 'parties[role = "CARRIER"].gln' }
+          name: { expression: 'parties[role = "CARRIER"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "CARRIER"].street' }
+              city: { expression: 'parties[role = "CARRIER"].city' }
+              postalCode: { expression: 'parties[role = "CARRIER"].postalCode' }
+              country: { expression: 'parties[role = "CARRIER"].country' }
+      consignee:
+        fields:
+          gln: { expression: 'parties[role = "CONSIGNEE"].gln' }
+          name: { expression: 'parties[role = "CONSIGNEE"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "CONSIGNEE"].street' }
+              city: { expression: 'parties[role = "CONSIGNEE"].city' }
+              postalCode: { expression: 'parties[role = "CONSIGNEE"].postalCode' }
+              country: { expression: 'parties[role = "CONSIGNEE"].country' }
+      shipFrom:
+        fields:
+          gln: { expression: 'parties[role = "SHIP_FROM"].gln' }
+          name: { expression: 'parties[role = "SHIP_FROM"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "SHIP_FROM"].street' }
+              city: { expression: 'parties[role = "SHIP_FROM"].city' }
+              postalCode: { expression: 'parties[role = "SHIP_FROM"].postalCode' }
+              country: { expression: 'parties[role = "SHIP_FROM"].country' }
+      shipTo:
+        fields:
+          gln: { expression: 'parties[role = "SHIP_TO"].gln' }
+          name: { expression: 'parties[role = "SHIP_TO"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "SHIP_TO"].street' }
+              city: { expression: 'parties[role = "SHIP_TO"].city' }
+              postalCode: { expression: 'parties[role = "SHIP_TO"].postalCode' }
+              country: { expression: 'parties[role = "SHIP_TO"].country' }
+      freightPayer:
+        fields:
+          gln: { expression: 'parties[role = "FREIGHT_PAYER"].gln' }
+          name: { expression: 'parties[role = "FREIGHT_PAYER"].name' }
+          address:
+            fields:
+              street: { expression: 'parties[role = "FREIGHT_PAYER"].street' }
+              city: { expression: 'parties[role = "FREIGHT_PAYER"].city' }
+              postalCode: { expression: 'parties[role = "FREIGHT_PAYER"].postalCode' }
+              country: { expression: 'parties[role = "FREIGHT_PAYER"].country' }
+  deliveryContact:
+    fields:
+      name: { expression: header.contact }
+      phone: { expression: header.phone }
+      email: { expression: header.email }
+  references:
+    forEach: references
+    fields:
+      type:
+        expression: '$lookup($lookups.kinds, kind) ?? $error("unknown reference kind " & kind)'
+      value: { expression: number }
+  notes:
+    expression: notes.text[]
+  lines:
+    forEach: >-
+      ($byLine := packages{$string(line): [$]};
+      lines.{"row": $, "packages": $lookup($byLine, $string(line))})
+    note: An L row with its S rows, found by the number of the line.
+    fields:
+      lineNumber: { expression: row.line }
+      packageCount: { expression: row.packages }
+      packageType:
+        expression: >-
+          $lookup($lookups.packageTypes, row.packageType)
+          ?? $error("line " & row.line & ": unknown type of package " & row.packageType)
+      description: { expression: row.goods }
+      grossWeight:
+        fields:
+          value: { expression: row.grossWeight }
+          unit: { expression: 'row.grossWeight ? "KGM"' }
+      volume:
+        fields:
+          value: { expression: row.volume }
+          unit: { expression: 'row.volume ? "MTQ"' }
+      sscc:
+        expression: >-
+          $count(packages) > row.packages
+            ? $error("line " & row.line & " has more S rows than packages")
+            : packages.sscc[]
+  totals:
+    fields:
+      packageCount: { expression: header.packages }
+      grossWeight:
+        fields:
+          value: { expression: header.grossWeight }
+          unit: { expression: 'header.grossWeight ? "KGM"' }
+      volume:
+        fields:
+          value: { expression: header.volume }
+          unit: { expression: 'header.volume ? "MTQ"' }
+fixtures:
+  - name: a pallet to a depot
+    input:
+      header:
+        transportNumber: TRA-0101
+        issueDate: "2030-10-20"
+        deliveryDate: "2030-10-22"
+        service: STANDARD
+        chargesPaidBy: CONSIGNOR
+        phone: "0100000000"
+        packages: 1
+        grossWeight: "206.3"
+      parties:
+        - { role: CONSIGNOR, gln: "9520000000035" }
+        - { role: CARRIER, gln: "9520000000080" }
+        - { role: CONSIGNEE, gln: "9520000000011" }
+        - role: SHIP_TO
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          street: 2 RUE FICTIVE
+          postalCode: "00000"
+          city: EXEMPLEVILLE
+          country: FR
+      references: [{ kind: DESPATCH, number: DES-0001 }]
+      notes: [{ text: TAIL LIFT NEEDED }]
+      lines:
+        - { line: 1, packages: 1, packageType: PALLET, goods: SAMPLE BISCUITS, grossWeight: "206.3" }
+      packages: [{ line: 1, sscc: "395200000000000012" }]
+    expected:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0101
+      issueDate: "2030-10-20"
+      deliveryDate: "2030-10-22"
+      serviceLevel: standard
+      chargesPaidBy: consignor
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        shipTo:
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          address: { street: 2 RUE FICTIVE, city: EXEMPLEVILLE, postalCode: "00000", country: FR }
+      deliveryContact: { phone: "0100000000" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      notes: [TAIL LIFT NEEDED]
+      lines:
+        - lineNumber: 1
+          packageCount: 1
+          packageType: pallet
+          description: SAMPLE BISCUITS
+          grossWeight: { value: "206.3", unit: KGM }
+          sscc: ["395200000000000012"]
+      totals: { packageCount: 1, grossWeight: { value: "206.3", unit: KGM } }

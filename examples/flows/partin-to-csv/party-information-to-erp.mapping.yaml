@@ -1,0 +1,148 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical party information to the partner locations file of the ERP
+description: >-
+  Turns canonical party information into what the ERP of the recipient imports: one row per company
+  or location and role. Refused, as this file has no place for it: notes, references, a parent
+  company, a second contact, a location without its GLN, and a number that is neither the VAT nor
+  the registration number.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: partner-locations
+    version: "1"
+  canonical:
+    documentType: partyInformation
+    schemaVersion: 1
+lookups:
+  kinds:
+    full: FULL
+    changes: CHANGES
+  actions:
+    added: ADD
+    changed: CHG
+    removed: DEL
+    unchanged: NOP
+  roles:
+    buyer: BUYER
+    supplier: SUPPLIER
+    shipTo: SHIP_TO
+    shipFrom: SHIP_FROM
+    invoicee: INVOICEE
+    payer: PAYER
+    payee: PAYEE
+    headOffice: HEAD_OFFICE
+    warehouse: WAREHOUSE
+    pointOfSale: STORE
+  purposes:
+    orders: ORDERS
+    deliveries: DELIVERIES
+    invoices: INVOICES
+    payments: PAYMENTS
+    edi: EDI
+    other: OTHER
+fields:
+  rows:
+    forEach: >-
+      $exists([notes, references][0])
+        ? $error("list " & documentNumber & " has notes or references, which this file has no column for")
+        : lines
+    fields:
+      list_number:
+        expression: >-
+          $exists([notes, parentGln][0])
+            ? $error("list " & $root.documentNumber & ", line " & lineNumber & ": notes or a parent company, which this file has no column for")
+            : $count(contacts) > 1
+              ? $error("list " & $root.documentNumber & ", line " & lineNumber & " has several contacts, and this file has room for one")
+              : $root.documentNumber
+      issue_date: { expression: "$substring($root.issueDate, 0, 10)" }
+      kind: { expression: "$lookup($lookups.kinds, $root.listKind)" }
+      sender_gln: { expression: $root.parties.sender.gln }
+      recipient_gln: { expression: $root.parties.recipient.gln }
+      action: { expression: 'action ? $lookup($lookups.actions, action)' }
+      role:
+        expression: >-
+          $lookup($lookups.roles, role)
+          ?? $error("line " & lineNumber & ": this file has no code for the role " & role)
+      gln: { expression: party.gln }
+      name: { expression: party.name }
+      street: { expression: party.address.street }
+      postal_code: { expression: party.address.postalCode }
+      city: { expression: party.address.city }
+      country: { expression: party.address.country }
+      vat:
+        expression: >-
+          ($other := party.identifiers[$not(scheme in ["vat", "siret"])];
+          $exists($other)
+            ? $error("line " & lineNumber & " gives a number this file has no column for: " & $other[0].scheme)
+            : party.identifiers[scheme = "vat"].value)
+      registration: { expression: 'party.identifiers[scheme = "siret"].value' }
+      valid_from: { expression: validFrom }
+      valid_to: { expression: validTo }
+      contact_purpose: { expression: 'contacts[0].purpose ? $lookup($lookups.purposes, contacts[0].purpose)' }
+      contact_name: { expression: 'contacts[0].name' }
+      phone: { expression: 'contacts[0].phone' }
+      email: { expression: 'contacts[0].email' }
+fixtures:
+  - name: a depot added, with its contact
+    input:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: changes
+      documentNumber: PIN-0003
+      issueDate: "2030-10-01"
+      parties:
+        sender: { gln: "9520000000011" }
+        recipient: { gln: "9520000000035" }
+      lines:
+        - lineNumber: 1
+          action: added
+          role: shipTo
+          party:
+            gln: "9520000000028"
+            name: SAMPLE DEPOT NORD
+            address: { street: 2 RUE FICTIVE, city: EXEMPLEVILLE, postalCode: "00000", country: FR }
+            identifiers: [{ scheme: vat, value: FR00000000000 }]
+          contacts: [{ purpose: deliveries, name: DOCK 7 }]
+    expected:
+      rows:
+        - list_number: PIN-0003
+          issue_date: "2030-10-01"
+          kind: CHANGES
+          sender_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          action: ADD
+          role: SHIP_TO
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          street: "2 RUE FICTIVE"
+          postal_code: "00000"
+          city: EXEMPLEVILLE
+          country: FR
+          vat: FR00000000000
+          contact_purpose: DELIVERIES
+          contact_name: DOCK 7
+  - name: a full list of one buyer
+    input:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: full
+      documentNumber: PIN-0001
+      issueDate: "2030-10-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          role: buyer
+          party: { gln: "9520000000011", name: SAMPLE RETAIL SA }
+    expected:
+      rows:
+        - list_number: PIN-0001
+          issue_date: "2030-10-01"
+          kind: FULL
+          sender_gln: "9520000000011"
+          recipient_gln: "9520000000035"
+          role: BUYER
+          gln: "9520000000011"
+          name: SAMPLE RETAIL SA

@@ -1,0 +1,224 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Retailer locations (EDIFACT PARTIN D.96A) to canonical party information
+description: >-
+  Reads the PARTIN a fictitious retailer sends about its companies and locations and builds the
+  canonical party information: each in one role, with its name, its address, its VAT and
+  registration numbers, its validity and its contacts. A message that adds, changes or removes
+  locations says so once, for all of them: each line gets that action. A name or a street on
+  several lines becomes one, with a space between. Refused: a role or a purpose of a contact that
+  is not in the lookup tables, an address in free text, and a date that is not one of the validity.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: PARTIN
+    version: D.96A
+  canonical:
+    documentType: partyInformation
+    schemaVersion: 1
+lookups:
+  listKinds:
+    "2": changes
+    "3": changes
+    "4": changes
+    "5": full
+    "9": full
+  actions:
+    "2": added
+    "3": removed
+    "4": changed
+  roles:
+    BY: buyer
+    SU: supplier
+    DP: shipTo
+    SF: shipFrom
+    IV: invoicee
+    PR: payer
+    PE: payee
+    CO: headOffice
+    WH: warehouse
+    SN: pointOfSale
+  identifierSchemes:
+    VA: vat
+    XA: siret
+  contactPurposes:
+    OC: orders
+    DL: deliveries
+    AP: invoices
+    AR: payments
+    IC: edi
+fields:
+  documentType:
+    expression: '"partyInformation"'
+  schemaVersion:
+    expression: "1"
+  listKind:
+    expression: >-
+      $lookup($lookups.listKinds, BGM.e3) ?? $error("unknown message function " & BGM.e3)
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1225, message function (2 addition, 3 deletion, 4 change, 5 replace, 9 original)
+  documentNumber:
+    expression: BGM.e2
+  issueDate:
+    expression: >-
+      (
+        $unread := DTM.e1[$not(c1 in ["137"])];
+        $exists($unread)
+          ? $error("the message gives a date that this mapping does not read: DTM " & $unread[0].c1)
+          : $count($distinct(DTM.e1.c1)) < $count(DTM)
+            ? $error("the message gives the same date more than once")
+            : DTM.e1[c1 = "137"].(c3 = "102"
+              ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+              : $error("the date of the message is in format " & c3 & ", and this partner sends 102"))
+      )
+    note: All the dates of the header are checked here, once.
+  parties:
+    fields:
+      sender:
+        fields:
+          gln:
+            expression: >-
+              (
+                $other := (SG2.NAD)[$exists(e2) and $not(e2.c3 = "9")];
+                $exists($other)
+                  ? $error("the party " & $other[0].e1 & " is known by " & $other[0].e2.c1 & ", which is not a GLN (its agency is " & ($other[0].e2.c3 ?? "not given") & ", and not 9)")
+                  : SG2.NAD[e1 = "MS"].e2.c1
+              )
+            note: The numbers of all the parties are checked here, once.
+      recipient:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "MR"].e2.c1' }
+  notes:
+    expression: 'FTX.$join(e4.*, " ")[]'
+  lines:
+    forEach: SG4
+    fields:
+      lineNumber: { expression: $index + 1 }
+      action: { expression: "$lookup($lookups.actions, $root.BGM.e3)" }
+      role:
+        expression: '$lookup($lookups.roles, NAD.e1) ?? $error("unknown role of a party " & NAD.e1)'
+      party:
+        fields:
+          gln:
+            expression: >-
+              NAD.e2.c3 = "9"
+                ? NAD.e2.c1
+                : $error("a party is known by " & NAD.e2.c1 & ", which is not a GLN (its agency is " & (NAD.e2.c3 ?? "not given") & ", and not 9)")
+          name:
+            expression: >-
+              $exists(NAD.e3)
+                ? $error("the party " & NAD.e2.c1 & " gives its name and address in free text (C058), which this mapping does not read")
+                : NAD.e4.$join([c1, c2, c3, c4, c5], " ")
+          address:
+            fields:
+              street: { expression: 'NAD.e5.$join([c1, c2, c3, c4], " ")' }
+              city: { expression: NAD.e6 }
+              postalCode: { expression: NAD.e8 }
+              country: { expression: NAD.e9 }
+          identifiers:
+            forEach: SG6.RFF
+            fields:
+              scheme:
+                expression: >-
+                  $lookup($lookups.identifierSchemes, e1.c1)
+                  ?? $error("unknown number of a party " & e1.c1)
+              value: { expression: e1.c2 }
+      validFrom:
+        expression: >-
+          (
+            $unread := DTM.e1[$not(c1 in ["157", "36"])];
+            $exists($unread)
+              ? $error("the party " & NAD.e2.c1 & " has a date that this mapping does not read: DTM " & $unread[0].c1)
+              : DTM.e1[c1 = "157"].(c3 = "102"
+                ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+                : $error("the start of the validity is in format " & c3 & ", and this partner sends 102"))
+          )
+      validTo:
+        expression: >-
+          DTM.e1[c1 = "36"].(c3 = "102"
+            ? $join([$substring(c2, 0, 4), $substring(c2, 4, 2), $substring(c2, 6, 2)], "-")
+            : $error("the end of the validity is in format " & c3 & ", and this partner sends 102"))
+      contacts:
+        forEach: SG7
+        fields:
+          purpose:
+            expression: >-
+              $lookup($lookups.contactPurposes, CTA.e1)
+              ?? $error("unknown purpose of a contact " & CTA.e1)
+          name: { expression: CTA.e2.c2 }
+          phone:
+            expression: >-
+              $count($distinct(COM.e1.c2)) < $count(COM)
+                ? $error("the contact " & CTA.e1 & " of a party has several numbers of one kind")
+                : COM.e1[c2 = "TE"].c1
+          email: { expression: 'COM.e1[c2 = "EM"].c1' }
+fixtures:
+  - name: a depot with its contact
+    input:
+      BGM: { e1: { c1: "10" }, e2: PIN-0001, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301001", c3: "102" } }]
+      SG2:
+        - NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } }
+      UNS: { e1: D }
+      SG4:
+        - NAD:
+            e1: DP
+            e2: { c1: "9520000000028", c3: "9" }
+            e4: { c1: SAMPLE DEPOT NORD }
+            e5: { c1: 2 RUE FICTIVE }
+            e6: EXEMPLEVILLE
+            e8: "00000"
+            e9: FR
+          SG6:
+            - RFF: { e1: { c1: VA, c2: FR00000000000 } }
+          SG7:
+            - CTA: { e1: DL, e2: { c2: DOCK 7 } }
+              COM: [{ e1: { c1: "0100000000", c2: TE } }]
+    expected:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: full
+      documentNumber: PIN-0001
+      issueDate: "2030-10-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          role: shipTo
+          party:
+            gln: "9520000000028"
+            name: SAMPLE DEPOT NORD
+            address:
+              street: "2 RUE FICTIVE"
+              city: EXEMPLEVILLE
+              postalCode: "00000"
+              country: FR
+            identifiers: [{ scheme: vat, value: FR00000000000 }]
+          contacts: [{ purpose: deliveries, name: DOCK 7, phone: "0100000000" }]
+  - name: a store that closes
+    input:
+      BGM: { e1: { c1: "10" }, e2: PIN-0002, e3: "3" }
+      DTM: [{ e1: { c1: "137", c2: "20301201", c3: "102" } }]
+      SG2:
+        - NAD: { e1: MS, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: MR, e2: { c1: "9520000000035", c3: "9" } }
+      UNS: { e1: D }
+      SG4:
+        - NAD: { e1: SN, e2: { c1: "9520000000059", c3: "9" } }
+          DTM: [{ e1: { c1: "36", c2: "20301231", c3: "102" } }]
+    expected:
+      documentType: partyInformation
+      schemaVersion: 1
+      listKind: changes
+      documentNumber: PIN-0002
+      issueDate: "2030-12-01"
+      parties: { sender: { gln: "9520000000011" }, recipient: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: removed
+          role: pointOfSale
+          party: { gln: "9520000000059" }
+          validTo: "2030-12-31"

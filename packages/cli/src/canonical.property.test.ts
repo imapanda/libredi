@@ -75,6 +75,26 @@ function writer(flow: Flow): {
   };
 }
 
+/**
+ * An ordinary document with what its flow always asks for, where a random one has it once in
+ * hundreds. Both flows of a transport instruction refuse a party with another number than its GLN,
+ * and the ERP wants the number of packages, which is that of the lines.
+ */
+function asked(document: Json): Json {
+  if (document["documentType"] !== "transportInstruction") return document;
+  const parties = Object.entries(document["parties"] as Json).map(([role, party]) => {
+    const { identifiers: _, ...rest } = party as Json;
+    return [role, Object.keys(rest).length === 0 ? { name: "PARTY" } : rest];
+  });
+  const packages = (document["lines"] as { packageCount: number }[]).map((one) => one.packageCount);
+  const packageCount = packages.reduce((sum, count) => sum + count, 0);
+  return {
+    ...document,
+    parties: Object.fromEntries(parties),
+    totals: { ...(document["totals"] as Json | undefined), packageCount },
+  };
+}
+
 // 150 documents through a mapping and back: seconds on a busy machine.
 describe.each(names)(
   "the flow %s, given random canonical documents",
@@ -105,7 +125,7 @@ describe.each(names)(
             ),
             async (document) => {
               try {
-                const output = await subject.write(document);
+                const output = await subject.write(asked(document));
                 // Outbound: the errors of the EDIFACT message it wrote.
                 if (subject.outbound) expect(output).toEqual([]);
                 written++;

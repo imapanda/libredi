@@ -1,0 +1,294 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical transport instruction to the carrier's IFTMIN (EDIFACT D.96A)
+description: >-
+  Writes the transport instruction that a fictitious carrier reads: its number and its dates, the
+  service, the totals, the references, who pays, the main leg by road, the parties with their
+  addresses and the contact for the delivery, then the goods, one line per kind of package with its
+  weight, its volume and its SSCC. A party without a GLN goes with its name and address. Refused: a
+  party with neither, or with other numbers than its GLN, a third party that pays and is not named,
+  the time of a collection or a delivery, a total that is not the sum of the packages, a text longer
+  than the 70 characters of one line of FTX, a name or a street longer than the 35 of its element, a
+  note on a line, and a service, a reference or a type of package without an agreed code. The
+  envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: IFTMIN
+    version: D.96A
+  canonical:
+    documentType: transportInstruction
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    original: "9"
+    replacement: "5"
+    cancellation: "1"
+  priorities:
+    express: "1"
+    standard: "3"
+  chargesPayers:
+    consignor: P
+    consignee: C
+    thirdParty: B
+  referenceQualifiers:
+    order: "ON"
+    despatchAdvice: AAK
+    contract: CT
+  packageTypes:
+    pallet: PX
+    carton: CT
+    container: CN
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"610"' }
+      e2:
+        expression: >-
+          $exists([lines.notes, parties.*.identifiers][0])
+            ? $error("instruction " & documentNumber & " has a note on a line or a party with other numbers than its GLN, and no place is agreed for them")
+            : $length(pickupDate) > 10 or $length(deliveryDate) > 10
+              ? $error("instruction " & documentNumber & " gives the time of a collection or a delivery, and this carrier reads dates only")
+              : documentNumber
+      e3: { expression: '$lookup($lookups.messageFunctions, documentFunction ?? "original")' }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        pickupDate ? {"e1": {"c1": "200", "c2": $replace(pickupDate, "-", ""), "c3": "102"}},
+        deliveryDate ? {"e1": {"c1": "2", "c2": $replace(deliveryDate, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time at which the instruction was issued is not sent.
+  TSR:
+    expression: >-
+      serviceLevel
+        ? [{"e3": {"c1": $lookup($lookups.priorities, serviceLevel)
+            ?? $error("no priority agreed for the service " & serviceLevel)}}]
+  FTX:
+    forEach: notes
+    fields:
+      e1: { expression: '"SIN"' }
+      e4:
+        fields:
+          c1:
+            expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+  CNT:
+    expression: >-
+      $exists(totals.packageCount) and $not(totals.packageCount = $sum(lines.packageCount))
+        ? $error("instruction " & documentNumber & " is of " & totals.packageCount & " packages, and its lines have " & $sum(lines.packageCount))
+        : $exists(totals)
+          ? [
+              totals.grossWeight ? {"e1": {"c1": "7", "c2": totals.grossWeight.value, "c3": totals.grossWeight.unit}},
+              totals.packageCount ? {"e1": {"c1": "11", "c2": $string(totals.packageCount)}},
+              totals.volume ? {"e1": {"c1": "26", "c2": totals.volume.value, "c3": totals.volume.unit}}
+            ]
+    note: Control totals 7 (gross weight), 11 (packages) and 26 (volume).
+  SG3:
+    forEach: references
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1:
+                expression: >-
+                  $lookup($lookups.referenceQualifiers, type)
+                  ?? $error("no reference qualifier agreed for " & type)
+              c2: { expression: value }
+      DTM:
+        expression: 'date ? [{"e1": {"c1": "171", "c2": $replace(date, "-", ""), "c3": "102"}}]'
+  SG6:
+    expression: >-
+      $exists(parties.freightPayer) != (chargesPaidBy = "thirdParty")
+        ? $error("instruction " & documentNumber & ": a freight payer is named when a third party pays, and only then")
+        : chargesPaidBy
+          ? [{"CPI": {"e1": {"c1": "17"}, "e3": $lookup($lookups.chargesPayers, chargesPaidBy)}}]
+    note: 17, all the costs of the transport.
+  SG8:
+    expression: '[{"TDT": {"e1": "20", "e3": {"c1": "3"}}}]'
+    note: The main leg, by road (3, UN/ECE Recommendation 19).
+  SG11:
+    forEach: >-
+      [
+        {"qualifier": "CZ", "party": parties.consignor},
+        {"qualifier": "CA", "party": parties.carrier},
+        {"qualifier": "CN", "party": parties.consignee, "contact": $not($exists(parties.shipTo)) ? deliveryContact},
+        {"qualifier": "SF", "party": parties.shipFrom},
+        {"qualifier": "DP", "party": parties.shipTo, "contact": deliveryContact},
+        {"qualifier": "FP", "party": parties.freightPayer}
+      ][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: >-
+                  party.gln
+                    ?? ($not($exists(party.name) and $exists(party.address.city))
+                      ? $error("the party " & qualifier & " has no GLN, and no name and address to find it by"))
+              c3: { expression: 'party.gln ? "9"' }
+          e4:
+            fields:
+              c1: { expression: party.name }
+          e5:
+            fields:
+              c1: { expression: party.address.street }
+          e6: { expression: party.address.city }
+          e8: { expression: party.address.postalCode }
+          e9: { expression: party.address.country }
+      SG12:
+        expression: >-
+          contact
+            ? [{
+                "CTA": {"e1": "DL", "e2": {"c2": contact.name}},
+                "COM": $exists([contact.phone, contact.email][0])
+                  ? [
+                      contact.phone ? {"e1": {"c1": contact.phone, "c2": "TE"}},
+                      contact.email ? {"e1": {"c1": contact.email, "c2": "EM"}}
+                    ]
+              }]
+  SG18:
+    forEach: lines
+    fields:
+      GID:
+        fields:
+          e1: { expression: $string(lineNumber) }
+          e2:
+            fields:
+              c1: { expression: $string(packageCount) }
+              c2:
+                expression: >-
+                  $lookup($lookups.packageTypes, packageType)
+                  ?? $error("line " & lineNumber & ": no code agreed for a package of type " & packageType)
+      FTX:
+        expression: >-
+          description
+            ? [{"e1": "AAA", "e4": {"c1": $length(description) > 70
+                ? $error("line " & lineNumber & ": a description is longer than 70 characters")
+                : description}}]
+      SG20:
+        expression: >-
+          $exists([grossWeight, volume][0])
+            ? [
+                grossWeight
+                  ? {"MEA": {"e1": "WT", "e2": {"c1": "G"}, "e3": {"c1": grossWeight.unit, "c2": grossWeight.value}}},
+                volume
+                  ? {"MEA": {"e1": "VOL", "e3": {"c1": volume.unit, "c2": volume.value}}}
+              ]
+      SG23:
+        forEach: >-
+          (
+            $labels := sscc;
+            $exists($labels)
+              ? [0..$floor(($count($labels) - 1) / 45)].($from := $ * 45; {"labels": [$labels[[$from..$from + 44]]]})
+          )
+        note: >-
+          Five labels to a GIN and nine GIN to a group: the nine groups that a line may have hold the
+          labels of 405 packages.
+        fields:
+          PCI:
+            fields:
+              e1: { expression: '"30"' }
+            note: 30, marked with the serial shipping container code.
+          GIN:
+            expression: >-
+              (
+                $labels := labels;
+                [[0..$floor(($count($labels) - 1) / 5)].(
+                  $at := $ * 5;
+                  $label := function($n) { $labels[$at + $n] ? {"c1": $labels[$at + $n]} };
+                  {"e1": "BJ", "e2": $label(0), "e3": $label(1), "e4": $label(2), "e5": $label(3), "e6": $label(4)}
+                )]
+              )
+fixtures:
+  - name: a pallet to a depot
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0101
+      issueDate: "2030-10-20"
+      deliveryDate: "2030-10-22"
+      serviceLevel: standard
+      chargesPaidBy: consignor
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        shipTo:
+          gln: "9520000000028"
+          name: SAMPLE DEPOT NORD
+          address: { street: 2 RUE FICTIVE, city: EXEMPLEVILLE, postalCode: "00000", country: FR }
+      deliveryContact: { name: DOCK 7, phone: "0100000000" }
+      references: [{ type: despatchAdvice, value: DES-0001 }]
+      notes: [TAIL LIFT NEEDED]
+      lines:
+        - lineNumber: 1
+          packageCount: 1
+          packageType: pallet
+          description: SAMPLE BISCUITS
+          grossWeight: { value: "206.3", unit: KGM }
+          sscc: ["395200000000000012"]
+      totals: { packageCount: 1, grossWeight: { value: "206.3", unit: KGM } }
+    expected:
+      BGM: { e1: { c1: "610" }, e2: TRA-0101, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301020", c3: "102" } }
+        - { e1: { c1: "2", c2: "20301022", c3: "102" } }
+      TSR: [{ e3: { c1: "3" } }]
+      FTX: [{ e1: SIN, e4: { c1: TAIL LIFT NEEDED } }]
+      CNT:
+        - { e1: { c1: "7", c2: "206.3", c3: KGM } }
+        - { e1: { c1: "11", c2: "1" } }
+      SG3: [{ RFF: { e1: { c1: AAK, c2: DES-0001 } } }]
+      SG6: [{ CPI: { e1: { c1: "17" }, e3: P } }]
+      SG8: [{ TDT: { e1: "20", e3: { c1: "3" } } }]
+      SG11:
+        - NAD: { e1: CZ, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: CA, e2: { c1: "9520000000080", c3: "9" } }
+        - NAD: { e1: CN, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD:
+            e1: DP
+            e2: { c1: "9520000000028", c3: "9" }
+            e4: { c1: SAMPLE DEPOT NORD }
+            e5: { c1: 2 RUE FICTIVE }
+            e6: EXEMPLEVILLE
+            e8: "00000"
+            e9: FR
+          SG12: [{ CTA: { e1: DL, e2: { c2: DOCK 7 } }, COM: [{ e1: { c1: "0100000000", c2: TE } }] }]
+      SG18:
+        - GID: { e1: "1", e2: { c1: "1", c2: PX } }
+          FTX: [{ e1: AAA, e4: { c1: SAMPLE BISCUITS } }]
+          SG20: [{ MEA: { e1: WT, e2: { c1: G }, e3: { c1: KGM, c2: "206.3" } } }]
+          SG23: [{ PCI: { e1: "30" }, GIN: [{ e1: BJ, e2: { c1: "395200000000000012" } }] }]
+  - name: an express carton that a third party pays
+    input:
+      documentType: transportInstruction
+      schemaVersion: 1
+      documentNumber: TRA-0102
+      issueDate: "2030-10-20"
+      serviceLevel: express
+      chargesPaidBy: thirdParty
+      parties:
+        consignor: { gln: "9520000000035" }
+        carrier: { gln: "9520000000080" }
+        consignee: { gln: "9520000000011" }
+        freightPayer: { gln: "9520000000042" }
+      lines: [{ lineNumber: 1, packageCount: 1, packageType: carton }]
+    expected:
+      BGM: { e1: { c1: "610" }, e2: TRA-0102, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301020", c3: "102" } }]
+      TSR: [{ e3: { c1: "1" } }]
+      SG6: [{ CPI: { e1: { c1: "17" }, e3: B } }]
+      SG8: [{ TDT: { e1: "20", e3: { c1: "3" } } }]
+      SG11:
+        - NAD: { e1: CZ, e2: { c1: "9520000000035", c3: "9" } }
+        - NAD: { e1: CA, e2: { c1: "9520000000080", c3: "9" } }
+        - NAD: { e1: CN, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: FP, e2: { c1: "9520000000042", c3: "9" } }
+      SG18: [{ GID: { e1: "1", e2: { c1: "1", c2: CT } } }]

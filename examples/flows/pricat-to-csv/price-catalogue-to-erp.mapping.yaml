@@ -1,0 +1,172 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical price catalogue to the supplier prices file of the ERP
+description: >-
+  Turns a canonical price catalogue into what the ERP of the buyer imports: a header, one line per
+  product, and one line per price with the number of its product. The weights of this ERP are in
+  kilograms and its quantities in one unit per product: another unit is refused. So are a product
+  whose VAT the rate alone does not say (exempt, reverse charge), a buyer without a GLN, a product
+  without a number, and what this file has no column for: notes, references, brands.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: csv
+    type: supplier-prices
+    version: "1"
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  kinds:
+    full: FULL
+    changes: CHANGES
+  actions:
+    added: ADD
+    changed: CHG
+    withdrawn: DEL
+    unchanged: NOP
+  priceKinds:
+    net: NET
+    gross: GROSS
+    promotional: PROMO
+    suggestedRetail: RETAIL
+fields:
+  header:
+    fields:
+      kind: { expression: "$lookup($lookups.kinds, catalogueKind)" }
+      catalogueNumber:
+        expression: >-
+          $exists([notes, lines.notes, references, lines.brand][0])
+            ? $error("catalogue " & documentNumber & " has notes, references or brands, which this file has no column for")
+            : documentNumber
+      issueDate: { expression: "$substring(issueDate, 0, 10)" }
+      validFrom: { expression: validFrom }
+      validTo: { expression: validTo }
+      currency: { expression: currency }
+      supplierGln: { expression: parties.supplier.gln }
+      buyerGln:
+        expression: >-
+          $exists(parties.buyer) and $not($exists(parties.buyer.gln))
+            ? $error("the buyer of the catalogue " & documentNumber & " has no GLN, and the ERP knows it by that")
+            : parties.buyer.gln
+  lines:
+    forEach: lines
+    fields:
+      action: { expression: 'action ? $lookup($lookups.actions, action)' }
+      line: { expression: lineNumber }
+      gtin:
+        expression: >-
+          $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+            ? product.gtin
+            : $error("line " & lineNumber & " gives no number of its product")
+      supplierItem: { expression: product.supplierItemId }
+      buyerItem: { expression: product.buyerItemId }
+      description: { expression: product.description }
+      validFrom: { expression: validFrom }
+      validTo: { expression: validTo }
+      unit:
+        expression: >-
+          ($units := $distinct([ordering.*.unit, prices.unit, prices.minimumQuantity.unit]);
+          $count($units) > 1
+            ? $error("line " & lineNumber & " is in several units (" & $join($units, ", ") & "), and this file has one per product")
+            : $units[0])
+      minimumOrder: { expression: ordering.minimumQuantity.value }
+      unitsPerPackage: { expression: ordering.unitsPerPackage.value }
+      origin: { expression: countryOfOrigin }
+      netWeight:
+        expression: >-
+          $exists(netWeight) and $not(netWeight.unit = "KGM")
+            ? $error("line " & lineNumber & ": a weight in " & (netWeight.unit ?? "no unit") & ", and this file is in kilograms")
+            : netWeight.value
+      grossWeight:
+        expression: >-
+          $exists(grossWeight) and $not(grossWeight.unit = "KGM")
+            ? $error("line " & lineNumber & ": a weight in " & (grossWeight.unit ?? "no unit") & ", and this file is in kilograms")
+            : grossWeight.value
+      vatRate:
+        expression: >-
+          $exists(tax) and $not($exists(tax.rate) and (tax.category = "standard" or tax.category = "zero" and $number(tax.rate) = 0))
+            ? $error("line " & lineNumber & ": a VAT of category " & tax.category & " at the rate " & (tax.rate ?? "none") & ", and this file has the rate only")
+            : tax.rate
+  prices:
+    forEach: 'lines.($line := lineNumber; prices.{"line": $line, "item": $})'
+    fields:
+      line: { expression: line }
+      kind: { expression: "$lookup($lookups.priceKinds, item.kind)" }
+      price: { expression: item.amount }
+      per: { expression: item.basisQuantity }
+      fromQuantity: { expression: item.minimumQuantity.value }
+      validFrom: { expression: item.validFrom }
+      validTo: { expression: item.validTo }
+fixtures:
+  - name: a product with a net price and a price by quantity
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-11
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      lines:
+        - lineNumber: 1
+          product:
+            { gtin: "9520000010010", supplierItemId: SUP-001, description: SAMPLE BISCUITS 200G }
+          prices:
+            - { kind: net, amount: "1.00" }
+            - { kind: net, amount: "0.95", minimumQuantity: { value: "120", unit: PCE } }
+          tax: { category: standard, rate: "5.5" }
+          ordering:
+            minimumQuantity: { value: "12", unit: PCE }
+            unitsPerPackage: { value: "12", unit: PCE }
+          countryOfOrigin: FR
+          grossWeight: { value: "0.23", unit: KGM }
+    expected:
+      header:
+        kind: FULL
+        catalogueNumber: CAT-2030-11
+        issueDate: "2030-10-15"
+        validFrom: "2030-11-01"
+        currency: EUR
+        supplierGln: "9520000000035"
+        buyerGln: "9520000000011"
+      lines:
+        - line: 1
+          gtin: "9520000010010"
+          supplierItem: SUP-001
+          description: SAMPLE BISCUITS 200G
+          unit: PCE
+          minimumOrder: "12"
+          unitsPerPackage: "12"
+          origin: FR
+          grossWeight: "0.23"
+          vatRate: "5.5"
+      prices:
+        - { line: 1, kind: NET, price: "1.00" }
+        - { line: 1, kind: NET, price: "0.95", fromQuantity: "120" }
+  - name: a product withdrawn in a catalogue of changes
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: changes
+      documentNumber: CAT-2030-12
+      issueDate: "2030-11-15"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: withdrawn
+          product: { gtin: "9520000010034" }
+          validTo: "2030-11-30"
+    expected:
+      header:
+        kind: CHANGES
+        catalogueNumber: CAT-2030-12
+        issueDate: "2030-11-15"
+        currency: EUR
+        supplierGln: "9520000000035"
+      lines: [{ action: DEL, line: 1, gtin: "9520000010034", validTo: "2030-11-30" }]

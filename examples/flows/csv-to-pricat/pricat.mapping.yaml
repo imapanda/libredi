@@ -1,0 +1,274 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Canonical price catalogue to the retailer's PRICAT (EDIFACT D.96A)
+description: >-
+  Writes the price catalogue that a fictitious retailer reads: its number, its validity, the
+  parties and the currency, then every product in one group (PGI), with its identifiers, weights,
+  ordering conditions, origin, VAT and prices. The brand of a product is refused, as D.96A has no
+  code for it in IMD and this retailer has agreed none; so are a party without a GLN and a product
+  without a number. The envelope (UNB, UNH, UNT, UNZ) comes from the flow.
+version: 1
+flow:
+  direction: outbound
+  message:
+    syntax: edifact
+    type: PRICAT
+    version: D.96A
+  canonical:
+    documentType: priceCatalogue
+    schemaVersion: 1
+lookups:
+  messageFunctions:
+    full: "9"
+    changes: "4"
+  lineActions:
+    added: "1"
+    withdrawn: "2"
+    changed: "3"
+    unchanged: "4"
+  priceQualifiers:
+    net: AAA
+    gross: AAB
+    promotional: AAA
+    suggestedRetail: AAE
+  priceTypes:
+    promotional: PRP
+    suggestedRetail: SRP
+  referenceQualifiers:
+    contract: CT
+  taxCategories:
+    standard: S
+    zero: Z
+    exempt: E
+fields:
+  BGM:
+    fields:
+      e1:
+        fields:
+          c1: { expression: '"9"' }
+      e2:
+        expression: >-
+          $exists(lines.brand)
+            ? $error("catalogue " & documentNumber & " gives the brand of a product, and no code is agreed for it")
+            : documentNumber
+      e3: { expression: "$lookup($lookups.messageFunctions, catalogueKind)" }
+  DTM:
+    expression: >-
+      [
+        {"e1": {"c1": "137", "c2": $replace($substring(issueDate, 0, 10), "-", ""), "c3": "102"}},
+        validFrom ? {"e1": {"c1": "157", "c2": $replace(validFrom, "-", ""), "c3": "102"}},
+        validTo ? {"e1": {"c1": "36", "c2": $replace(validTo, "-", ""), "c3": "102"}}
+      ]
+    note: Dates in format 102 (CCYYMMDD); the time of a date and time is not sent.
+  FTX:
+    forEach: notes
+    fields:
+      e1: { expression: '"AAI"' }
+      e4:
+        fields:
+          c1:
+            expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+  SG1:
+    forEach: references
+    fields:
+      RFF:
+        fields:
+          e1:
+            fields:
+              c1:
+                expression: >-
+                  $lookup($lookups.referenceQualifiers, type)
+                  ?? $error("no reference qualifier agreed for " & type)
+              c2: { expression: value }
+  SG2:
+    forEach: >-
+      [{"qualifier": "SU", "party": parties.supplier}, {"qualifier": "BY", "party": parties.buyer}][party]
+    fields:
+      NAD:
+        fields:
+          e1: { expression: qualifier }
+          e2:
+            fields:
+              c1:
+                expression: 'party.gln ?? $error("the party " & qualifier & " has no GLN, and this partner knows it by that")'
+              c3: { expression: '"9"' }
+  SG6:
+    expression: '[{"CUX": {"e1": {"c1": "2", "c2": currency, "c3": "8"}}}]'
+  SG16:
+    forEach: '{"lines": lines}'
+    fields:
+      PGI:
+        fields:
+          e1: { expression: '"9"' }
+        note: 9, no group used. D.96A puts every line in a product group, whether it means something or not.
+      SG33:
+        forEach: lines
+        fields:
+          LIN:
+            fields:
+              e1: { expression: $string(lineNumber) }
+              e2: { expression: 'action ? $lookup($lookups.lineActions, action)' }
+              e3:
+                fields:
+                  c1:
+                    expression: >-
+                      $exists([product.gtin, product.supplierItemId, product.buyerItemId][0])
+                        ? product.gtin
+                        : $error("line " & lineNumber & " gives no number of its product")
+                  c2: { expression: 'product.gtin ? "EN"' }
+          PIA:
+            expression: >-
+              ($ids := [
+                product.supplierItemId ? {"c1": product.supplierItemId, "c2": "SA"},
+                product.buyerItemId ? {"c1": product.buyerItemId, "c2": "IN"}
+              ];
+              $count($ids) > 0 ? [{"e1": "1", "e2": $ids[0], "e3": $ids[1]}])
+          IMD:
+            expression: 'product.description ? [{"e1": "F", "e3": {"c4": product.description}}]'
+          MEA:
+            expression: >-
+              $exists(netWeight) or $exists(grossWeight)
+                ? [
+                    netWeight
+                      ? {"e1": "PD", "e2": {"c1": "N"}, "e3": {"c1": netWeight.unit, "c2": netWeight.value}},
+                    grossWeight
+                      ? {"e1": "PD", "e2": {"c1": "G"}, "e3": {"c1": grossWeight.unit, "c2": grossWeight.value}}
+                  ]
+          QTY:
+            expression: >-
+              $exists(ordering)
+                ? [
+                    ordering.minimumQuantity.{"e1": {"c1": "53", "c2": value, "c3": unit}},
+                    ordering.unitsPerPackage.{"e1": {"c1": "59", "c2": value, "c3": unit}}
+                  ]
+          ALI:
+            expression: 'countryOfOrigin ? [{"e1": countryOfOrigin}]'
+          DTM:
+            expression: >-
+              $exists(validFrom) or $exists(validTo)
+                ? [
+                    validFrom ? {"e1": {"c1": "157", "c2": $replace(validFrom, "-", ""), "c3": "102"}},
+                    validTo ? {"e1": {"c1": "36", "c2": $replace(validTo, "-", ""), "c3": "102"}}
+                  ]
+          FTX:
+            forEach: notes
+            fields:
+              e1: { expression: '"AAI"' }
+              e4:
+                fields:
+                  c1:
+                    expression: '$length($) > 70 ? $error("a note is longer than 70 characters: " & $) : $'
+          SG35:
+            expression: >-
+              tax
+                ? [{"TAX": {
+                    "e1": "7",
+                    "e2": {"c1": "VAT"},
+                    "e5": {"c4": tax.rate},
+                    "e6": $lookup($lookups.taxCategories, tax.category)
+                      ?? $error("line " & lineNumber & ": no code agreed for the VAT category " & tax.category)
+                  }}]
+          SG37:
+            forEach: prices
+            fields:
+              PRI:
+                fields:
+                  e1:
+                    fields:
+                      c1: { expression: "$lookup($lookups.priceQualifiers, kind)" }
+                      c2: { expression: amount }
+                      c4: { expression: "$lookup($lookups.priceTypes, kind)" }
+                      c5: { expression: basisQuantity }
+                      c6: { expression: unit }
+              RNG:
+                expression: >-
+                  minimumQuantity
+                    ? {"e1": "4", "e2": {
+                        "c1": minimumQuantity.unit ?? $error("a price from a quantity needs the unit of that quantity"),
+                        "c2": minimumQuantity.value
+                      }}
+              DTM:
+                expression: >-
+                  $exists(validFrom) or $exists(validTo)
+                    ? [
+                        validFrom
+                          ? {"e1": {"c1": "157", "c2": $replace(validFrom, "-", ""), "c3": "102"}},
+                        validTo
+                          ? {"e1": {"c1": "36", "c2": $replace(validTo, "-", ""), "c3": "102"}}
+                      ]
+fixtures:
+  - name: a product with a price by quantity and a promotion
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: full
+      documentNumber: CAT-2030-21
+      issueDate: "2030-10-15"
+      validFrom: "2030-11-01"
+      currency: EUR
+      parties:
+        supplier: { gln: "9520000000035" }
+        buyer: { gln: "9520000000011" }
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010010", buyerItemId: BUY-001 }
+          prices:
+            - { kind: net, amount: "1.00" }
+            - { kind: net, amount: "0.95", minimumQuantity: { value: "120", unit: PCE } }
+            - { kind: promotional, amount: "0.80", validFrom: "2030-12-01", validTo: "2030-12-31" }
+          tax: { category: standard, rate: "5.5" }
+          ordering: { minimumQuantity: { value: "12", unit: PCE } }
+          countryOfOrigin: FR
+          grossWeight: { value: "0.23", unit: KGM }
+          notes: [SOLD IN A DISPLAY BOX]
+    expected:
+      BGM: { e1: { c1: "9" }, e2: CAT-2030-21, e3: "9" }
+      DTM:
+        - { e1: { c1: "137", c2: "20301015", c3: "102" } }
+        - { e1: { c1: "157", c2: "20301101", c3: "102" } }
+      SG2:
+        - { NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } } }
+        - { NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } } }
+      SG6: [{ CUX: { e1: { c1: "2", c2: EUR, c3: "8" } } }]
+      SG16:
+        - PGI: { e1: "9" }
+          SG33:
+            - LIN: { e1: "1", e3: { c1: "9520000010010", c2: EN } }
+              PIA: [{ e1: "1", e2: { c1: BUY-001, c2: IN } }]
+              MEA: [{ e1: PD, e2: { c1: G }, e3: { c1: KGM, c2: "0.23" } }]
+              QTY: [{ e1: { c1: "53", c2: "12", c3: PCE } }]
+              ALI: [{ e1: FR }]
+              FTX: [{ e1: AAI, e4: { c1: SOLD IN A DISPLAY BOX } }]
+              SG35: [{ TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "5.5" }, e6: S } }]
+              SG37:
+                - { PRI: { e1: { c1: AAA, c2: "1.00" } } }
+                - PRI: { e1: { c1: AAA, c2: "0.95" } }
+                  RNG: { e1: "4", e2: { c1: PCE, c2: "120" } }
+                - PRI: { e1: { c1: AAA, c2: "0.80", c4: PRP } }
+                  DTM:
+                    - { e1: { c1: "157", c2: "20301201", c3: "102" } }
+                    - { e1: { c1: "36", c2: "20301231", c3: "102" } }
+  - name: a product withdrawn in a catalogue of changes
+    input:
+      documentType: priceCatalogue
+      schemaVersion: 1
+      catalogueKind: changes
+      documentNumber: CAT-2030-22
+      issueDate: "2030-11-15"
+      currency: EUR
+      parties: { supplier: { gln: "9520000000035" } }
+      lines:
+        - lineNumber: 1
+          action: withdrawn
+          product: { gtin: "9520000010034" }
+          validTo: "2030-11-30"
+    expected:
+      BGM: { e1: { c1: "9" }, e2: CAT-2030-22, e3: "4" }
+      DTM: [{ e1: { c1: "137", c2: "20301115", c3: "102" } }]
+      SG2: [{ NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } } }]
+      SG6: [{ CUX: { e1: { c1: "2", c2: EUR, c3: "8" } } }]
+      SG16:
+        - PGI: { e1: "9" }
+          SG33:
+            - LIN: { e1: "1", e2: "2", e3: { c1: "9520000010034", c2: EN } }
+              DTM: [{ e1: { c1: "36", c2: "20301130", c3: "102" } }]

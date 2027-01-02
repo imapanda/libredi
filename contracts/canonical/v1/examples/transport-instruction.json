@@ -1,0 +1,54 @@
+{
+  "documentType": "transportInstruction",
+  "schemaVersion": 1,
+  "documentFunction": "original",
+  "documentNumber": "TRA-0001",
+  "issueDate": "2030-10-20T16:00:00+02:00",
+  "pickupDate": "2030-10-21T08:00:00+02:00",
+  "deliveryDate": "2030-10-22",
+  "serviceLevel": "standard",
+  "chargesPaidBy": "consignor",
+  "parties": {
+    "consignor": { "gln": "9520000000035", "name": "SAMPLE SUPPLIER SARL" },
+    "carrier": { "gln": "9520000000080", "name": "SAMPLE CARRIER SAS" },
+    "consignee": { "gln": "9520000000011", "name": "SAMPLE RETAIL SA" },
+    "shipTo": {
+      "gln": "9520000000028",
+      "name": "SAMPLE DEPOT NORD",
+      "address": {
+        "street": "2 RUE FICTIVE",
+        "city": "EXEMPLEVILLE",
+        "postalCode": "00000",
+        "country": "FR"
+      }
+    }
+  },
+  "deliveryContact": { "name": "DOCK 7", "phone": "0100000000" },
+  "references": [
+    { "type": "order", "value": "PO-0001" },
+    { "type": "despatchAdvice", "value": "DES-0001" }
+  ],
+  "notes": ["TAIL LIFT NEEDED"],
+  "lines": [
+    {
+      "lineNumber": 1,
+      "packageCount": 2,
+      "packageType": "pallet",
+      "description": "SAMPLE BISCUITS",
+      "grossWeight": { "value": "412.5", "unit": "KGM" },
+      "volume": { "value": "2.4", "unit": "MTQ" },
+      "sscc": ["395200000000000012", "395200000000000029"]
+    },
+    {
+      "lineNumber": 2,
+      "packageCount": 1,
+      "packageType": "carton",
+      "description": "SAMPLE COFFEE",
+      "grossWeight": { "value": "6", "unit": "KGM" }
+    }
+  ],
+  "totals": {
+    "packageCount": 3,
+    "grossWeight": { "value": "418.5", "unit": "KGM" }
+  }
+}

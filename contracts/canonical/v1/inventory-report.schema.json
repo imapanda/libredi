@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/imapanda/libredi/main/contracts/canonical/v1/inventory-report.schema.json",
+  "title": "InventoryReport",
+  "description": "The stock someone holds, product by product, at a moment (canonical document, version 1): a retailer to its supplier, a supplier to its retailer, a warehouse keeper to the owner of the goods.",
+  "type": "object",
+  "properties": {
+    "documentType": { "description": "What the document is.", "const": "inventoryReport" },
+    "schemaVersion": { "description": "The version of this schema.", "const": 1 },
+    "documentFunction": { "$ref": "common.schema.json#/$defs/documentFunction" },
+    "documentNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+    "issueDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "stockDate": { "$ref": "common.schema.json#/$defs/moment" },
+    "parties": {
+      "description": "`reporter` counted the stock and `recipient` is told. `supplier` and `buyer` say which of the two sells to the other, when the message does.",
+      "type": "object",
+      "properties": {
+        "reporter": { "$ref": "common.schema.json#/$defs/party" },
+        "recipient": { "$ref": "common.schema.json#/$defs/party" },
+        "supplier": { "$ref": "common.schema.json#/$defs/party" },
+        "buyer": { "$ref": "common.schema.json#/$defs/party" }
+      },
+      "required": ["reporter", "recipient"],
+      "additionalProperties": false
+    },
+    "references": {
+      "description": "Other documents this one is about, such as the contract.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/reference" }
+    },
+    "notes": { "$ref": "common.schema.json#/$defs/notes" },
+    "lines": {
+      "description": "The stock, one line per product and location.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/line" }
+    }
+  },
+  "required": [
+    "documentType",
+    "schemaVersion",
+    "documentNumber",
+    "issueDate",
+    "stockDate",
+    "parties",
+    "lines"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "line": {
+      "title": "InventoryLine",
+      "description": "The stock of one product at one location; a product at two locations is two lines. Without `location`, the stock is that of the reporter as a whole.",
+      "type": "object",
+      "properties": {
+        "lineNumber": { "$ref": "common.schema.json#/$defs/lineNumber" },
+        "product": { "$ref": "common.schema.json#/$defs/product" },
+        "location": { "$ref": "common.schema.json#/$defs/party" },
+        "quantities": {
+          "description": "The quantity of the product in each state.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/stock" }
+        },
+        "notes": { "$ref": "common.schema.json#/$defs/notes" }
+      },
+      "required": ["lineNumber", "product", "quantities"],
+      "additionalProperties": false
+    },
+    "stock": {
+      "title": "StockQuantity",
+      "description": "A quantity of the product in one state; a state comes several times when it is given by batch. `onHand` is everything that is there, and includes `available` (free to be sold), `reserved`, `blocked` (on hold or in quality control) and `damaged`. `inTransit` is on its way in and `onOrder` ordered and not yet sent: neither is on hand. `minimum` and `maximum` are the levels the stock is kept between.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "The state of the stock that the quantity is about.",
+          "enum": [
+            "onHand",
+            "available",
+            "reserved",
+            "blocked",
+            "damaged",
+            "inTransit",
+            "onOrder",
+            "minimum",
+            "maximum"
+          ]
+        },
+        "quantity": { "$ref": "common.schema.json#/$defs/quantity" },
+        "batchNumber": { "$ref": "common.schema.json#/$defs/identifier" },
+        "expiryDate": { "$ref": "common.schema.json#/$defs/date" }
+      },
+      "required": ["kind", "quantity"],
+      "additionalProperties": false
+    }
+  }
+}

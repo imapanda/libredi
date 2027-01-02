@@ -1,0 +1,19 @@
+# A reference flow: the stock reports a fictitious retailer sends, in EDIFACT, to the partner stock
+# file of the supplier's ERP. Run it with
+#   libredi convert examples/flows/invrpt-to-csv/fixtures/inv-0001.edi \
+#     --flow examples/flows/invrpt-to-csv/flow.yaml --registry <registry of D.96A>
+formatVersion: 1
+name: Retailer stock reports to the ERP
+description: >-
+  Reads the INVRPT D.96A messages of a fictitious retailer, turns each into a canonical inventory
+  report (the retailer's mapping), then into the partner stock of the ERP (an ERP mapping): one
+  row per product, location and state of the stock.
+mappings:
+  - invrpt.mapping.yaml
+  - inventory-report-to-erp.mapping.yaml
+format: partner-stock.csv.yaml
+fixtures:
+  - name: two products at two locations, one of them in two batches
+    input: fixtures/inv-0001.edi
+    expected:
+      partner-stock.csv: fixtures/inv-0001.partner-stock.csv
