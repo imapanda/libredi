@@ -938,9 +938,9 @@ paths:
         The document must follow contracts/mapping/mapping.schema.json and its expressions must
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version. It is sent as JSON, `{"document": ...}`, or as the mapping file itself in
-        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,
-        only values that JSON holds), which is read into the same document and checked the same
-        way; a YAML body that cannot be read is refused (400) with its line and column only. A
+        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases
+        and 5 MiB once they are written out, which is the limit of the JSON, only values that JSON
+        holds), which is read into the same document and checked the same way; a YAML body that cannot be read is refused (400) with its line and column only. A
         mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
         long or too much memory to check is refused (422).
       x-libredi-role: admin
@@ -1273,7 +1273,7 @@ paths:
       tags: [messages]
       summary: List messages
       description: |
-        The messages of one environment, newest first, filtered. A page holds `limit` messages;
+        The messages of one environment, newest first by reception, filtered. A page holds `limit` messages;
         pass `nextCursor` as `cursor` for the next one.
       x-libredi-role: viewer
       parameters:
@@ -1308,7 +1308,7 @@ paths:
             format: date-time
         - name: q
           in: query
-          description: Text found in the file name or the message id.
+          description: Text found in the file name, or the start of a message id (8 characters or more).
           schema:
             type: string
             minLength: 1
@@ -1759,10 +1759,10 @@ paths:
       summary: List what waits for a person
       description: |
         The incidents of the environment now, oldest first: messages that failed, that stay in a
-        step of processing longer than `stuckAfterMinutes`, or that were delivered and not
-        acknowledged within `acknowledgementWithinMinutes`, as the alert settings of the
-        environment say and as the worker's sweeps find them, among the messages received in the
-        last 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.
+        step of processing longer than `stuckAfterMinutes`, that were delivered, asked for an
+        acknowledgement and have none within `acknowledgementWithinMinutes`, as the alert settings
+        of the environment say, or whose own acknowledgement could not be delivered to the partner,
+        as the worker's sweeps find them, among the messages received in the last 9 days. `incident` is the identifier the alerts carry. `acknowledged` says who is on it.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -3315,6 +3315,11 @@ components:
               type: [string, "null"]
             message:
               type: string
+            limit:
+              type: string
+              description: |
+                The limit that the run reached, when that is why it stopped: `timeoutMs`,
+                `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
         durationMs:
           type: integer
           minimum: 0
@@ -3328,7 +3333,9 @@ components:
         How the action came: the console or the MCP server (which say so in a `Libredi-Client`
         header, `console` or `mcp`), or the api called directly. Informative: the token is what
         proves who. The api records every call marked `mcp`, under its token, and allows a token
-        300 of them a minute (429 beyond).
+        300 of them a minute (429 beyond). One that is not a read and acts on a production
+        environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+        role: a person changes production (ADR 8).
     AuditEntry:
       type: object
       required:
@@ -3525,7 +3532,7 @@ components:
           description: How many saved channels it goes to.
     AlertIncidentKind:
       type: string
-      enum: [failed, stuck, missing-acknowledgement]
+      enum: [failed, stuck, missing-acknowledgement, acknowledgement-not-delivered]
     AlertAcknowledgement:
       type: object
       required: [at, tokenId, note]
@@ -3563,7 +3570,9 @@ components:
         since:
           type: string
           format: date-time
-          description: When the message entered its state.
+          description: |
+            When the message entered its state; for `acknowledgement-not-delivered`, when the delivery
+            of its acknowledgement was given up.
         error:
           type: [object, "null"]
           required: [code, message]
@@ -3573,7 +3582,7 @@ components:
               type: string
             message:
               type: string
-          description: Why the message failed, when it did.
+          description: Why the message failed, or why its acknowledgement was not delivered.
         acknowledged:
           anyOf:
             - $ref: "#/components/schemas/AlertAcknowledgement"

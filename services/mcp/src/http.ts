@@ -6,7 +6,8 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
-import { createReadTools } from "./tools.ts";
+import { API_TIMEOUT_MS } from "./tool.ts";
+import { createTools } from "./tools.ts";
 
 export interface McpHttpOptions {
   readonly service: string;
@@ -340,11 +341,13 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
     createApiClient({
       baseUrl: options.apiUrl,
       token,
+      timeoutMs: API_TIMEOUT_MS,
       fetch: fromClient(address, { "libredi-client": "mcp", "libredi-mcp-tool": tool }),
     });
   const handler = createMcpHandler(({ authInfo }) =>
-    createReadTools(
+    createTools(
       toolClient(authInfo?.token ?? "", String(authInfo?.extra?.["clientAddress"] ?? "")),
+      options.onError,
     ),
   );
   const health = { status: "ok", service: options.service };

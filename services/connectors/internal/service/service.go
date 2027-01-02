@@ -76,6 +76,9 @@ type Service struct {
 	serves       map[string]bool
 	foreignWait  time.Duration
 	foreignDelay time.Duration
+	elsewhere    elsewhere // the environments other deployments serve
+	// shadow is the folder every delivery goes to in shadow mode (shadow.go); empty when it is off.
+	shadow string
 
 	checker     *certcheck.Checker // nil without endpoints to check
 	perEndpoint int                // deliveries to one endpoint at once, per replica
@@ -112,6 +115,8 @@ type Options struct {
 	// ForeignDelay is the least a job of an environment served by another deployment waits
 	// before it is claimed again; jobs.DefaultBusyDelay when zero.
 	ForeignDelay time.Duration
+	// Shadow is the folder of the shadow mode (ShadowDir); empty, the mode is off.
+	Shadow string
 }
 
 // SecretOpener opens the secret stored in a field of an endpoint (sealedstore.Store).
@@ -201,7 +206,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		largest = max(largest, e.MaxFile())
 	}
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
-		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints())}
+		metrics: newServiceMetrics(opt.Metrics, cfg.endpoints()), shadow: opt.Shadow}
+	if opt.Metrics != nil {
+		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
+			Set(map[bool]float64{true: 1}[s.shadow != ""])
+	}
 	owner := cfg.ReplicaID
 	if owner == "" {
 		host, err := os.Hostname()
@@ -259,11 +268,20 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 		gatewayIntake := &sftpgateway.APIIntake{Client: in, Endpoints: g.Endpoints, Partners: g.Partners,
 			Environment: cfg.GatewayEnvironment}
+		if s.metrics != nil { // at zero: Prometheus sees the first of each (startRefusals)
+			for _, o := range sftpgateway.Outcomes {
+				s.metrics.uploads.Add(0, string(o))
+			}
+		}
 		s.hook = &sftpgateway.Hook{
+			Log:      log.With("component", "sftp-gateway-hook"),
 			Intake:   gatewayIntake,
 			Archive:  s.archive,
 			Username: g.Username,
 			Password: password,
+			Answered: func(o sftpgateway.Outcome) {
+				s.metrics.hooked(string(o))
+			},
 			Refused: func(user string, err error) {
 				if errors.Is(err, sftpgateway.ErrUnnamedUser) {
 					log.Error("an upload of an SFTPGo user that sftpGateway.endpoints does not name is refused: it waits there until the user is named, then the sweeper records it",
@@ -282,6 +300,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 
 	var errs []error
 	for _, e := range cfg.Endpoints {
+		// In shadow mode, before anything of the endpoint is read, its secrets first.
+		if s.shadow != "" && s.addShadowEndpoint(e, cfg.EndpointEnvironment(e)) {
+			continue
+		}
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 			continue
@@ -306,7 +328,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		return nil, err
 	}
 
-	if cc := cfg.CertificateCheck; cc == nil || !cc.Off {
+	if cc := cfg.CertificateCheck; s.shadow == "" && (cc == nil || !cc.Off) {
 		targets, err := certTargets(cfg)
 		if err != nil {
 			s.Close()
@@ -351,6 +373,16 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.perEndpoint = cfg.Deliver.PerEndpoint
 		s.foreignWait = cmp.Or(time.Duration(cfg.Deliver.ForeignWait), DefaultForeignWait)
 		s.foreignDelay = cmp.Or(opt.ForeignDelay, jobs.DefaultBusyDelay)
+		s.elsewhere.from = time.Now()
+		if leases, ok := leaser.(*lease.Postgres); ok {
+			there := &lease.Presence{Leases: leases}
+			s.pollers = append(s.pollers, func(ctx context.Context) {
+				started := time.Now()
+				s.lookElsewhere(ctx, there, func() bool {
+					return s.consumer.Taking(takingWithin) || time.Since(started) < takingWithin
+				})
+			})
+		}
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm},
 			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
 		if err != nil {
@@ -476,7 +508,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		folder := *e.Folder
 		if p := e.Poll; p != nil {
 			w := &dropfolder.Watcher{Config: folder, Archive: archive.Limit(s.archive, e.MaxFile()), Leases: leaser, Owner: owner,
-				Environment: env, Interval: time.Duration(p.Interval), Name: e.Name, Quarantine: setAside, Polled: counted.polled,
+				Environment: env, Interval: time.Duration(p.Interval), Name: senderKey(env, e.Name), Quarantine: setAside, Polled: counted.polled,
 				Deliver: func(ctx context.Context, r dropfolder.Received) error {
 					return received(ctx, receivedFile{filepath.Join(r.Dir, r.Name), writtenAt(r.ModTime), r.Ref, r.Size})
 				}}
@@ -824,16 +856,16 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 	// Only an endpoint of the job's environment: a test message never reaches production's.
 	send, ok := s.senders[senderKey(string(env.Environment), d.Endpoint)]
 	if !ok && !s.serves[string(env.Environment)] && s.foreignDelay > 0 &&
-		!job.EnqueuedAt.IsZero() && time.Since(job.EnqueuedAt) < s.foreignWait {
+		!job.EnqueuedAt.IsZero() && s.elsewhere.mayCome(string(env.Environment), job.EnqueuedAt, s.foreignWait) {
 		// No destination of that environment here: the job is for another deployment, which
 		// serves it (one per environment, sharing the queue). Given back, its attempt not
-		// counted; it fails here once no deployment took it for foreignWait, or at once when the
-		// queue gives no time of sending.
+		// counted; it fails here once no deployment that takes them was there for foreignWait (#872),
+		// or at once when the queue gives no time of sending.
 		return retry.After(fmt.Errorf("%w: no destination of %s here", jobs.ErrBusy, env.Environment),
 			giveBackDelay(s.foreignDelay, time.Since(job.EnqueuedAt)))
 	}
 	if !ok {
-		for _, other := range []string{"test", "production"} {
+		for _, other := range environments {
 			if _, elsewhere := s.senders[senderKey(other, d.Endpoint)]; elsewhere {
 				return retry.Permanent(fmt.Errorf("%w: %q is not an endpoint of %s", errWrongEnvironment, d.Endpoint, env.Environment))
 			}
@@ -853,6 +885,11 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 		return retry.After(fmt.Errorf("%w: %w", jobs.ErrBusy, busy), giveBackDelay(jobs.DefaultBusyDelay, fullFor))
 	}
 	defer release()
+	if s.shadow != "" {
+		// Every delivery passes here, whatever registered its destination: in shadow mode, nothing
+		// else is called.
+		send = func(ctx context.Context, d Delivery) error { return s.writeShadow(ctx, string(env.Environment), d) }
+	}
 	counted := s.endpoint(string(env.Environment), d.Endpoint)
 	if err := send(ctx, d); err != nil {
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
@@ -989,6 +1026,9 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 		wg.Go(func() { s.watchQueue(ctx, 15*time.Second) })
 	}
 	environments := slices.Sorted(maps.Keys(s.serves))
+	if s.shadow != "" {
+		s.log.Warn("shadow mode: every delivery goes to the shadow folder, and none to its endpoint", "folder", s.shadow)
+	}
 	s.log.Info("connectors running", "pollers", len(s.pollers), "destinations", len(s.senders), "queue", s.queueNm,
 		"environments", environments)
 	<-ctx.Done()
@@ -1042,14 +1082,9 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 		return fmt.Errorf("sftpGateway.sweep: %w", err)
 	}
 	key = bytes.TrimSpace(key) // a key read from a file usually ends with a new line
-	client := &http.Client{
-		Timeout: 2 * time.Minute,
-		// The key is a header of every request: a redirect must not carry it elsewhere.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
 	sweeper := &sftpgateway.Sweeper{
 		// SFTPGo is on the private network, like the api: not a partner's destination.
-		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: client},
+		API:     &sftpgateway.API{URL: sw.URL, Key: key, Account: sw.Account, Client: sftpgateway.NewClient()},
 		Users:   sweepUsers(g),
 		After:   time.Duration(sw.After),
 		Intake:  in,
@@ -1065,17 +1100,39 @@ func (s *Service) addSweeper(environment string, g *SFTPGatewayConfig, sw *Sweep
 	}
 	interval := time.Duration(sw.Interval)
 	if interval <= 0 {
-		interval = 5 * time.Minute
+		interval = time.Minute
 	}
 	ttl := max(2*interval, time.Minute)
 	s.metrics.gateway(interval, s.clock())
 	leaseKey := sweepLease(environment, sw)
+	told := func(report sftpgateway.SweepReport, err error) {
+		s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
+		s.metrics.wait(sweeper.Backlog())
+	}
 	sweep := func(ctx context.Context) ([]dropfolder.Received, error) {
 		err := lease.Hold(ctx, leaser, leaseKey, owner, ttl, func(ctx context.Context, h *lease.Held) error {
-			report, err := sweeper.Sweep(ctx)
-			h.Rest(interval)
-			s.metrics.sweep(report, sweeper.Folders(), err, len(sweeper.Users), s.clock())
-			return err
+			defer h.Rest(interval)
+			for {
+				began := time.Now()
+				report, err := sweeper.Sweep(ctx)
+				told(report, err)
+				// After an outage, the files that wait are more than one sweep takes: the next one starts at
+				// once, as long as each takes some. It is about the users that have them, until the interval
+				// is over and every user is looked at again.
+				for report.More && ctx.Err() == nil && time.Since(began) < interval {
+					var more error
+					report, more = sweeper.Continue(ctx)
+					err = errors.Join(err, more)
+					told(report, err)
+				}
+				if !report.More || ctx.Err() != nil {
+					return err
+				}
+				if err != nil {
+					s.metrics.sweepFailed()
+					obs.LogError(ctx, s.log, "scan failed", err, "endpoint", "sftp-gateway")
+				}
+			}
 		})
 		if errors.Is(err, lease.ErrHeld) {
 			s.metrics.sweptElsewhere()

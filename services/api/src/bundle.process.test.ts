@@ -34,7 +34,9 @@ beforeAll(async () => {
   };
   expect(scripts.build).toContain("--outdir=dist ");
   // The script as it is, but for where it writes: its options are what is tested.
-  const script = scripts.build.replace("--outdir=dist ", `--outdir=${folder} `);
+  const script = scripts.build
+    .replace("--outdir=dist ", `--outdir=${folder} `)
+    .replace(/ dist$/, ` ${folder}`);
   execFileSync("sh", ["-c", script], {
     cwd: service,
     env: { ...process.env, PATH: `${join(service, "node_modules/.bin")}:${process.env["PATH"]}` },

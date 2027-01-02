@@ -5,6 +5,9 @@
   "description": "Libredi api service",
   "license": "AGPL-3.0-only",
   "type": "module",
+  "exports": {
+    "./testing": "./src/testing.ts"
+  },
   "scripts": {
     "build": "esbuild main=src/main.ts mapping-worker=../../packages/mapping/src/worker-process.ts mapping-checker=src/configuration/document-worker.ts sample-worker=src/samples/worker.ts migrate=../../packages/db/src/main.ts --bundle --platform=node --format=esm --target=node26 --sourcemap --outdir=dist \"--banner:js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "dev": "node --watch src/main.ts",
@@ -18,6 +21,7 @@
     "@libredi/contracts": "workspace:*",
     "@libredi/db": "workspace:*",
     "@libredi/edifact": "workspace:*",
+    "@libredi/einvoice": "workspace:*",
     "@libredi/mapping": "workspace:*",
     "@libredi/registry": "workspace:*",
     "@libredi/secrets": "workspace:*",
