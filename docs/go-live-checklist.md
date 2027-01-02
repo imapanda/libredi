@@ -220,8 +220,9 @@ a box to tick. The command shows `LIBREDI_RETENTION_APPLY` of
   `.sftpgo-auth`, which those of earlier versions wrote. `LIBREDI_ADMIN_TOKEN`, the bootstrap token
   of `.env`, stops working once an admin token exists: still set, it is a note, to empty
   ([key custody](security-operations.md#key-custody)).
-- **The images**: their signatures checked before the first start
-  ([verifying an image](ci-cd.md#verifying-an-image)), a box to tick.
+- **The images**: run by the digests whose signatures `install.sh` checked
+  ([signatures](install.md#signatures)). The command reads the digests in `.env`: an image without
+  one, after `--skip-signatures` or an install by an earlier `install.sh`, is a problem to fix.
 
 ## The record of the go-live
 
