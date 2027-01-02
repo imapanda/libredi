@@ -21,7 +21,8 @@
 # One line for each check: pass, warn or fail, what was checked, what was found and, after an
 # arrow, what to do. Exits 0 when nothing failed (warnings included), 1 when a check failed, 2 on a
 # wrong option or without Docker. It changes nothing: its queries are read-only, and it sends no
-# file and no mail. It prints names, versions, states and counts: never a secret, nor what a file
+# file and no mail (scripts/pitr-check.sh, where it is on, closes a file of the database's log, as cron
+# has it do each minute). It prints names, versions, states and counts: never a secret, nor what a file
 # holds.
 set -eu
 
@@ -344,6 +345,7 @@ from_stack() {
     Queues) check=queues next="docs/operations.md#a-queue-that-does-not-drain" ;;
     Messages) check=messages next="docs/operations.md#a-failed-message-and-replay" ;;
     Scheduler) check=scheduler next="docs/operations.md#alerts" ;;
+    "API tokens") check=tokens next="docs/operations.md#api-tokens" ;;
     Alerts) check=alerts next="docs/monitoring.md" ;;
     *) check=backups next="docs/backup.md" ;;
   esac
@@ -420,6 +422,8 @@ if [ -n "$recovery" ] && [ -n "$database" ] && [ -f "$recovery" ]; then
   found=""
   while IFS= read -r line; do
     case "$line" in
+      # That of cron, each minute.
+      "pitr-check: the last check still runs"*) report warn recovery "${line#"pitr-check: "}" "docs/point-in-time-recovery.md" ;;
       "pitr-check: WARNING: "*) report warn recovery "${line#"pitr-check: WARNING: "}" "docs/point-in-time-recovery.md" ;;
       "pitr-check: "*) report fail recovery "${line#"pitr-check: "}" "docs/point-in-time-recovery.md" ;;
       *) continue ;;

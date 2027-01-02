@@ -475,7 +475,11 @@ describe("scripts/diagnose.sh", () => {
       "warn recovery: there is no base backup -> docs/point-in-time-recovery.md",
     ]);
     script("pitr-check.sh", "pitr-check: PostgreSQL does not archive its log", 2);
-    expect(of(diagnose().out, "recovery")[0]).toMatch(/^fail recovery: PostgreSQL does not archive/);
+    expect(of(diagnose().out, "recovery")[0]).toMatch(
+      /^fail recovery: PostgreSQL does not archive/,
+    );
+    script("pitr-check.sh", "pitr-check: the last check still runs: does it hang?", 2);
+    expect(of(diagnose().out, "recovery")[0]).toMatch(/^warn recovery: the last check still runs/);
     script("pitr-check.sh", "sh: out of memory", 137);
     expect(of(diagnose().out, "recovery")[0]).toMatch(/^fail recovery: .*did not end \(137\)/);
     // Its database does not answer: said once, by the check of PostgreSQL.

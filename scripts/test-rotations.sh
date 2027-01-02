@@ -19,6 +19,9 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/libredi-rotations.XXXXXX")
 install="$work/libredi"
 project="${ROTATIONS_PROJECT:-libredi-rotations}"
+# In the environment too, which wins over .env: whatever the shell of the caller has, and from the first
+# moment, nothing here can reach the stack of another installation (compose.yaml is named libredi).
+export COMPOSE_PROJECT_NAME="$project" COMPOSE_FILE=compose.yaml:compose.rotations.yaml COMPOSE_PROFILES=sftp
 workers=2
 traffic=""
 erp=""
@@ -32,7 +35,11 @@ cleanup() {
   touch "$work/stop" "$work/stop-erp"
   # shellcheck disable=SC2086 # the two loops, when they run
   wait $traffic $erp 2>/dev/null || true
-  cd "$install" 2>/dev/null || exit "$status"
+  # Interrupted before there was anything to start.
+  if ! cd "$install" 2>/dev/null || [ ! -f compose.rotations.yaml ]; then
+    rm -rf "$work"
+    exit "$status"
+  fi
   if [ "$status" -ne 0 ]; then
     for log in "$work"/rotation-*.log; do
       [ ! -e "$log" ] || { echo "--- $(basename "$log")"; tail -n 15 "$log"; } >&2
@@ -194,7 +201,10 @@ secrets() {
   echo
 }
 secrets >"$work/secrets"
+# The logs so far: those of a container go with it, and a rotation replaces most of them.
+keep_logs() { docker compose logs --no-color >>"$work/logs" 2>"$work/logs.error" || fail "the logs cannot be read: $(tail -n 1 "$work/logs.error")"; }
 rotation() {
+  keep_logs
   log="$work/rotation-$(echo "$*" | tr ' ' '_').log"
   began=$(date +%s)
   # shellcheck disable=SC2024 # its own log
@@ -208,7 +218,9 @@ rotation database-passwords
 rotation service-secret
 rotation connectors-token
 
-# Killed as a machine that stops would: no handler runs. The same command goes on.
+# Killed: no handler runs, and the commands it had started end by themselves. The same command goes on,
+# once they have, as it says until then that another rotation is running.
+keep_logs
 scripts/rotate.sh sealing-keys </dev/null >"$work/rotation-killed.log" 2>&1 &
 killed=$!
 tries=0
@@ -220,6 +232,7 @@ done
 kill -KILL "$killed"
 wait "$killed" 2>/dev/null || true
 secrets >>"$work/secrets"
+flock -w 180 .rotation/lock true || fail "what the rotation had started does not end"
 scripts/diagnose.sh --quiet --skip-endpoints >"$work/diagnosis" 2>&1 || true
 grep -q 'rotation: stopped before its end: sealing-keys' "$work/diagnosis" ||
   fail "scripts/diagnose.sh does not say that the rotation was stopped"
@@ -234,12 +247,17 @@ wait "$traffic" || true
 traffic=""
 dropped=$(cat "$work/dropped")
 tries=0
-until [ "$(query "SELECT count(*) FROM api.messages WHERE direction = 'inbound' AND state NOT IN ('received', 'parsed', 'validated', 'mapped')")" -ge "$dropped" ]; do
+until [ "$(delivered)" -ge "$dropped" ]; do
   tries=$((tries + 1))
   [ "$tries" -lt 120 ] || break
   sleep 1
 done
-sleep 3 # the last files are taken by the ERP
+tries=0
+while [ "$(find "$work/taken" -name '*.csv' | wc -l)" -lt "$dropped" ] && [ "$tries" -lt 30 ]; do
+  tries=$((tries + 1))
+  sleep 1
+done
+sleep 3 # and a file too many, if there is one
 touch "$work/stop-erp"
 wait "$erp" || true
 erp=""
@@ -256,17 +274,22 @@ echo "  From received to delivered: $(query "SELECT extract(epoch FROM max(t.del
 
 [ "$(docker compose ps --quiet worker | wc -l | tr -d ' ')" = "$workers" ] || fail "the workers are not as many as before"
 grep . "$work/secrets" | sort -u >"$work/known"
+# Five passwords and the secret of the api, each before and after, two sealing keys, three tokens.
+[ "$(wc -l <"$work/known")" -ge 15 ] || fail "the secrets to look for were not kept"
 held=$(grep -lF -f "$work/known" "$work"/rotation-*.log || true)
 [ -z "$held" ] || fail "a rotation printed a secret: $held"
-leaked=$(docker compose logs --no-color 2>/dev/null | grep -cF -f "$work/known" || true)
+keep_logs
+leaked=$(grep -cF -f "$work/known" "$work/logs" || true)
 [ "$leaked" = 0 ] || fail "$leaked lines of the logs hold a secret"
 scripts/diagnose.sh --json >"$work/diagnosis.json" || true
 # The backup it never had, the disk of this machine, and the partner that does not exist.
-wrong=$(jq -r '.checks[] | select(.status == "fail" and .check != "backups" and .check != "storage" and .check != "endpoint test/retail-sftp") | "\(.check): \(.message)"' \
+wrong=$(jq -r '.checks[] | select((.status == "fail" or .check == "rotation") and .check != "backups" and .check != "storage" and .check != "endpoint test/retail-sftp") | "\(.check): \(.message)"' \
   "$work/diagnosis.json") || fail "scripts/diagnose.sh --json did not write its document"
 [ -z "$wrong" ] || fail "scripts/diagnose.sh found: $wrong"
+left=$(find .rotation -mindepth 1 ! -name lock)
+[ -z "$left" ] || fail "the rotations left files: $left"
 # What is stored opens with the new key: the connection test gets as far as the address of the partner.
-jq -e 'any(.checks[]; .check == "endpoint test/retail-sftp" and (.message | test("SECRET|secret") | not))' "$work/diagnosis.json" >/dev/null ||
+jq -e 'any(.checks[]; .check == "endpoint test/retail-sftp" and (.message | test("DNS_FAILED")))' "$work/diagnosis.json" >/dev/null ||
   fail "the stored secret does not open: $(jq -r '.checks[] | select(.check == "endpoint test/retail-sftp") | .message' "$work/diagnosis.json")"
 
 echo "OK: every secret was changed while $dropped orders went through, each received and delivered once"
