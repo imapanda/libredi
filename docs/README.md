@@ -30,7 +30,7 @@
 | [CI/CD](ci-cd.md) | What the CI checks on every pull request, the required checks, how images and releases are published, and the protection of `main` |
 | [Partner overrides](partner-overrides.md) | The rules a partner changes in a directory (segments, elements, codes), and how the validator applies them |
 | [Performance](performance.md) | The objectives of ADR 10, how they are measured, and what one machine carries |
-| [Scaling](scaling.md) | Several replicas of a service: what they share, what each keeps for itself, when a change reaches them all, what happens when one dies |
+| [Scaling](scaling.md) | Several replicas of a service: what they share, what each keeps for itself, when a change reaches them all, what happens when one dies; fairness between partners, the connections of PostgreSQL, when to add what, and how long a queue takes to drain after an outage |
 | [Starting flows](starting-flows.md) | The messages a first production needs (orders in, order responses, despatch advices and invoices out, the supplier's side, CONTRL both ways) and the reference flow to start from for each |
 | [Onboarding a partner](partner-onboarding.md) | From a partner's specification to a mapping that passes its tests, by hand or with an AI assistant, with the tools of today |
 | [Release checklist](release-checklist.md) | What a maintainer checks before and after merging a release: CI, alerts, upgrade notes, fresh installs on amd64 and arm64, and how the release is cut |

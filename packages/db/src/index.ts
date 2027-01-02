@@ -36,6 +36,7 @@ export {
   planMigrations,
   readMigrations,
 } from "./migrate.ts";
+export { type ConnectionRoom, connectionRoom } from "./room.ts";
 export type { SqlClient } from "./stores/client.ts";
 export {
   type DuplicateKeyRecord,

@@ -29,6 +29,7 @@ import {
   DEFAULT_LIMITS,
   registerPlaces,
   registerRouteTimeouts,
+  registerServiceLimit,
   registerTokenRateLimit,
 } from "./limits.ts";
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
@@ -300,10 +301,14 @@ function v1Routes(
         });
       }
     });
+    registerServiceLimit(scope, limits.serviceRequestsPerMinute);
     // Before authentication, so that failed attempts count too.
     scope.addHook(
       "onRequest",
-      scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
+      scope.rateLimit({
+        max: (request) => request.servicePerMinute || limits.requestsPerMinute,
+        timeWindow: 60_000,
+      }),
     );
     registerRouteTimeouts(scope, limits.routeTimeoutMs, limits.requestTimeoutMs);
     try {

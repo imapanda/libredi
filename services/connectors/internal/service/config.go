@@ -56,6 +56,8 @@ type Config struct {
 	Intake *IntakeConfig `json:"intake,omitempty"`
 	// Deliver configures the consumer of transport.deliver jobs; it needs Database.
 	Deliver *DeliverConfig `json:"deliver,omitempty"`
+	// Polling bounds the polls of the source endpoints.
+	Polling *PollingConfig `json:"polling,omitempty"`
 	// CertificateCheck sets the checks of TLS certificates and SSH host keys.
 	CertificateCheck *CertCheckConfig `json:"certificateCheck,omitempty"`
 	Endpoints        []Endpoint       `json:"endpoints"`
@@ -156,6 +158,19 @@ type IntakeConfig struct {
 	Token       secret.Ref `json:"token"`
 	Environment string     `json:"environment"`
 }
+
+// PollingConfig bounds the polls of the partners' servers and mailboxes.
+type PollingConfig struct {
+	// Concurrency is how many of them a replica polls at once, DefaultPollConcurrency when zero:
+	// each holds a connection and its buffers. The next endpoint due waits for a place.
+	Concurrency int `json:"concurrency,omitempty"`
+}
+
+// DefaultPollConcurrency is how many partners' servers and mailboxes a replica polls at once.
+const DefaultPollConcurrency = 32
+
+// maxPollConcurrency keeps a replica within the memory of its container.
+const maxPollConcurrency = 256
 
 // DeliverConfig configures the consumer of the transport.deliver queue.
 type DeliverConfig struct {
@@ -308,6 +323,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Deliver != nil && (c.Deliver.PerEndpoint < 0 || c.Deliver.PerEndpoint > maxDeliverConcurrency) {
 		errs = append(errs, fmt.Errorf("deliver.perEndpoint must be from 1 to %d, or unset for the default", maxDeliverConcurrency))
+	}
+	if c.Polling != nil && (c.Polling.Concurrency < 0 || c.Polling.Concurrency > maxPollConcurrency) {
+		errs = append(errs, fmt.Errorf("polling.concurrency must be from 1 to %d, or unset for the default", maxPollConcurrency))
 	}
 	if !c.Database.IsZero() {
 		errs = append(errs, c.Database.Validate())

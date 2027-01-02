@@ -3,7 +3,7 @@ import { incidentId } from "@libredi/alerts";
 import { migrate, PgMessageStore } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AlertIncidentService } from "../alerts/incidents.ts";
 import { AlertSettingsService } from "../alerts/service.ts";
 import { describeTokenRepository } from "../auth/repository.test.ts";
@@ -1350,6 +1350,72 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         await pool.end();
       }
     });
+
+    it("records another partner's file while many of one partner wait for their turn (#776)", async () => {
+      const pool = new pg.Pool({
+        connectionString: database.url,
+        max: 4,
+        options: "-c role=libredi_api",
+      });
+      const elsewhere = await owner.connect();
+      try {
+        const newPartner = async (name: string) =>
+          String(
+            (
+              await owner.query(
+                "INSERT INTO api.partners (environment_id, name) SELECT id, $1 FROM api.environments WHERE key = 'test' RETURNING id",
+                [name],
+              )
+            ).rows[0].id,
+          );
+        const flooding = await newPartner("Flooding Retail");
+        const quiet = await newPartner("Quiet Retail");
+        const intake = new IntakeService({
+          archive: new MemoryIntakeArchive(),
+          messages: new PgMessageRepository(pool),
+          duplicates: new PgDuplicateCheck(pool),
+          queue: new PgProcessingQueue(pool),
+          unitOfWork: new PgIntakeUnitOfWork(pool),
+        });
+        const receive = (partnerId: string, n: number) =>
+          intake.receive({
+            environment: "test",
+            partnerId,
+            bytes: new TextEncoder().encode(`UNB+${partnerId}+${n}'`),
+          });
+        // Another replica records a file of the partner: its others wait for that one.
+        await elsewhere.query("BEGIN");
+        await elsewhere.query("SELECT pg_advisory_xact_lock(7230480, hashtext('test:' || $1))", [
+          flooding,
+        ]);
+        let recorded = 0;
+        const flood = Array.from({ length: 12 }, (_, n) =>
+          receive(flooding, n).then(() => void recorded++),
+        );
+        // One of them waits for the other replica, with a connection; the others for that one.
+        // They are more than the pool has connections, and the other partner's go through.
+        await vi.waitFor(async () => {
+          const { rows } = await owner.query(
+            `SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+          );
+          expect(rows[0]?.waiting).toBe(1);
+        }, 3_000);
+        for (let n = 0; n < 3; n++) await receive(quiet, n);
+        expect(recorded).toBe(0);
+        await elsewhere.query("COMMIT");
+        await Promise.all(flood);
+        expect(recorded).toBe(12);
+        await owner.query(
+          "DELETE FROM pgmq.q_messages WHERE (message ->> 'messageId')::uuid IN (SELECT id FROM api.messages WHERE partner_id = ANY ($1))",
+          [[flooding, quiet]],
+        );
+      } finally {
+        await elsewhere.query("ROLLBACK");
+        elsewhere.release();
+        await pool.end();
+      }
+    }, 20_000);
 
     it("answers PartnerBusy to a file that waited too long for its partner's lock (#480)", async () => {
       const holder = await owner.connect();

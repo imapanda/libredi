@@ -282,6 +282,13 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		}
 	}
 
+	// The partners' servers and mailboxes are polled a number at a time. Not the folders: they are
+	// the ERP's, read in a moment, and must not wait behind slow servers.
+	polls := DefaultPollConcurrency
+	if cfg.Polling != nil {
+		polls = cmp.Or(cfg.Polling.Concurrency, polls)
+	}
+	remotes := lease.Limit(leaser, polls)
 	var errs []error
 	for _, e := range cfg.Endpoints {
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
@@ -294,7 +301,11 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			log.Warn("an endpoint names no environment: it serves intake.environment's", "endpoint", e.Name,
 				"environment", cfg.EndpointEnvironment(e))
 		}
-		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
+		leases := lease.Leaser(remotes)
+		if e.Kind == KindFolder {
+			leases = leaser
+		}
+		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leases, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
 	}

@@ -30,6 +30,7 @@ import { loadSampleLibrary } from "./samples/library.ts";
 import { SampleValidator } from "./samples/validator.ts";
 import { SpecificationService } from "./specifications/service.ts";
 import { type PostgresStorage, postgresStorage } from "./storage/postgres.ts";
+import { checkConnections } from "./storage/room.ts";
 
 export { SERVICE } from "./app.ts";
 
@@ -234,6 +235,15 @@ export async function createApiServer(
   await app.ready();
   if (!(await tokens.hasActiveAdmin())) {
     app.log.warn("no admin API token: set LIBREDI_ADMIN_TOKEN (scripts/init-env.sh generates one)");
+  }
+  if (storage !== undefined) {
+    try {
+      await checkConnections(storage.room, databaseConnections, app.log);
+    } catch (error) {
+      await app.close();
+      await storage.close();
+      throw error;
+    }
   }
   // The gauges of the messages (#453), counted in the database only when the metrics are served.
   const figures: MessageMetrics | undefined =
