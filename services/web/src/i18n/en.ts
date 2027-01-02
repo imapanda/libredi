@@ -120,7 +120,7 @@ export const en = {
   "changed.since":
     "Not saved yet: someone else changed this while you had it open ({fields}). What you typed is still here, and the rest is now as they left it. Check it, then save again.",
   "changed.elsewhere":
-    "Not saved yet: someone else changed this while you had it open, in something this form does not show, and which stays. What you typed is still here: save again.",
+    "Not saved yet: someone else saved this while you had it open. Nothing that this form shows is different, and what you typed is still here: save again.",
   "changed.both":
     "You both changed these: saving puts what you typed in place of what there is now.",
   "changed.now": "{field}, now:",

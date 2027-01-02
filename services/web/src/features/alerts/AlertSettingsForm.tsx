@@ -107,6 +107,7 @@ export function AlertSettingsForm({
     onRefused,
     onSaved: recordSaved,
   } = useRecord(settings, {
+    held,
     heldOf: formOf,
     read: () =>
       queryClient.fetchQuery({
@@ -128,7 +129,7 @@ export function AlertSettingsForm({
         params: { environment },
         body: { ...toUpdate(held), expectedSavedAt: record.savedAt },
       }),
-    onError: (error) => onRefused(error, held),
+    onError: (error) => onRefused(error),
     onSuccess: (data) => {
       recordSaved(data);
       queryClient.setQueryData(["alert-settings", environment], data);
@@ -322,26 +323,26 @@ export function AlertSettingsForm({
         </div>
       </fieldset>
 
+      {save.isError &&
+        (changed === undefined ? (
+          <ProblemMessage error={save.error} message="alerts.saveError" />
+        ) : (
+          <ChangedSinceNotice
+            changed={changed}
+            labelOf={(field) => t(LABELS[field])}
+            textOf={(field, now) =>
+              field === "channels"
+                ? now.channels
+                    .map((channel) => (channel.type === "email" ? channel.to : channel.url))
+                    .join(", ") || t("changed.none")
+                : field === "failed"
+                  ? t(now.failed ? "alerts.saved.yes" : "alerts.saved.no")
+                  : now[field] || t("changed.none")
+            }
+          />
+        ))}
+      {test.isError && <ProblemMessage error={test.error} message="alerts.testError" />}
       <div aria-live="polite">
-        {save.isError &&
-          (changed === undefined ? (
-            <ProblemMessage error={save.error} message="alerts.saveError" />
-          ) : (
-            <ChangedSinceNotice
-              changed={changed}
-              labelOf={(field) => t(LABELS[field])}
-              textOf={(field, now) =>
-                field === "channels"
-                  ? now.channels
-                      .map((channel) => (channel.type === "email" ? channel.to : channel.url))
-                      .join(", ") || t("changed.none")
-                  : field === "failed"
-                    ? t(now.failed ? "alerts.saved.yes" : "alerts.saved.no")
-                    : now[field] || t("changed.none")
-              }
-            />
-          ))}
-        {test.isError && <ProblemMessage error={test.error} message="alerts.testError" />}
         {test.isSuccess && <p>{t("alerts.testSent", { channels: String(test.data.channels) })}</p>}
       </div>
       <div className="row">

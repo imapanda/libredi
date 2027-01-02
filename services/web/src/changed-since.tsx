@@ -1,5 +1,5 @@
 import { ApiError } from "@libredi/api-client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { rebased } from "./changes.ts";
 import { useI18n } from "./i18n/i18n.tsx";
 
@@ -23,10 +23,13 @@ export interface ChangedSince<H extends object> {
 export function useRecord<R, H extends object>(
   opened: R,
   {
+    held,
     heldOf,
     read,
     take,
   }: {
+    /** What the form holds. */
+    readonly held: H;
     /** What the form holds for a record. */
     readonly heldOf: (record: R) => H;
     /** The record as it is now; undefined when it is no longer there. */
@@ -36,18 +39,23 @@ export function useRecord<R, H extends object>(
   },
 ) {
   const [record, setRecord] = useState(opened);
+  // What is typed while the record is read again counts too: the last there is, not what was sent.
+  const latest = useRef(held);
+  useEffect(() => {
+    latest.current = held;
+  });
   const [changed, setChanged] = useState<ChangedSince<H> | undefined>();
   return {
     record,
     changed,
-    /** For the `onError` of the save: what the form held when it was sent. */
-    onRefused: async (error: unknown, held: H) => {
+    /** For the `onError` of the save. */
+    onRefused: async (error: unknown) => {
       setChanged(undefined);
       if (!(error instanceof ApiError) || error.problem?.code !== "CHANGED_SINCE_READ") return;
       // Without an answer, the refusal of the api is shown, which says to read again.
       const now = await read().catch(() => undefined);
       if (now === undefined) return;
-      const next = rebased(held, heldOf(record), heldOf(now));
+      const next = rebased(latest.current, heldOf(record), heldOf(now));
       setRecord(now);
       take(next.held);
       setChanged({ theirs: next.theirs, both: next.both, now: heldOf(now) });

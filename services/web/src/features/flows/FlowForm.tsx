@@ -170,6 +170,7 @@ export function FlowForm({
   const [draft, setDraft] = useState<FlowDraft>(() => flowDraft(flow));
   const keep = useFormGuard(draft);
   const { record, changed, onRefused } = useRecord(flow, {
+    held: draft,
     heldOf: flowDraft,
     read: async () => {
       const { items } = await queryClient.fetchQuery({
@@ -216,7 +217,7 @@ export function FlowForm({
         body: { ...changes, expectedUpdatedAt: record.updatedAt },
       });
     },
-    onError: (error) => onRefused(error, draft),
+    onError: (error) => onRefused(error),
     onSuccess: () => {
       keep(draft);
       return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
