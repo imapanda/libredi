@@ -58,10 +58,12 @@ describe("replaying several messages from the list", () => {
     await user.selectOptions(within(panel).getByLabelText("Mapping"), "7");
     await user.type(within(panel).getByLabelText("Why (optional)"), "mapping fixed");
     const review = within(panel).getByRole("button", { name: "Review the replay (selected: 2)" });
-    // A delivered message is delivered again: it is confirmed in so many words.
-    expect((review as HTMLButtonElement).disabled).toBe(true);
-    await user.click(within(panel).getByLabelText(/their files will be delivered again/));
+    // A delivered message is delivered again when it is asked for in so many words.
+    await user.click(within(panel).getByLabelText(/deliver their files again too/));
     await user.click(review);
+    expect(
+      within(panel).getByText("Files delivered already will be delivered again."),
+    ).toBeTruthy();
 
     const title = within(panel).getByRole("heading", { name: "Confirm the replay in Test" });
     expect(document.activeElement).toBe(title);
@@ -81,6 +83,7 @@ describe("replaying several messages from the list", () => {
         environment: "test",
         key: expect.stringMatching(/^bulk-[0-9a-f-]{36}$/),
         body: {
+          deliverAgain: [delivered],
           messageIds: [delivered, failed],
           mappings: [{ mappingId: "7", version: 2 }],
           reason: "mapping fixed",
@@ -94,6 +97,60 @@ describe("replaying several messages from the list", () => {
     expect(await screen.findAllByRole("link", { name: "failed.edi" })).toHaveLength(2);
     expect(within(panel).getByText("Selected: 0 of 100 at most per replay.")).toBeTruthy();
     expect(await audit()).toEqual([]);
+  });
+
+  it("replays what is left of a list done yesterday, and delivers nothing twice (#686)", async () => {
+    let left = "";
+    let done = "";
+    const { api, user } = await open("operator", (api) => {
+      left = api.addMessage({ fileName: "left.edi", state: "failed" });
+      done = api.addMessage({
+        fileName: "done.edi",
+        state: "failed",
+        replay: { id: "01900000-0000-7000-8000-000000000099", state: "delivered" },
+      });
+      api.config.delivered.add(done);
+    });
+    // The list says what became of it, and "all" leaves it out.
+    expect(await screen.findByRole("link", { name: "Replayed: Delivered" })).toBeTruthy();
+    await user.click(
+      screen.getByRole("checkbox", { name: "Select every message shown that can be replayed" }),
+    );
+    const isTicked = (name: string) =>
+      (screen.getByRole("checkbox", { name: `Select ${name}` }) as HTMLInputElement).checked;
+    expect([isTicked("left.edi"), isTicked("done.edi")]).toEqual([true, false]);
+    // Ticked by hand with the others, it is refused alone, without a word to the contrary.
+    await user.click(screen.getByRole("checkbox", { name: "Select done.edi" }));
+    await user.click(screen.getByRole("button", { name: "Review the replay (selected: 2)" }));
+    expect(screen.getByText(/^No file is delivered twice/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Replay now (2)" }));
+    await screen.findByText(/Replayed: 1\..*Refused: 1\./);
+    expect(api.bulkReplays[0]?.body).toEqual({ messageIds: expect.arrayContaining([left, done]) });
+  });
+
+  it("asks to confirm the messages that the api refused to deliver twice, when selected again", async () => {
+    let failed = "";
+    const { api, user } = await open("operator", (api) => {
+      failed = api.addMessage({ fileName: "failed.edi", state: "failed" });
+      api.config.delivered.add(failed);
+    });
+    const send = async () => {
+      await user.click(screen.getByRole("button", { name: "Review the replay (selected: 1)" }));
+      await user.click(screen.getByRole("button", { name: "Replay now (1)" }));
+    };
+    const confirm = /deliver their files again too/;
+    await user.click(await screen.findByRole("checkbox", { name: "Select failed.edi" }));
+    expect(screen.queryByLabelText(confirm)).toBeNull();
+    await send();
+    await screen.findByText(/Replayed: 0\..*Refused: 1\./);
+    await user.click(screen.getByRole("checkbox", { name: "Select failed.edi" }));
+    await user.click(screen.getByLabelText(confirm));
+    await send();
+    await screen.findByText(/Replayed: 1\..*Refused: 0\./);
+    expect(api.bulkReplays.map(({ body }) => body)).toEqual([
+      { messageIds: [failed] },
+      { messageIds: [failed], deliverAgain: [failed] },
+    ]);
   });
 
   it("replays with the versions of each message's flow by default, sending none", async () => {

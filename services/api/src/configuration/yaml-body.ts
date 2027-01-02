@@ -23,6 +23,24 @@ class YamlBodyError extends Error {
 /** Most aliases a document may use: enough for a mapping, too few to blow it up in memory. */
 const MOST_ALIASES = 100;
 
+/** Values a document may hold whatever its length. */
+const ALWAYS_READ = 100_000;
+
+/** Whether a value holds more than `most` values, counted until then, each alias as its copy. */
+function largerThan(value: unknown, most: number): boolean {
+  let left = most;
+  const open = [value];
+  while (open.length > 0) {
+    const next = open.pop();
+    if (next === null || typeof next !== "object") continue;
+    for (const item of Array.isArray(next) ? next : Object.values(next)) {
+      if (--left < 0) return true;
+      if (item !== null && typeof item === "object") open.push(item);
+    }
+  }
+  return false;
+}
+
 /**
  * Whether a value holds a key that the JSON bodies of the api refuse (Fastify's `protoAction` and
  * `constructorAction`): `__proto__`, or `constructor` holding `prototype`.
@@ -107,6 +125,13 @@ export function yamlBody(text: string): unknown {
   } catch {
     // Too many aliases, or a document too deep to read.
     throw new YamlBodyError("The body is not a YAML document the api reads (too many aliases).");
+  }
+  // A hundred aliases of one large list make a value that takes minutes to walk: no larger than
+  // what the same text could say without them.
+  if (largerThan(value, Math.max(text.length, ALWAYS_READ))) {
+    throw new YamlBodyError(
+      "The body is not a YAML document the api reads (its aliases make it too large).",
+    );
   }
   if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value) ?? "null"))) {
     throw new YamlBodyError(

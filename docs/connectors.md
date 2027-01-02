@@ -249,6 +249,10 @@ endpoint.
     configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
     `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
     fires;
+  - the endpoint or its partner turned off in the api by an administrator
+    ([operations](operations.md#what-is-turned-off-takes-no-file)): the log warns with
+    `INTAKE_TURNED_OFF`, `libredi_connector_intake_turned_off_total` counts them, and nothing
+    alerts: a poll that meets nothing else counts as a clean one;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -668,6 +672,7 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose polling stopped (alert `LibrediEndpointDisabled`) |
 | `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
+| `libredi_connector_intake_turned_off_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because an administrator turned the endpoint or its partner off in the api (no alert) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
 | `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
 | `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |

@@ -27,6 +27,7 @@ import {
   type ReplayVersion,
   type StateCount,
   type StoredMessage,
+  type TakenOver,
 } from "./repository.ts";
 
 export { ReplayRefused } from "./repository.ts";
@@ -80,6 +81,43 @@ export class ArchiveObjectGone extends Error {
 export class ArchiveMismatch extends Error {
   override readonly name = "ArchiveMismatch";
   readonly statusCode = 422;
+  /** Which reference: programs tell them apart (#648). */
+  readonly problemCode: "ARCHIVE_OBJECT_MISSING" | "ENDPOINT_MISMATCH" | "ENDPOINT_UNKNOWN";
+  constructor(code: ArchiveMismatch["problemCode"], message: string) {
+    super(message);
+    this.problemCode = code;
+  }
+}
+
+/**
+ * A file that came through a disabled endpoint, or that is an inactive partner's: nothing of it is
+ * recorded. 409, which is about the configuration and not about the file: the connectors leave the
+ * file where it is and ask again at their next poll, so that it comes in once an administrator
+ * enables the endpoint or the partner again.
+ */
+export class IntakeClosed extends Error {
+  override readonly name = "IntakeClosed";
+  readonly statusCode = 409;
+  readonly problemCode: "ENDPOINT_DISABLED" | "PARTNER_INACTIVE";
+  /** What is closed: the id of the endpoint or of the partner. */
+  readonly targetId: string;
+  /** The endpoint the file came through, when there is one. */
+  readonly endpointId: string | undefined;
+  constructor(
+    code: IntakeClosed["problemCode"],
+    targetId: string,
+    environment: string,
+    endpointId?: string,
+  ) {
+    super(
+      code === "ENDPOINT_DISABLED"
+        ? `Endpoint ${targetId} is disabled in ${environment}: it takes no file until it is enabled.`
+        : `Partner ${targetId} is not active in ${environment}: no file of its is taken until it is.`,
+    );
+    this.problemCode = code;
+    this.targetId = targetId;
+    this.endpointId = endpointId;
+  }
 }
 
 /**
@@ -90,6 +128,7 @@ export class ArchiveMismatch extends Error {
 export class UnknownPartner extends Error {
   override readonly name = "UnknownPartner";
   readonly statusCode = 422;
+  readonly problemCode = "PARTNER_UNKNOWN";
 }
 
 export interface IntakeResult {
@@ -103,6 +142,8 @@ export interface ReplayRequest {
   readonly messageId: string;
   readonly mappings: readonly { readonly mappingId: string; readonly version: number }[];
   readonly reason?: string | undefined;
+  /** Whether the file may be delivered again, when it was already (WouldDeliverAgain). */
+  readonly deliverAgain?: boolean | undefined;
   readonly idempotencyKey?: string | undefined;
   /** The token that asks for the replay. */
   readonly tokenId: string;
@@ -124,13 +165,17 @@ export interface FlowStep {
   readonly version: number;
 }
 
-/** The same idempotency key was sent with other bytes: a caller bug, never silently accepted. */
+/**
+ * The same idempotency key was sent with other bytes, or for another partner: a caller bug, never
+ * silently accepted.
+ */
 export class IdempotencyConflict extends Error {
   override readonly name = "IdempotencyConflict";
   readonly statusCode = 409;
+  readonly problemCode = "IDEMPOTENCY_KEY_REUSED";
   constructor(existingId: string) {
     super(
-      `This Idempotency-Key was used for message ${existingId}, with other bytes. Use a new key for a new file.`,
+      `This Idempotency-Key was used for message ${existingId}, with other bytes or another partner. Use a new key for a new file.`,
     );
   }
 }
@@ -225,7 +270,7 @@ export class IntakeService {
   /** Receives the bytes of a file: archives them, then records the message. */
   async receive(request: IntakeRequest): Promise<IntakeResult> {
     const sha256 = sha256Of(request.bytes);
-    const earlier = await this.#earlier(request.environment, request.idempotencyKey, sha256);
+    const earlier = await this.#earlier(request, sha256);
     if (earlier !== undefined) return earlier;
     // Without an endpoint, a file sent to the api is a partner's: inbound, and of a partner that
     // exists, whose limits it counts against.
@@ -260,11 +305,7 @@ export class IntakeService {
    * not travel twice). The archive must hold it with the size given.
    */
   async receiveArchived(request: ArchivedIntakeRequest): Promise<IntakeResult> {
-    const earlier = await this.#earlier(
-      request.environment,
-      request.idempotencyKey,
-      request.sha256,
-    );
+    const earlier = await this.#earlier(request, request.sha256);
     if (earlier !== undefined) return earlier;
     if (request.endpointId === undefined && request.partnerId === undefined) {
       throw new UnknownPartner(
@@ -290,6 +331,7 @@ export class IntakeService {
     const stat = await this.#archive.stat(request.sha256);
     if (stat === undefined || stat.size !== request.size) {
       throw new ArchiveMismatch(
+        "ARCHIVE_OBJECT_MISSING",
         `The archive holds no object ${request.sha256} of ${request.size} bytes: write the file first.`,
       );
     }
@@ -336,12 +378,19 @@ export class IntakeService {
     });
   }
 
-  /** Refuses a partner that is not one of the environment (UnknownPartner). */
-  async #knownPartner(environment: string, partnerId: string): Promise<void> {
+  /**
+   * Refuses a partner that is not one of the environment (UnknownPartner), or is not active there
+   * (IntakeClosed).
+   */
+  async #knownPartner(environment: string, partnerId: string, endpointId?: string): Promise<void> {
     const check = this.#endpoints.partner;
     if (check === undefined) return;
-    if (!(await check.call(this.#endpoints, environment, partnerId))) {
+    const partner = await check.call(this.#endpoints, environment, partnerId);
+    if (partner === undefined) {
       throw new UnknownPartner(`There is no partner ${partnerId} in ${environment}.`);
+    }
+    if (!partner.active) {
+      throw new IntakeClosed("PARTNER_INACTIVE", partnerId, environment, endpointId);
     }
   }
 
@@ -362,8 +411,12 @@ export class IntakeService {
     const endpoint = await this.#endpoints.endpoint(request.environment, request.endpointId);
     if (endpoint === undefined) {
       throw new ArchiveMismatch(
+        "ENDPOINT_UNKNOWN",
         `There is no endpoint ${request.endpointId} in ${request.environment}: its direction is unknown.`,
       );
+    }
+    if (!endpoint.enabled) {
+      throw new IntakeClosed("ENDPOINT_DISABLED", endpoint.id, request.environment, endpoint.id);
     }
     // The ERP's endpoint: outbound, for the partner the caller names, if any. Not on the SFTP
     // gateway (sftp-folder): there a partner names the SFTPGo user of that partner, mapped to the
@@ -371,6 +424,7 @@ export class IntakeService {
     if (endpoint.partnerId === null) {
       if (request.partnerId !== undefined && endpoint.kind === "sftp-folder") {
         throw new ArchiveMismatch(
+          "ENDPOINT_MISMATCH",
           `Endpoint ${request.endpointId} is the ERP's on the SFTP gateway: a file of partner ${request.partnerId} does not come through it.`,
         );
       }
@@ -379,8 +433,13 @@ export class IntakeService {
     // A partner's endpoint: the file is that partner's, whatever the caller says.
     if (request.partnerId !== undefined && request.partnerId !== endpoint.partnerId) {
       throw new ArchiveMismatch(
+        "ENDPOINT_MISMATCH",
         `Endpoint ${request.endpointId} belongs to partner ${endpoint.partnerId}, not ${request.partnerId}.`,
       );
+    }
+    // Checked already when the caller named it too.
+    if (request.partnerId === undefined) {
+      await this.#knownPartner(request.environment, endpoint.partnerId, endpoint.id);
     }
     return {
       direction: "inbound",
@@ -390,11 +449,31 @@ export class IntakeService {
     };
   }
 
-  /** The message an idempotency key already recorded, if any; 409 when its bytes differ. */
-  async #earlier(environment: string, key: string | undefined, sha256: string) {
-    if (key === undefined) return undefined;
-    const earlier = await this.#messages.findByIdempotencyKey(environment, key);
-    return earlier === undefined ? undefined : this.#replay(earlier, sha256);
+  /**
+   * The message an idempotency key already recorded, if any; 409 when its bytes differ, or the
+   * partner that the caller names.
+   */
+  async #earlier(
+    request: Pick<IntakeRequest, "environment" | "idempotencyKey" | "partnerId">,
+    sha256: string,
+  ) {
+    if (request.idempotencyKey === undefined) return undefined;
+    const earlier = await this.#messages.findByIdempotencyKey(
+      request.environment,
+      request.idempotencyKey,
+    );
+    if (earlier === undefined) return undefined;
+    // A file of the ERP gets its partner from its flow: only a partner that was recorded is compared.
+    const { partnerId } = request;
+    if (
+      earlier.direction === "inbound" &&
+      partnerId !== undefined &&
+      earlier.partnerId !== null &&
+      earlier.partnerId !== partnerId
+    ) {
+      throw new IdempotencyConflict(earlier.id);
+    }
+    return this.#replay(earlier, sha256);
   }
 
   /** Records the message of archived bytes, and counts it once recorded (#177). */
@@ -575,6 +654,7 @@ export class IntakeService {
         actor: { kind: "token", id: request.tokenId },
         reason: request.reason ?? null,
         idempotencyKey: request.idempotencyKey ?? null,
+        deliverAgain: request.deliverAgain ?? false,
         at: now,
       });
       const { message } = result;
@@ -604,6 +684,11 @@ export class IntakeService {
       items: page,
       nextCursor: items.length > filter.limit && last !== undefined ? last.id : null,
     };
+  }
+
+  /** The messages that took over the replayed ones among `messages`, by the id they replay. */
+  takenOver(messages: readonly StoredMessage[]): Promise<ReadonlyMap<string, TakenOver>> {
+    return this.#messages.takenOver(messages.map((message) => message.id));
   }
 
   /** The file of a message, from the archive: read only for a message the caller may see. */

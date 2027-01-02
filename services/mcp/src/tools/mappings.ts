@@ -125,7 +125,16 @@ export function registerMappingTools(tools: Toolbox): void {
       "Lists the versions of a mapping, newest first, a page at a time: number, status (`draft`, which runs in test only; `promoted`, frozen and run in production; `retired`, kept for replays), when each was created and promoted. Use get_mapping_version for the document itself.",
     input: { mappingId: itemId("The id of the mapping, from list_mappings."), ...pageInput },
     run: async (input, api) => {
-      const { items } = await api.listMappingVersions({ params: { id: input.mappingId } });
+      const items: Listed[] = [];
+      // The api gives them a page at a time, without their documents.
+      for (let cursor: string | null | undefined; cursor !== null; ) {
+        const listed = await api.listMappingVersions({
+          params: { id: input.mappingId },
+          query: { limit: "100", ...(cursor === undefined ? {} : { cursor }) },
+        });
+        items.push(...listed.items);
+        cursor = listed.nextCursor;
+      }
       const page = pageOf(items, input, "versions, newest first");
       const short = page.items.map(({ version, status, sha256, createdAt, promotedAt }) => ({
         version,
@@ -309,10 +318,8 @@ const fixturesOf = (document: Document): number =>
   Array.isArray(document["fixtures"]) ? document["fixtures"].length : 0;
 
 /** A version as the list gives it: what it has of its document is its SHA-256. */
-type Version = Pick<
-  Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number],
-  "mappingId" | "version" | "status" | "sha256"
->;
+type Listed = Awaited<ReturnType<LibrediApi["listMappingVersions"]>>["items"][number];
+type Version = Pick<Listed, "mappingId" | "version" | "status" | "sha256">;
 type Reader = Pick<LibrediApi, "getMappingVersion">;
 
 /** A document can take 5 MiB: each is read on its own, when it is needed. */
