@@ -120,9 +120,10 @@ echo "The partner's client accepted the same host key, and its new order was del
 sed 's/DES-0001/DES-0002/' examples/flows/csv-to-desadv/fixtures/des-0001.csv \
   >"$work/erp/out/despatch-after-restore.csv"
 tries=0
-until [ -f "$work/partner/in/$next.edi" ]; do
+# Of the test environment, so marked as a test in its name too (#604, #608).
+until [ -f "$work/partner/in/$next.test.edi" ]; do
   tries=$((tries + 1))
-  [ "$tries" -lt 90 ] || { echo "No $next in the partner's folder after the restore" >&2; ls "$work/partner/in" >&2; exit 1; }
+  [ "$tries" -lt 90 ] || { echo "No $next.test.edi in the partner's folder after the restore" >&2; ls "$work/partner/in" >&2; exit 1; }
   sleep 1
 done
 
