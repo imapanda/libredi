@@ -551,9 +551,9 @@ that lost the job's lease sends none. The envelope names the message; the payloa
 the `deliveryId` (the id of the `transport.deliver` job in its queue), the file delivered
 (`archiveSha256`), the outcome (`delivered` or `failed`), the time and the attempt. A
 failure has a code (`UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT`, `INVALID_JOB`,
-`FILE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`, `WORKER_STOPPED`, and the
-codes below) and a generic text: no data from the file or the partner's answer, which
-stays in the debug logs.
+`FILE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE`, `CONFLICT`, `DESTINATION_FORBIDDEN`, `NOT_TEXT`,
+`WORKER_STOPPED`, and the codes below) and a generic text: no data from the file or the partner's
+answer, which stays in the debug logs.
 
 | Code | What to do |
 | --- | --- |
@@ -561,6 +561,7 @@ stays in the debug logs.
 | `AUTHENTICATION_FAILED` | Correct the user, the password or the key of the endpoint |
 | `HOST_KEY_MISMATCH`, `TLS_UNTRUSTED` | Check with the partner, by another channel, before trusting a new key or certificate ([recovery](operations.md#a-certificate-or-a-host-key)) |
 | `FOLDER_MISSING`, `PERMISSION_DENIED`, `DISK_FULL` | The folder of the endpoint, its rights or its room, at the destination |
+| `ARCHIVE_UNAVAILABLE` | The disk or the volume of our archive did not answer, and nothing is wrong at the destination: once it is back, send the letter again, as for `UNREACHABLE` |
 | `CONFLICT` | Another file has that name there: the partner takes it away, or the flow names its files otherwise |
 | `UNCONFIRMED` (a mail) | The mail server did not say whether it took the mail: ask the recipient before sending it again |
 | `TOO_LARGE` (a mail) | The mail is over what the mail server takes |
