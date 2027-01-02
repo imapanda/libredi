@@ -859,9 +859,13 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
   ```bash
   docker compose stop api worker connectors sftp-gateway
   scripts/restore.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.key.pub \
-    --identity ~/libredi-backup.key --archive ./data/archive --yes
+    --identity ~/libredi-backup.key --archive ./data/archive --keep-numbering --yes
   docker compose up --wait
   ```
+
+  `--keep-numbering` when the database in use still works, `--advance-numbering <n>` when it is lost:
+  a reference sent twice is a duplicate for the partner ([restore](backup.md#restore)). The database
+  in use is set aside, not deleted.
 
 - **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
   once, put the new public key in the recipients file, and take a backup.
