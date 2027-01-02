@@ -2,9 +2,11 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
+import { documentSha256 } from "@libredi/mapping/digest";
 import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
+import { mappingVersions } from "./mapping-versions.ts";
 import { reason } from "./plain.ts";
 
 /*
@@ -114,6 +116,28 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
  */
 const asWritten = (value: unknown): string => JSON.stringify(value);
 
+/**
+ * The newest version of a mapping that holds this document as written, if any. The list gives no
+ * document: only those of the same SHA-256, which are the same but for the order of their fields,
+ * are read. A retired version is kept for replays, not chained again: the same document gets a new
+ * one.
+ */
+async function sameVersion(
+  api: LibrediApi,
+  mappingId: string,
+  document: unknown,
+): Promise<{ readonly version: number } | undefined> {
+  const sha256 = documentSha256(document);
+  for await (const known of mappingVersions(api, mappingId)) {
+    if (known.status === "retired" || known.sha256 !== sha256) continue;
+    const version = await api.getMappingVersion({
+      params: { id: mappingId, version: String(known.version) },
+    });
+    if (asWritten(version.document) === asWritten(document)) return version;
+  }
+  return undefined;
+}
+
 /** Something the configuration lacks for the import: the partner or an endpoint. */
 export class ImportRefused extends Error {}
 
@@ -170,11 +194,7 @@ export async function importFlow(
   for (const { name, document } of flow.mappings) {
     let mapping = known.find((m) => m.name === name);
     if (mapping === undefined) mapping = await api.createMapping({ body: { name } });
-    const versions = (await api.listMappingVersions({ params: { id: mapping.id } })).items;
-    // A retired version is kept for replays, not chained again: the same document gets a new one.
-    const same = versions
-      .filter((v) => v.status !== "retired" && asWritten(v.document) === asWritten(document))
-      .sort((a, b) => b.version - a.version)[0];
+    const same = await sameVersion(api, mapping.id, document);
     const version =
       same ??
       (await api.createMappingVersion({

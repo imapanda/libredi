@@ -144,6 +144,67 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   remove them from the documents and scripts you send. In production the names change only where two
   partners' files go to one endpoint (`<reference>-<message id>.edi`). Tell a partner whose system
   reads the names of your test files.
+- **Endpoints and partners that are turned off** (#469): until now an endpoint with `enabled: false`
+  and a partner with `active: false` still let files in. From this version on, the api takes none
+  ([operations](operations.md#what-is-turned-off-takes-no-file)): the files wait at their source
+  until they are turned on again, and a file sent under the name of one that waits replaces it.
+  Before you upgrade, list those that received a message in the last 90 days, and turn on again
+  those you still use: a partner in the console, an endpoint with
+  `PATCH /api/environments/<env>/endpoints/<id>` and `{"enabled": true}`:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, 'endpoint' AS what, n.id, n.name, max(m.received_at) AS last_file
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      JOIN api.messages m ON m.endpoint_id = n.id AND m.environment_id = n.environment_id
+      WHERE NOT n.enabled AND m.received_at > now() - interval '90 days' AND m.replay_of IS NULL
+      GROUP BY e.key, n.id, n.name
+    UNION ALL
+    SELECT e.key, 'partner', p.id, p.name, max(m.received_at)
+      FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
+      JOIN api.messages m ON m.partner_id = p.id AND m.environment_id = p.environment_id
+      WHERE NOT p.active AND m.direction = 'inbound' AND m.received_at > now() - interval '90 days'
+        AND m.replay_of IS NULL
+      GROUP BY e.key, p.id, p.name
+    ORDER BY 1, 2, 4;"
+  ```
+
+- **Settings of the endpoints** (#469): more names hold a secret, and are refused with a value when
+  an endpoint is saved (`bearer`, `auth`, `hmac`, `pw`, `apikeys`, `privateKeyPem`, an address with
+  a password). What was saved before keeps working, and only administrators read it. This query
+  lists what to look at, by the name of the setting, and it may list one that holds no secret. Put
+  each secret in a [stored secret](connectors.md#stored-secrets), name it by reference, and change
+  the secret itself if others may have read it:
+
+  ```bash
+  docker compose exec -T postgres psql -U libredi -d libredi -c "
+    SELECT e.key AS environment, n.id, n.name, x.setting
+      FROM api.endpoints n JOIN api.environments e ON e.id = n.environment_id
+      CROSS JOIN LATERAL (
+        SELECT s->>'key' AS setting
+          FROM jsonb_path_query(n.settings, '$.** ? (@.type() == \"object\").keyvalue()') s
+          WHERE s->>'key' ~* '((password|secret|token|credential|api[ _-]?key)s?|pass(wd|phrase)?|pwd?|key|auth(orization)?|bearer|hmac)[ _-]?(pem|base64|hex|value|text)?$'
+            AND NOT s->>'key' ~* '(public|host)[ _-]?key$'
+            AND jsonb_typeof(s->'value') NOT IN ('null', 'boolean')
+            AND NOT (jsonb_typeof(s->'value') = 'object' AND s->'value' ?| ARRAY['stored', 'env', 'file'])
+        UNION
+        SELECT 'an address with a password' FROM jsonb_path_query(n.settings, '$.**') v
+          WHERE jsonb_typeof(v) = 'string'
+            AND v #>> '{}' ~* '^ *(https?:/*[^/@]+@|[a-z][a-z0-9+.-]*:/*[^/@:]*:[^/@]+@)'
+      ) x
+      ORDER BY 1, 2, 4;"
+  ```
+
+- **The console that alerts link to** (#634): saving the alert settings refuses a `consoleUrl` over
+  `http://`, except on the machine itself (`http://localhost:8080`). Settings saved before, and those
+  of the worker's file, keep alerting, and the worker says at start what to correct.
+- **Promotions through the api** (#687): a program that promotes flows sends the report it read,
+  `{"reviewed": "<digest of the check>"}` ([contract](../contracts/openapi/api.yaml), `promoteFlow`);
+  without it the answer is 400. The console of the same version does it.
+- **Replays through the api** (#665, #686): a program that replays a message whose file was delivered,
+  by it or by another replay, says so with `"deliverAgain": true`, and in a replay of several with the
+  list of those messages (`"deliverAgain": ["<id>", …]`). Without it the answer is 409
+  (`WOULD_DELIVER_AGAIN`), for that message alone in a replay of several. The console asks.
 
 The [upgrade drill](#the-upgrade-drill) runs the senders check and fixes what it lists; it has no
 mailbox and does not run the recheck of the mappings.
