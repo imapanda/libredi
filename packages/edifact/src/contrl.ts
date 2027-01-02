@@ -406,7 +406,8 @@ export function acknowledge(
   options: AcknowledgeOptions,
 ): AcknowledgeResult {
   const report = "issues" in file ? file : validate(file, { ...options.validate, summary: true });
-  if (report.interchangeCount > 0 && report.interchanges.length === 0) {
+  // Told of a file that was read whole: one that stops at its first segment has no summary either.
+  if (report.complete && report.interchangeCount > 0 && report.interchanges.length === 0) {
     throw new TypeError("the validation kept no summary of the interchanges (summary: true)");
   }
   const { reference, validate: _validate, ...rest } = options;

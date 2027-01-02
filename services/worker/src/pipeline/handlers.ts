@@ -859,9 +859,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
 
   /**
    * The CONTRL of each interchange of the file that asks for one (UNB 0031), written from the
-   * `report` of its validation with the registries of the flow, numbered, archived and sent to the flow's
-   * acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed, and
-   * every interchange of it is rejected, with the messages at fault.
+   * `report` of its validation with the registries of the flow, numbered, archived and sent to the
+   * flow's acknowledgement endpoint. A flow without one sends none. `rejected`: the file failed,
+   * and every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
    * partner, which sent it once, had its CONTRL ({@link answeredBefore}).

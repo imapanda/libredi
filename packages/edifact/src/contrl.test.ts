@@ -139,6 +139,9 @@ describe("a CONTRL written from what a validation found", () => {
     expect(() =>
       acknowledge(validate(readSample(where, original)), { reference: "C1", always: true }),
     ).toThrow("summary: true");
+    // One that stops before its first segment is kept has none, and that is what it says.
+    const stopped = { ...validate(readSample(where, original)), complete: false };
+    expect(acknowledge(stopped, { reference: "C1", always: true }).interchanges).toEqual([]);
   });
 
   it("is a file that validates, with a registry or without, and reads back as what it says", () => {
