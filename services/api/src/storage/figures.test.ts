@@ -270,7 +270,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     );
     expect(await awaited()).toBe(1);
 
-    // Sent again: its replay is the one that waits, once it is delivered.
+    // Sent again: it waits no more, and its replay will once it is delivered in its turn.
     await owner.query(
       `INSERT INTO api.messages (id, environment_id, direction, file_sha256, state, replay_of)
         SELECT $1, environment_id, direction, file_sha256, 'received', id FROM api.messages WHERE id = $2`,
@@ -339,7 +339,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("PgMessageFigures", () => {
     expect(acknowledgements?.indexes).toContain("interchanges_acknowledgement_awaited");
     for (const plan of [steps, failed, unhandled, acknowledgements])
       expect(whole(plan)).toEqual([]);
-    expect([...(whole(wrong) ?? []), ...(wrong?.indexes ?? [])]).not.toContain("messages_failed");
+    const read = [...(whole(wrong) ?? []), ...(wrong?.indexes ?? [])];
+    expect(read.length).toBeGreaterThan(0);
+    expect(read).not.toContain("messages_failed");
   });
 
   it("no longer counts a failed message once its alert is acknowledged, or after nine days (#668)", async () => {

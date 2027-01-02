@@ -65,10 +65,11 @@ them in a query of your own:
   `unknown`.
 
 The figures of the messages follow the in-app alerts of `@libredi/alerts` (failed, stuck, not
-acknowledged): they reach the operator through Alertmanager when the worker or the connectors, which
-send the in-app alerts, are down. What a person dealt with (a replay, an alert acknowledged) is in
-neither. The delays are not the same: those of Prometheus are in `alerts.yml`, those of the in-app
-alerts in their settings.
+acknowledged): they reach the operator through Alertmanager when the worker or the connectors,
+which send the in-app alerts, are down. The failed messages that wait for a person and the
+acknowledgements awaited leave out what one dealt with (a replay, an alert acknowledged), as those
+alerts do. The delays are not the same: those of Prometheus are in `alerts.yml`, those of the
+in-app alerts in their settings.
 
 Each figure reads what it counts and no more: the messages in progress (`api.messages_in_progress`),
 those that failed and the acknowledgements awaited, by indexes that hold nothing else. On a year of
