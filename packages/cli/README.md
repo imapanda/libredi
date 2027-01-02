@@ -502,7 +502,10 @@ and by place, with what each lacks. Each entry of the log names the differences 
 id, its category (`libredi`, `provider`, `convention`, `timing` or `open`), its reason, its author
 and who agreed; `--yaml` writes the entries to fill in. A difference is settled when:
 
-- it is gone from the comparison of its day, and its category is `libredi` (fixed) or `timing`;
+- it is gone from the comparison of its day, which has its message on both sides, and its category is
+  `libredi` (fixed) or `timing`. With the files of the message taken away, it is not gone; when only
+  Libredi had that message, someone other than the author has to agree that it was not to be
+  written;
 - or its category is `provider` or `convention`, and someone other than the author agreed (or the
   author, when `criteria.alone` of the pilot file names them).
 

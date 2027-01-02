@@ -1074,6 +1074,98 @@ flows:
     expect(await ids()).toEqual(before);
   });
 
+  describe("of a message whose files were taken away since", () => {
+    /** Another interchange, with the message of a document. */
+    const another = (reference: string, document: string, amount: string) =>
+      invoice(amount).replace("+INV-1+", `+${document}+`).replaceAll("R1'", `${reference}'`);
+    const entry = async (agreedBy = "") => {
+      const list = (await ids()).map(({ id }) => id).join(", ");
+      await write(
+        "differences.yaml",
+        `- { ids: [${list}], category: libredi, reason: it is fixed, author: A. Example, agreedBy: ${agreedBy} }\n`,
+      );
+    };
+    /** What is not settled, by what it lacks; the log has every difference so far. */
+    const open = async (agreedBy?: string) => {
+      await entry(agreedBy);
+      await run("differences", "pilot.yaml", "--json");
+      return (JSON.parse(out) as { why: string }[]).map(({ why }) => why);
+    };
+    const AWAY =
+      "its message is no longer on both sides: put its files back, and its day compared again";
+
+    beforeEach(async () => {
+      await write("ours/2030-10-15/b.edi", another("R2", "INV-2", "10.00"));
+      await write("theirs/2030-10-15/2.edi", another("R2", "INV-2", "10.00"));
+    });
+
+    it("stay, with a message of the day left on both sides", async () => {
+      await compareDay();
+      expect(await ids()).toHaveLength(2);
+      await rm(join(root, "ours/2030-10-15/a.edi"));
+      await rm(join(root, "theirs/2030-10-15/1.edi"));
+      expect(await compareDay()).toBe(1);
+      expect(out).toContain("Result: **different**");
+      expect(out).toContain(
+        "2 of them are of a message that is no longer on both sides, which shows nothing of them",
+      );
+      expect(await open("B. Example")).toEqual([AWAY, AWAY]);
+      // Back, and right: they are gone.
+      await write("ours/2030-10-15/a.edi", invoice("162.36"));
+      await write("theirs/2030-10-15/1.edi", invoice("162.36"));
+      expect(await compareDay()).toBe(0);
+      expect(out).not.toContain("no longer on both sides");
+      expect(await open()).toEqual([]);
+    });
+
+    it("stay when one of two messages with the same number is taken away", async () => {
+      await write("ours/2030-10-15/c.edi", another("R3", "INV-1", "5.00"));
+      await write("theirs/2030-10-15/3.edi", another("R3", "INV-1", "5.00"));
+      await compareDay();
+      await rm(join(root, "ours/2030-10-15/a.edi"));
+      await rm(join(root, "theirs/2030-10-15/1.edi"));
+      expect(await compareDay()).toBe(1);
+      expect(await open()).toEqual([AWAY, AWAY]);
+    });
+
+    it("stay when the provider's message, which Libredi lacked, is taken away", async () => {
+      await rm(join(root, "ours/2030-10-15/a.edi"));
+      await compareDay();
+      await rm(join(root, "theirs/2030-10-15/1.edi"));
+      expect(await compareDay()).toBe(1);
+      expect(await open("B. Example")).toEqual([AWAY]);
+    });
+
+    it("need someone else to agree, for a message that Libredi should not have written", async () => {
+      await rm(join(root, "theirs/2030-10-15/1.edi"));
+      await compareDay();
+      await rm(join(root, "ours/2030-10-15/a.edi"));
+      expect(await compareDay()).toBe(0);
+      expect(await open()).toEqual(["nobody agreed"]);
+      expect(await open("A. Example")).toEqual(["agreed by its own author"]);
+      expect(await open("B. Example")).toEqual([]);
+    });
+
+    it("are gone when Libredi wrote it twice, and the second is taken away", async () => {
+      await write("theirs/2030-10-15/1.edi", invoice("162.36"));
+      await write("ours/2030-10-15/c.edi", another("R3", "INV-1", "162.36"));
+      await compareDay();
+      expect(await ids()).toHaveLength(1);
+      await rm(join(root, "ours/2030-10-15/c.edi"));
+      expect(await compareDay()).toBe(0);
+      expect(await open()).toEqual([]);
+    });
+
+    it("are gone when a file that could not be read is there, and its message on both sides", async () => {
+      await write("theirs/2030-10-15/1.edi", invoice("162.36"));
+      await write("ours/2030-10-15/a.edi", "not an interchange");
+      await compareDay();
+      await write("ours/2030-10-15/a.edi", invoice("162.36"));
+      expect(await compareDay()).toBe(0);
+      expect(await open()).toEqual([]);
+    });
+  });
+
   it("do not take a file sent again on a day that nobody compared for the one of before", async () => {
     await compareDay();
     await write(

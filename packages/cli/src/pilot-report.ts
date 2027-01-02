@@ -427,7 +427,7 @@ export function unsettled(
 ): Unsettled[] {
   return days.flatMap(({ date, differences }) =>
     differences.flatMap((difference) => {
-      const why = missingOf(log.get(difference.id), difference.present, alone);
+      const why = missingOf(log.get(difference.id), difference, alone);
       return why === "" ? [] : [{ date, difference, why }];
     }),
   );

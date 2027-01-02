@@ -115,8 +115,8 @@ one cause, usually. For each group:
 
 4. **Act**: `libredi` is fixed (a new version, tried in test, promoted), with a fixture of
    fictitious data that shows the case, and `timing` waits for the late file; the day is then
-   compared again, and the difference must be gone. `provider` and `convention` need someone else to
-   agree.
+   compared again, with the message on both sides, and the difference must be gone. `provider` and
+   `convention` need someone else to agree.
 
 When you are not sure, the category is `open`. The pilot cannot end while one is open, which is its
 purpose.

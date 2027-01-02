@@ -162,12 +162,14 @@ folder.
 
 `libredi pilot day` keeps every difference it finds in `reports/<date>/differences.json`, with an
 id, the date, the flow, the document, the place and the two values, and keeps it still when the day
-is compared again and it is gone. Gone means that both sides have the message, and it is right: a
-day whose files were taken away since keeps its differences. Each one goes in the log of differences
-of the private environment (`log` in the pilot file) the day it appears: a YAML file, whose entries
-name the differences they explain by their ids, with the category below, the reason, who wrote it
-and who agreed. `libredi pilot differences` lists those that are not settled, and writes the entries
-to fill in.
+is compared again and it is gone. Gone means that both sides have the message, and it is right. A
+message whose files were taken away since keeps its differences: put the files back, and compare the
+day again. The one exception is a message that only Libredi had and should not have written: to take
+it away is how that is fixed, and someone else than the author of the entry has to agree that it
+was. Each one goes in the log of differences of the private environment (`log` in the pilot file)
+the day it appears: a YAML file, whose entries name the differences they explain by their ids, with
+the category below, the reason, who wrote it and who agreed. `libredi pilot differences` lists those
+that are not settled, and writes the entries to fill in.
 
 ```yaml
 - ids: [d-0123456789ab, d-0f1e2d3c4b5a]

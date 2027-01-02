@@ -61,8 +61,11 @@ function* skeleton(groups: readonly Group[]): Generator<string> {
   }
 }
 
-const lineOf = (date: string, { id, of, text, present }: DayDifference) =>
-  `  ${id}  ${date}  ${plain(of)}: ${text}${present ? "" : " (gone since)"}\n`;
+const sinceOf = ({ present, away }: DayDifference) =>
+  away ? " (its message is no longer on both sides)" : present ? "" : " (gone since)";
+
+const lineOf = (date: string, difference: DayDifference) =>
+  `  ${difference.id}  ${date}  ${plain(difference.of)}: ${difference.text}${sinceOf(difference)}\n`;
 
 /** The differences that are not settled, grouped by where they are. */
 export async function differencesCommand(

@@ -116,8 +116,9 @@ const DIFFERENCES_USAGE = `Usage: libredi pilot differences <pilot.yaml> [--all 
 
 Lists the differences of every day of the pilot that are not settled, by flow and by place, with
 what each lacks. A difference is settled when the log of differences (\`log\` in the pilot file)
-explains it: fixed, and gone from the comparison of its day; or accepted, with a reason, its author,
-and someone else who agreed. What it prints holds values of the files: real data.
+explains it: fixed, and gone from the comparison of its day, which has its message on both sides; or
+accepted, with a reason, its author, and someone else who agreed. What it prints holds values of the
+files: real data.
 
 The log is a YAML list. An entry explains the differences that it names, and no other: the id of a
 difference changes with its values.
