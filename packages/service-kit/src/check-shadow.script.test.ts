@@ -39,6 +39,7 @@ const config = (change: {
   internal?: boolean;
   networks?: object;
   hostIp?: string;
+  said?: string;
 }) =>
   JSON.stringify({
     networks: {
@@ -50,6 +51,7 @@ const config = (change: {
       },
     },
     services: {
+      api: { environment: { LIBREDI_SHADOW_MODE: change.said ?? "on" } },
       connectors: {
         environment: {
           LIBREDI_SEAL_PRIVATE_KEYS: "the-private-keys",
@@ -122,6 +124,11 @@ describe("scripts/check-shadow.sh", () => {
       "a port published",
       { STUB_CONFIG: config({ hostIp: "0.0.0.0" }) },
       "published beyond this machine: proxy",
+    ],
+    [
+      "a console that would show deliveries as real ones",
+      { STUB_CONFIG: config({ said: "" }) },
+      "the console would not say that nothing is sent",
     ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
     ["connectors that run without it", { STUB_ENV: "" }, "stop them now"],

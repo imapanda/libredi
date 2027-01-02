@@ -63,13 +63,12 @@ connectors may share: they would send its deliveries.
 
 In the console, a message is `delivered` once its files are in the shadow folder. Every page says at
 its top that nothing is sent, and the timeline of such a message that nobody received its files,
-also once the mode is over. So the partners,
-the endpoints and the flows can be those production will have, without their secrets: at the
-switch, they are what the pilot proved. The alerts of Libredi are held back too: nobody is told of
-a failed message, so the glance at the console [each day](#every-day) is what finds it. A shadow
-folder that is missing, or that cannot be written to, stops the connectors at their start. The
-folder holds real data and is never emptied for you: watch the disk, and delete it with the rest at
-the end ([Stopping](#stopping)).
+also once the mode is over. So the partners, the endpoints and the flows can be those production
+will have, without their secrets: at the switch, they are what the pilot proved. The alerts of
+Libredi are held back too: nobody is told of a failed message, so the glance at the console [each
+day](#every-day) is what finds it. A shadow folder that is missing, or that cannot be written to,
+stops the connectors at their start. The folder holds real data and is never emptied for you: watch
+the disk, and delete it with the rest at the end ([Stopping](#stopping)).
 
 What shadow mode does not hold back is Alertmanager, when you add `compose.monitoring.yaml`
 ([monitoring](monitoring.md)): it tells you, the operator, that the pilot's machine is unwell, by
@@ -77,8 +76,8 @@ the receivers you set. Its alerts can name an endpoint: then give the endpoints 
 nothing of the partner, or leave the monitoring out of the pilot.
 
 Shadow mode ends by taking both out, `compose.shadow.yaml` of `COMPOSE_FILE` and `"shadow": true` of
-`connectors.json`, which is a step of the [switch](switch-over.md), not of the pilot;
-`scripts/check-go-live.sh` refuses a go-live while it is on.
+`connectors.json`, which is a step of the switch, not of the pilot; `scripts/check-go-live.sh`
+refuses a go-live while it is on.
 
 ## The machine
 
