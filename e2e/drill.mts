@@ -93,17 +93,20 @@ export class Drill {
             LIBREDI_ADMIN_TOKEN: ADMIN,
             LIBREDI_PARTNER_FILES_PER_MINUTE: "100000",
             LIBREDI_API_REQUESTS_PER_MINUTE: "1000000",
+            LIBREDI_API_REQUESTS_PER_MINUTE_PER_TOKEN: "1000000",
+            LIBREDI_API_SERVICE_REQUESTS_PER_MINUTE: "1000000",
             ...env,
           },
           process: undefined,
         });
       }
     }
+    let db: InstanceType<typeof pg.Client> | undefined;
     const proxy = proxyTo(replicas.filter(({ name }) => name.startsWith("api")));
     try {
       await migrate({ connection: database });
       await ensureEnvironments(database);
-      const db = new pg.Client({ connectionString: database });
+      db = new pg.Client({ connectionString: database });
       await db.connect();
       await mkdir(join(scratch, "registries"), { recursive: true });
       for (const [i, registry] of corpusRegistries.entries()) {
@@ -114,11 +117,12 @@ export class Drill {
       const [api, token] = [this.#api, this.#token];
       await work({ base: this.#base, archive, db, replicas, api, token });
       for (const replica of replicas) await this.stop(replica);
-      await db.end();
     } catch (error) {
       this.problems.push(String((error as Error).stack ?? error));
     } finally {
       for (const { process: service } of replicas) service?.child.kill("SIGKILL");
+      // Left open, it would keep a drill that failed from ending, and its container with it.
+      await db?.end().catch(() => undefined);
       proxy.close();
       await rm(scratch, { recursive: true, force: true });
     }
@@ -135,8 +139,16 @@ export class Drill {
         (response) => response.ok,
         () => false,
       );
+    let ended = false;
+    void service.exit.then(() => {
+      ended = true;
+    });
     for (let n = 0; !(await ready()); n++) {
-      if (n > 600) throw new Error(`${replica.name} is not ready: ${service.output()}`);
+      if (n > 1_200 || ended) {
+        throw new Error(
+          `${replica.name} ${ended ? "ended as it started" : "is not ready"}: ${service.output()}`,
+        );
+      }
       await sleep(100);
     }
   }

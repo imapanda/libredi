@@ -257,7 +257,13 @@ export async function startWorker(
     },
   });
   // Before any other connection: a replica there is no room for takes none.
-  const admitted = await admit(connect, connectionsOf(config), log).catch((error: unknown) => {
+  const admitted = await admit(
+    connect,
+    connectionsOf(config),
+    log,
+    undefined,
+    options.signal,
+  ).catch((error: unknown) => {
     clearInterval(cleaning);
     throw error;
   });

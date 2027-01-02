@@ -41,6 +41,8 @@ export async function admit(
   needed: number,
   log: (entry: Record<string, unknown>) => void,
   look: { times: number; everyMs: number } = LOOK,
+  /** The replica is told to stop: it looks no more, and the reason of the signal is thrown. */
+  signal?: AbortSignal,
 ): Promise<() => Promise<void>> {
   const client = await connect();
   // Its end frees the lock, as does the death of the process.
@@ -67,11 +69,12 @@ export async function admit(
       if (time >= look.times || usable - LEFT_TO_OTHERS < needed) throw new ConfigError(problem);
       if (time === 1) log({ level: "warn", msg: `${problem}. Looking again for a moment`, free });
       await client.query("SELECT pg_advisory_unlock($1)", [ADMISSION_LOCK]);
-      await sleep(look.everyMs);
+      await sleep(look.everyMs, undefined, signal && { signal }).catch(() => undefined);
+      signal?.throwIfAborted();
     }
   } catch (error) {
     await done();
-    if (error instanceof ConfigError) throw error;
+    if (error instanceof ConfigError || signal?.aborted === true) throw error;
     log({ level: "warn", msg: "cannot count PostgreSQL's connections", ...errorFields(error) });
     return done;
   }

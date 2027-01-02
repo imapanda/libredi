@@ -96,13 +96,18 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
     (async () => {
       while (!others.signal.aborted) {
         const began = performance.now();
-        const response = await fetch(`${base}${path}`, {
+        const status = await fetch(`${base}${path}`, {
           headers: { authorization: `Bearer ${operator}` },
-        });
-        await response.arrayBuffer();
+        }).then(
+          async (response) => {
+            await response.arrayBuffer();
+            return String(response.status);
+          },
+          () => "not",
+        );
         waits.push(performance.now() - began);
-        if (!response.ok) {
-          const what = `GET ${path} was answered ${response.status}`;
+        if (status !== "200" && !others.signal.aborted) {
+          const what = `GET ${path} was ${status === "not" ? "not answered" : `answered ${status}`}`;
           unanswered.set(what, (unanswered.get(what) ?? 0) + 1);
         }
         await sleep(pause);
@@ -144,6 +149,7 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
     Array.from({ length: 10 }, (_, n) => token(`t${n}`, "operator")),
   );
   const uploads = new Map<string, number>();
+  const unsure: string[] = [];
   await Promise.all(
     tokens.flatMap((bearer, t) =>
       Array.from({ length: 2 }, async (_, n) => {
@@ -164,12 +170,15 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
               : `${response.status} ${codeOf(await response.text())}`;
         uploads.set(what, (uploads.get(what) ?? 0) + 1);
         if (what === "taken") taken.push(`large-${t}-${n}`);
+        // Nobody knows: its route ran out of time, or its connection was cut.
+        else if (!what.endsWith("OVERLOADED")) unsure.push(`large-${t}-${n}`);
       }),
     ),
   );
   say(
     `20 files of 40 MiB at once: ${[...uploads].map(([what, n]) => `${n} x ${what}`).join(", ")}`,
   );
+  if (!uploads.has("taken")) problems.push("not one of the large files was taken");
   others.abort();
   await watching;
   for (const [what, times] of unanswered) problems.push(`${what}, ${times} times`);
@@ -179,7 +188,8 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
   );
   const peak = await peakMiB(service?.process?.child.pid);
   say(`the api had ${peak} MiB at most`);
-  if (peak > MEMORY_MIB) problems.push(`the api had ${peak} MiB, its container has ${MEMORY_MIB}`);
+  if (!(peak <= MEMORY_MIB))
+    problems.push(`the api had ${peak} MiB, its container has ${MEMORY_MIB}`);
 
   const keys = async (list: readonly string[]) =>
     Number(
@@ -193,7 +203,9 @@ await drill.run(async ({ db, archive, api, token, replicas }) => {
   drill.exact("files taken, and recorded", await keys(taken), taken.length);
   drill.exact("files refused, and recorded all the same", await keys(refused), 0);
   const [{ total }] = (await db.query("SELECT count(*)::int AS total FROM api.messages")).rows;
-  drill.exact("messages in all", total, taken.length);
+  const late = await keys(unsure);
+  if (unsure.length > 0) say(`without an answer: ${unsure.length}, of which ${late} recorded`);
+  drill.exact("messages in all", total, taken.length + late);
   await api("GET", "/messages?environment=test&limit=1");
   if (problems.length === 0) say("nothing lost, nothing recorded that was refused");
 });

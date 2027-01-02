@@ -65,6 +65,20 @@ describe("the connections a worker replica needs", () => {
     expect(small.looks()).toBe(1);
   });
 
+  it("are not waited for by a replica that is told to stop, which leaves nothing open", async () => {
+    const full = postgres({ usable: 100, used: 95, others: LEFT_TO_OTHERS });
+    const stop = new AbortController();
+    const waiting = admit(
+      full.connect,
+      12,
+      () => stop.abort(new Error("told to stop")),
+      { times: 10, everyMs: 60_000 },
+      stop.signal,
+    );
+    await expect(waiting).rejects.toThrow("told to stop");
+    expect(full.looks()).toBe(1);
+  });
+
   it("are not counted when PostgreSQL does not say: it starts, and its connections say why", async () => {
     const end = vi.fn(async () => {});
     const broken = {

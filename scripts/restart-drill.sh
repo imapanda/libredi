@@ -22,6 +22,8 @@ cleanup() {
   docker rm --force --volumes "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 docker build --quiet --tag "$image" infra/postgres >/dev/null
 docker run --detach --name "$name" \
