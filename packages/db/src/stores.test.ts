@@ -406,6 +406,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await call("edifact", [{ sha256: "nope", size: 1 }])).toBe("22023");
     });
 
+    it("claims a key too long for its columns by the hash the worker gives of it (#847)", async () => {
+      // As claimKey of services/worker writes one: a # and 13 characters, in each column.
+      const hash = "#0123456789ABC";
+      const key = {
+        sender: hash,
+        senderQualifier: hash,
+        recipient: hash,
+        recipientQualifier: hash,
+        reference: hash,
+      };
+      const claim = (id: string) =>
+        as("libredi_worker", (client) => store.claimInterchanges(client, id, [key]));
+      const first = await message();
+      expect(await claim(first)).toEqual([]);
+      expect(await claim(await message())).toEqual([{ position: 1, originalMessageId: first }]);
+    });
+
     it("claims the interchanges of an inbound message once, all or none, and marks a repeat a duplicate (#556)", async () => {
       const key = (reference: string) => ({
         sender: "9520000000011",
@@ -613,6 +630,43 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         await store.markDelivered(client, id, b),
       ]);
       expect(marks).toEqual(["unknown", "some", "already", "all"]);
+    });
+
+    it("keeps the receipt of a file of the current output, the first one, and none of another", async () => {
+      const id = await message();
+      const [a, b] = [hex("receipt a"), hex("receipt b")];
+      const outputs = [
+        { name: "orders.csv", sha256: a, size: 10 },
+        { name: "lines.csv", sha256: b, size: 20 },
+      ];
+      const receipt = { kind: "as2-mdn", messageId: "<1@libredi>", mic: "x, sha-256" };
+      await as("libredi_worker", async (client) => {
+        await store.setOutputs(client, id, outputs);
+        await store.recordReceipt(client, id, a, receipt);
+        await store.recordReceipt(client, id, a, { ...receipt, messageId: "<2@libredi>" });
+        await store.recordReceipt(client, id, hex("a CONTRL sent back"), receipt);
+      });
+      const kept = await as("libredi_api", async (client) => {
+        const { rows } = await client.query<{ name: string; receipt: unknown }>(
+          `SELECT f.file_name AS name, f.receipt FROM api.output_files f
+            JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = $1 ORDER BY 1`,
+          [id],
+        );
+        return rows;
+      });
+      expect(kept).toEqual([
+        { name: "lines.csv", receipt: null },
+        { name: "orders.csv", receipt },
+      ]);
+      // What is no object, or has no end, is not a receipt.
+      for (const wrong of [["a list"], { mic: "x".repeat(5000) }]) {
+        await expect(
+          as("libredi_worker", (client) => store.recordReceipt(client, id, b, wrong)),
+        ).rejects.toMatchObject({ code: "23514" });
+      }
+      await expect(
+        as("libredi_api", (client) => store.recordReceipt(client, id, b, receipt)),
+      ).rejects.toMatchObject({ code: "42501" });
     });
 
     it("lists the delivered outbound messages with the interchange they sent", async () => {
@@ -1030,6 +1084,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         expect(await repository.findById("a")).toEqual({
           ...token("a", "2026-01-01T00:00:00Z"),
           environments: ["test"],
+          assistant: false,
         });
         expect(await repository.findById("b")).toBeUndefined();
         await repository.insert(token("old", "2025-01-01T00:00:00Z"));
@@ -1053,6 +1108,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).rejects.toThrow(/permission denied/);
       await expect(
         as("libredi_worker", (client) => client.query("SELECT * FROM api.tokens")),
+      ).rejects.toThrow(/permission denied/);
+    });
+
+    it("keeps whether a token is an assistant's, which nobody changes", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        await repository.insert({ ...token("robot", "2026-01-01T00:00:00Z"), assistant: true });
+        await repository.insert(token("person", "2026-01-01T00:00:00Z"));
+        expect((await repository.findById("robot"))?.assistant).toBe(true);
+        expect((await repository.findById("person"))?.assistant).toBe(false);
+      });
+      await expect(
+        as("libredi_api", (client) => client.query("UPDATE api.tokens SET assistant = false")),
       ).rejects.toThrow(/permission denied/);
     });
 

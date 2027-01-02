@@ -1,3 +1,5 @@
+import { defaultRegistry, type Registry } from "@libredi/service-kit";
+
 /**
  * What one partner may send (#398): the size of a file, files per minute, and files and bytes per
  * day. Container limits protect the host, not the other partners: these keep one partner from
@@ -56,11 +58,34 @@ export function endpointMaxFileBytes(
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 }
 
-export type PartnerLimitCode =
-  | "FILE_TOO_LARGE"
-  | "PARTNER_RATE_REACHED"
-  | "PARTNER_DAILY_FILES_REACHED"
-  | "PARTNER_DAILY_BYTES_REACHED";
+export const PARTNER_LIMIT_CODES = [
+  "FILE_TOO_LARGE",
+  "PARTNER_RATE_REACHED",
+  "PARTNER_DAILY_FILES_REACHED",
+  "PARTNER_DAILY_BYTES_REACHED",
+] as const;
+export type PartnerLimitCode = (typeof PARTNER_LIMIT_CODES)[number];
+
+/**
+ * Every refusal of a file by what its partner may send, by environment and reason (#398): what an
+ * alert reads, since the log and the audit log note the first of a minute only. Each series is
+ * there from the start, at 0, so that the first refusal is an increase. A file that the connectors
+ * try again counts again. Never the partner: the audit log names it (`message.refused`).
+ */
+export function refusalCounter(
+  environments: readonly string[],
+  registry: Registry = defaultRegistry,
+): (environment: string, code: PartnerLimitCode) => void {
+  const refused = registry.counter(
+    "libredi_partner_files_refused_total",
+    "Files the intake refused because of what their partner may send (size, rate, daily quotas), by environment and reason; a file tried again counts again.",
+    ["environment", "code"],
+  );
+  for (const environment of environments) {
+    for (const code of PARTNER_LIMIT_CODES) refused.inc({ environment, code }, 0);
+  }
+  return (environment, code) => refused.inc({ environment, code });
+}
 
 /**
  * A file refused because of what its partner may send. Too large: 413, it will never pass. A rate
@@ -115,6 +140,21 @@ export interface PartnerUsage {
 const startOfDay = (now: Date) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 
+/** The refusal of a file larger than its partner, or its endpoint, may send. */
+export function fileTooLarge(
+  /** Undefined for a file refused as it came, past what it may have. */
+  size: number | undefined,
+  most: number,
+  file: { readonly partnerId: string; readonly endpointId?: string | undefined },
+): PartnerLimitReached {
+  return new PartnerLimitReached(
+    "FILE_TOO_LARGE",
+    `The file has ${size === undefined ? `more than ${most}` : size} bytes; ${file.endpointId === undefined ? "a partner's file" : "a file of this endpoint"} may have ${most} at most.`,
+    file.partnerId,
+    file.endpointId,
+  );
+}
+
 /**
  * Throws PartnerLimitReached when a file of `size` bytes from `partnerId` would go over a limit.
  * The counts are read, then the file recorded: files that arrive at the same moment may all pass the
@@ -132,14 +172,7 @@ export async function checkPartnerLimits(input: {
 }): Promise<void> {
   const { limits, partnerId, endpointId, size, now } = input;
   const maxFileBytes = input.endpointMaxFileBytes ?? limits.maxFileBytes;
-  if (size > maxFileBytes) {
-    throw new PartnerLimitReached(
-      "FILE_TOO_LARGE",
-      `The file has ${size} bytes; ${endpointId === undefined ? "a partner's file" : "a file of this endpoint"} may have ${maxFileBytes} at most.`,
-      partnerId,
-      endpointId,
-    );
-  }
+  if (size > maxFileBytes) throw fileTooLarge(size, maxFileBytes, { partnerId, endpointId });
   const midnight = startOfDay(now);
   const day = await input.usage(midnight, new Date(now.getTime() - 60_000));
   if (day.recentFiles >= limits.filesPerMinute) {

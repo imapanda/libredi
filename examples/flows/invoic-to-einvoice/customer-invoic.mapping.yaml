@@ -1,0 +1,312 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: Customer invoices (EDIFACT INVOIC D.96A) to canonical invoice
+description: >-
+  Reads the INVOIC a fictitious supplier sends to its customers, in the EANCOM style, and builds the
+  canonical invoice or credit note: the dates, the order and despatch advice invoiced, the invoice a
+  credit note corrects with its date, the parties as the message names them (often a GLN only) with
+  their VAT number and SIRET when it gives them, the lines with their description, amount and VAT,
+  the discounts and charges on the whole invoice, the VAT per rate and the totals. Amounts are copied
+  as they are written: nothing is computed. What the message does not say is left out, for the
+  e-invoice format of the flow to complete.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: edifact
+    type: INVOIC
+    version: D.96A
+  canonical:
+    documentType: invoice
+    schemaVersion: 1
+lookups:
+  invoiceKinds:
+    "380": invoice
+    "381": creditNote
+  referenceTypes:
+    ON: order
+    AAK: despatchAdvice
+    IV: invoice
+  # RFF qualifiers of the parties: VA a VAT registration number, GN a government reference number.
+  identifierSchemes:
+    VA: vat
+    GN: siret
+  adjustmentKinds:
+    A: allowance
+    C: charge
+  taxCategories:
+    S: standard
+    Z: zero
+    E: exempt
+    AE: reverseCharge
+fields:
+  documentType:
+    expression: >-
+      ($others := SG2.NAD[$not(e1 in ["SU", "BY", "IV", "DP"])].e1;
+      $exists($others)
+        ? $error("the invoice names parties this mapping does not read: " & $join($others, ", "))
+        : "invoice")
+    note: >-
+      The mapping reads the supplier, the buyer, the invoicee and the delivery party. Another one,
+      such as a payee, changes what the invoice says: it is refused, not left out.
+  schemaVersion:
+    expression: "1"
+  invoiceKind:
+    expression: >-
+      $lookup($lookups.invoiceKinds, BGM.e1.c1) ?? $error("unknown document type " & BGM.e1.c1)
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: Data element 1001, document name code (380 commercial invoice, 381 credit note)
+  documentNumber:
+    expression: >-
+      (BGM.e3 ?? "9") = "9" ? BGM.e2
+        : $error("the invoice " & BGM.e2 & " is not a new one (message function " & BGM.e3
+          & "): the ERP only books new ones")
+    note: The function of the message (1225) is 9, original, or absent, which means the same.
+  issueDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "137"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  deliveryDate:
+    expression: >-
+      ($d := DTM[e1.c1 = "35"].e1.c2;
+      $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  currency:
+    expression: >-
+      (
+        $currency := SG7.CUX.e1[c1 = "2"].c2 ?? $error("the invoice gives no currency");
+        $other := **.MOA.e1[c3 and c3 != $currency];
+        $exists($other)
+          ? $error("the amount " & $other[0].c2 & " is in " & $other[0].c3 & ", and the invoice in " & $currency)
+          : $currency
+      )
+  parties:
+    fields:
+      supplier:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "SU"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "SU"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "SU"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "SU"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "SU"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "SU"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "SU"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      buyer:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "BY"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "BY"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "BY"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "BY"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "BY"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "BY"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "BY"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      invoicee:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "IV"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "IV"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "IV"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "IV"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "IV"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "IV"].e9' }
+          identifiers:
+            forEach: 'SG2[NAD.e1 = "IV"].SG3.RFF[$lookup($lookups.identifierSchemes, e1.c1)]'
+            fields:
+              scheme: { expression: '$lookup($lookups.identifierSchemes, e1.c1)' }
+              value: { expression: e1.c2 }
+      shipTo:
+        fields:
+          gln: { expression: 'SG2.NAD[e1 = "DP"].e2.c1' }
+          name: { expression: 'SG2.NAD[e1 = "DP"].e4.c1' }
+          address:
+            fields:
+              street: { expression: 'SG2.NAD[e1 = "DP"].e5.c1' }
+              city: { expression: 'SG2.NAD[e1 = "DP"].e6' }
+              postalCode: { expression: 'SG2.NAD[e1 = "DP"].e8' }
+              country: { expression: 'SG2.NAD[e1 = "DP"].e9' }
+  references:
+    forEach: SG1[RFF.e1.c2]
+    note: A reference without its number (RFF+CT) is valid EDIFACT, and refers to nothing.
+    fields:
+      type:
+        expression: '$lookup($lookups.referenceTypes, RFF.e1.c1) ?? $error("unknown reference " & RFF.e1.c1)'
+      value:
+        expression: RFF.e1.c2
+      date:
+        expression: >-
+          ($d := DTM[e1.c1 = "171"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  payment:
+    fields:
+      dueDate:
+        expression: >-
+          ($d := DTM[e1.c1 = "13"].e1.c2;
+          $d ? $substring($d, 0, 4) & "-" & $substring($d, 4, 2) & "-" & $substring($d, 6, 2))
+  lines:
+    forEach: SG25
+    fields:
+      lineNumber:
+        expression: $number(LIN.e1)
+      product:
+        fields:
+          gtin: { expression: 'LIN.e3[c2 = "EN"].c1' }
+          supplierItemId: { expression: 'PIA.*[c2 = "SA"].c1' }
+          description:
+            expression: 'IMD[e1 = "F"].e3.(c4 & c5)'
+            note: A long description goes on in a second part (7008 comes twice).
+      quantity:
+        fields:
+          value: { expression: 'QTY.e1[c1 = "47"].c2' }
+          unit: { expression: 'QTY.e1[c1 = "47"].c3' }
+      unitPrice:
+        fields:
+          amount:
+            expression: >-
+              (
+                $price := SG28.PRI.e1[c1 = "AAA"];
+                $unit := QTY.e1[c1 = "47"].c3;
+                $price.c6 and $price.c6 != $unit
+                  ? $error("line " & LIN.e1 & ": the price is for " & $price.c6 & ", and the quantity is in " & ($unit ?? "no unit"))
+                  : $price.c2
+              )
+          basisQuantity: { expression: 'SG28.PRI.e1[c1 = "AAA"].c5' }
+      lineAmount:
+        expression: >-
+          SG26.MOA.e1[c1 = "203"].c2 ?? $error("line " & LIN.e1 & " has no amount (MOA 203)")
+        note: In D.96A the amount of a line is a group of its own, SG26, which MOA opens; its price is SG28.
+      tax:
+        note: >-
+          The VAT of the line: an eco-tax, which some suppliers give before it, is not one. An
+          invoice whose totals count such a tax is refused (taxSubtotals). Some write the rate with a
+          comma, which UNA does not change: 5278 is text in the directory.
+        fields:
+          category:
+            expression: >-
+              ($vat := SG33.TAX[e2.c1 = "VAT"];
+              $lookup($lookups.taxCategories, $vat.e6)
+                ?? $error("line " & LIN.e1 & " has an unknown VAT category: " & $vat.e6))
+          rate: { expression: '$replace(SG33.TAX[e2.c1 = "VAT"].e5.c4, ",", ".")' }
+  adjustments:
+    forEach: 'SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])]'
+    note: >-
+      The discounts and charges on the whole invoice, which the amounts of the lines do not count. Some
+      partners always send one, of 0.00: it changes nothing, and is passed over.
+    fields:
+      kind:
+        expression: >-
+          $lookup($lookups.adjustmentKinds, ALC.e1)
+          ?? $error("neither a discount (A) nor a charge (C) on the invoice: ALC " & ALC.e1)
+      amount:
+        expression: >-
+          SG19.MOA.e1[c1 in ["8", "23", "204"]].c2
+          ?? $error("a discount or charge on the invoice has no amount (MOA 8, 23 or 204)")
+      reason: { expression: ALC.e5.c4 }
+      tax:
+        expression: >-
+          SG21.TAX[e2.c1 = "VAT"].{
+            "category": $lookup($lookups.taxCategories, e6) ?? $error("unknown tax category " & e6),
+            "rate": $replace(e5.c4, ",", ".")
+          }
+  taxSubtotals:
+    forEach: >-
+      ($other := SG50[TAX.e2.c1 != "VAT" and $exists(MOA.e1[c1 = "124" and $number(c2) != 0])];
+      $exists($other)
+        ? $error("the totals of the invoice " & BGM.e2 & " count a tax that is not the VAT: " & $other[0].TAX.e2.c1)
+        : SG50[TAX.e2.c1 = "VAT"])
+    fields:
+      category:
+        expression: >-
+          $lookup($lookups.taxCategories, TAX.e6) ?? $error("unknown tax category " & TAX.e6)
+      rate: { expression: '$replace(TAX.e5.c4, ",", ".")' }
+      taxableAmount: { expression: 'MOA.e1[c1 = "125"].c2' }
+      taxAmount: { expression: 'MOA.e1[c1 = "124"].c2' }
+  totals:
+    fields:
+      netTotal:
+        expression: >-
+          $exists(SG15[$not($exists(SG19)) or $exists(SG19.MOA.e1[$number(c2) != 0])])
+            ? SG48.MOA.e1[c1 = "125"].c2
+              ?? $error("the invoice " & BGM.e2 & " has a discount or a charge, and no net total that counts it (MOA 125)")
+            : SG48.MOA.e1[c1 = "79"].c2
+        note: >-
+          79 is the total of the lines alone: with a discount or a charge on the invoice, the net is
+          the total of the amounts taxed, 125.
+      taxTotal: { expression: 'SG48.MOA.e1[c1 = "176"].c2' }
+      grossTotal: { expression: 'SG48.MOA.e1[c1 = "77"].c2' }
+      prepaidAmount: { expression: 'SG48.MOA.e1[c1 = "113"].c2' }
+      payableAmount: { expression: 'SG48.MOA.e1[c1 = "9"].c2' }
+    specRef:
+      source: UN/EDIFACT D.96A
+      location: >-
+        Data element 5025, monetary amount type (79 total line items, 125 taxable amount, 176
+        total tax, 77 invoice amount, 113 prepaid amount, 9 amount due)
+fixtures:
+  - name: a credit note of one line, invoiced to another party than the buyer, all named by GLN only
+    input:
+      BGM: { e1: { c1: "381" }, e2: CN-2030-0202, e3: "9" }
+      DTM: [{ e1: { c1: "137", c2: "20301030", c3: "102" } }]
+      SG1:
+        - RFF: { e1: { c1: IV, c2: INV-2030-0201 } }
+          DTM: [{ e1: { c1: "171", c2: "20301025", c3: "102" } }]
+      SG2:
+        - NAD: { e1: SU, e2: { c1: "9520000000035", c3: "9" } }
+          SG3: [{ RFF: { e1: { c1: VA, c2: FR00000000001 } } }]
+        - NAD: { e1: BY, e2: { c1: "9520000000011", c3: "9" } }
+        - NAD: { e1: IV, e2: { c1: "9520000000042", c3: "9" } }
+      SG7:
+        - CUX: { e1: { c1: "2", c2: EUR, c3: "4" } }
+      SG25:
+        - LIN: { e1: "1", e3: { c1: "9520000010034", c2: EN } }
+          IMD: [{ e1: F, e3: { c4: SAMPLE COFFEE 250G } }]
+          QTY: [{ e1: { c1: "47", c2: "1", c3: PCE } }]
+          SG26: [{ MOA: { e1: { c1: "203", c2: "12.00" } } }]
+          SG28: [{ PRI: { e1: { c1: AAA, c2: "12.00" } } }]
+          SG33:
+            - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+      SG48:
+        - MOA: { e1: { c1: "79", c2: "12.00" } }
+        - MOA: { e1: { c1: "176", c2: "2.40" } }
+        - MOA: { e1: { c1: "77", c2: "14.40" } }
+        - MOA: { e1: { c1: "9", c2: "14.40" } }
+      SG50:
+        - TAX: { e1: "7", e2: { c1: VAT }, e5: { c4: "20" }, e6: S }
+          MOA:
+            - { e1: { c1: "125", c2: "12.00" } }
+            - { e1: { c1: "124", c2: "2.40" } }
+    expected:
+      documentType: invoice
+      schemaVersion: 1
+      invoiceKind: creditNote
+      documentNumber: CN-2030-0202
+      issueDate: "2030-10-30"
+      currency: EUR
+      parties:
+        supplier:
+          gln: "9520000000035"
+          identifiers: [{ scheme: vat, value: FR00000000001 }]
+        buyer: { gln: "9520000000011" }
+        invoicee: { gln: "9520000000042" }
+      references: [{ type: invoice, value: INV-2030-0201, date: "2030-10-25" }]
+      lines:
+        - lineNumber: 1
+          product: { gtin: "9520000010034", description: SAMPLE COFFEE 250G }
+          quantity: { value: "1", unit: PCE }
+          unitPrice: { amount: "12.00" }
+          lineAmount: "12.00"
+          tax: { category: standard, rate: "20" }
+      taxSubtotals:
+        - { category: standard, rate: "20", taxableAmount: "12.00", taxAmount: "2.40" }
+      totals: { netTotal: "12.00", taxTotal: "2.40", grossTotal: "14.40", payableAmount: "14.40" }

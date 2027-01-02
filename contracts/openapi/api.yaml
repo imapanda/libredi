@@ -13,6 +13,12 @@ info:
     is honoured and propagated to the calls the service makes. Errors are problem details
     (RFC 9457) with the `application/problem+json` media type.
 
+    Whatever the operation, 400 refuses a text of the path, the query or a JSON body that holds the
+    character U+0000 or half of a surrogate pair, neither of which can be kept as it is (the input
+    of a mapping run and the content of a specification are taken as they are), and JSON that
+    nests objects and arrays deeper than 200 levels. A time is RFC 3339: the service answers in UTC
+    (`Z`) and takes `Z` or an offset.
+
     Authentication: every operation needs an API token, sent as `Authorization: Bearer <token>`,
     unless it declares `security: []`. `x-libredi-role` names the least role allowed to call it;
     roles are ordered viewer < operator < admin. A missing, unknown, expired or revoked token gets
@@ -261,6 +267,10 @@ paths:
         A partner belongs to one environment: its identifiers decide which partner a file comes
         from, so test and production never share one. The same partner in both is two partners
         with the same name.
+
+        By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
+        `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
+        or renamed between two pages can be missing from them, or be in both.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -269,6 +279,25 @@ paths:
           schema:
             type: string
             pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: name
+          in: query
+          description: The partners of this exact name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: limit
+          in: query
+          description: Partners per page, 1 to 100. Without it, all of them.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, sent with the same `limit` and filters.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,2000}$"
       responses:
         "200":
           description: The partners of the environment, by name.
@@ -287,6 +316,7 @@ paths:
         only (409 otherwise); the same identifier may name a partner in test and one in production.
         A partner usually reaches production by the promotion of a flow, which copies it there.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.create
       parameters:
         - name: environment
@@ -311,6 +341,32 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
   /environments/{environment}/partners/{id}:
+    get:
+      operationId: getPartner
+      tags: [configuration]
+      summary: Read a partner of an environment
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The partner.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Partner"
+        default:
+          $ref: "#/components/responses/Problem"
     patch:
       operationId: updatePartner
       tags: [configuration]
@@ -319,6 +375,7 @@ paths:
         Identifiers, when given, replace the current ones. A partner is deactivated, never deleted:
         messages refer to it. A partner of another environment is not found (404).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: partner.update
       parameters:
         - name: environment
@@ -347,11 +404,15 @@ paths:
                 $ref: "#/components/schemas/Partner"
         default:
           $ref: "#/components/responses/Problem"
-  /environments/{environment}/endpoints:
+  /environments/{environment}/partners/{id}/numbering:
     get:
-      operationId: listEndpoints
+      operationId: getPartnerNumbering
       tags: [configuration]
-      summary: List the endpoints of an environment
+      summary: Say how the interchanges to a partner are numbered
+      description: |
+        The reference of the next interchange (UNB 0020) that Libredi sends to this partner, its
+        acknowledgements (CONTRL) included. Each environment has its own numbers: a partner of test
+        and the same one in production are numbered apart.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -360,6 +421,110 @@ paths:
           schema:
             type: string
             pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The numbering.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterchangeNumbering"
+        default:
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: setPartnerNumbering
+      tags: [configuration]
+      summary: Set how the interchanges to a partner are numbered
+      description: |
+        Before the first interchange, for a partner that received some from another EDI provider: give
+        a number after the provider's last one, written the same way. A partner refuses a reference it
+        received already, or takes the interchange for a duplicate and drops it.
+
+        Until a number is given, it can be set again, back included. After, numbers only go forward
+        (409), and the prefix and the width may still change. Without `next`, the next number stays;
+        it is needed while the state is `unset` (400).
+      x-libredi-role: admin
+      x-libredi-assistant: true
+      x-libredi-audit: partner.numbering
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewInterchangeNumbering"
+      responses:
+        "200":
+          description: The numbering as set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InterchangeNumbering"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/endpoints:
+    get:
+      operationId: listEndpoints
+      tags: [configuration]
+      summary: List the endpoints of an environment
+      description: |
+        The settings of an endpoint hold no secret: they name them by reference. An address in
+        them (`https://…`, `sftp://…`), whose path is often its credential, is returned whole to an
+        admin only; the other roles, and an assistant whatever its role, read where it goes
+        (`https://host/…`). An assistant gives it back so, where it read it, to keep it.
+
+        By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
+        `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
+        or renamed between two pages can be missing from them, or be in both.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: name
+          in: query
+          description: The endpoints of this exact name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: partnerId
+          in: query
+          description: The endpoints of this partner.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: limit
+          in: query
+          description: Endpoints per page, 1 to 100. Without it, all of them.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, sent with the same `limit` and filters.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,2000}$"
       responses:
         "200":
           description: The endpoints, by name.
@@ -377,13 +542,17 @@ paths:
         Settings never hold a secret: name it, and let the deployment provide it. Endpoints are
         configured in each environment, production included: promotion finds them by name.
         A setting whose name's last word is `password`, `passwd`, `pwd`, `pass`, `passphrase`,
-        `secret`, `token`, `credential(s)`, `authorization` or `key` (`apiKey`, `privateKey`, not
-        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, at any depth, must be a
+        `secret`, `token`, `credential(s)`, `authorization`, `bearer`, `hmac`, `pw`, `auth` (an
+        object may say in clear the type, scheme, method, mechanism, user and realm only) or `key` (`apiKey`, `privateKey`, not
+        `publicKey` or `hostKey`), split on camelCase, `_` and `-`, and before a word that says how
+        it is written (`Pem`, `Base64`, `Hex`, `Value`, `Text`), at any depth, must be a
         reference, `{"stored": "<field>"}`, `{"env": "NAME"}` or `{"file": "/path"}`, null or a
         boolean: anything else is refused with 400, which names the setting and never its value.
-        So are settings nested deeper than 16 levels. Every reader of the endpoint, a viewer
-        included, reads its settings.
+        So are settings nested deeper than 16 levels, and an address that holds a password
+        (`sftp://user:password@host`), or a user for a web address. Every reader of the endpoint, a viewer included, reads its
+        settings, but for the path and the query of their addresses, which only an admin reads.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.create
       parameters:
         - name: environment
@@ -408,14 +577,44 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
   /environments/{environment}/endpoints/{id}:
+    get:
+      operationId: getEndpoint
+      tags: [configuration]
+      summary: Read an endpoint of an environment
+      description: |
+        Its addresses are returned whole to an admin only, as in the list.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The endpoint.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Endpoint"
+        default:
+          $ref: "#/components/responses/Problem"
     patch:
       operationId: updateEndpoint
       tags: [configuration]
       summary: Change an endpoint
       description: |
         The settings are checked as for a new endpoint: a secret is named by reference, never
-        given (400).
+        given (400). The partner can be set, or corrected, until a file came through the endpoint
+        (409 after it, or when a flow of another partner uses it).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.update
       parameters:
         - name: environment
@@ -554,6 +753,157 @@ paths:
           description: Removed.
         default:
           $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates:
+    get:
+      operationId: listAs2Certificates
+      tags: [configuration]
+      summary: The certificates of the AS2 gateway
+      description: |
+        The certificates of our AS2 identifiers and of the partners', by identifier (#169). One
+        identifier has two at most: the `current` one signs and encrypts, and another is understood
+        as well, before (`next`) or after (`previous`) it was the current one. Never a private key.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      responses:
+        "200":
+          description: The certificates of the environment, without their PEM.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateList"
+        default:
+          $ref: "#/components/responses/Problem"
+    post:
+      operationId: addAs2Certificate
+      tags: [configuration]
+      summary: Add a certificate to an AS2 identifier
+      description: |
+        With its private key, the identifier is one of ours; without, a partner's. The first
+        certificate of an identifier is its current one, a second one its next one, which the
+        gateway understands at once: make it the current one when the partner has it
+        (`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two
+        already, or the same one, or the environment has 2,000 (409).
+
+        The private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept
+        nowhere else: no answer, log or audit entry ever contains it, and only the connectors can
+        open it. 503 when the api has no public sealing key.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.add
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewAs2Certificate"
+      responses:
+        "201":
+          description: The certificate, as it was read.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates/{id}:
+    get:
+      operationId: getAs2Certificate
+      tags: [configuration]
+      summary: One certificate, with its PEM
+      description: Ours is what a partner needs to verify what we send and to encrypt what it sends.
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The certificate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: deleteAs2Certificate
+      tags: [configuration]
+      summary: Remove a certificate, and its private key
+      description: |
+        The gateway no longer understands it. Refused (409) for the current certificate of an
+        identifier that has another one, or that an enabled endpoint uses: make another one current
+        first.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.delete
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /environments/{environment}/as2-certificates/{id}/promotion:
+    post:
+      operationId: promoteAs2Certificate
+      tags: [configuration]
+      summary: Make a certificate the current one of its identifier
+      description: |
+        The one that was current becomes the previous one, still understood: a rotation needs no
+        moment agreed with the partner, and goes back the same way. 409 when it is the current one
+        already, has expired or is not valid yet.
+      x-libredi-role: admin
+      x-libredi-audit: certificate.promote
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The certificate, now the current one.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/As2CertificateDetail"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments/{environment}/endpoints/{id}/test:
     post:
       operationId: testEndpoint
@@ -579,6 +929,7 @@ paths:
         When the connectors cannot be reached, answer late (12 seconds), or are not configured for
         it: 503.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: endpoint.test
       parameters:
         - name: environment
@@ -645,9 +996,11 @@ paths:
         the catalogue. A test environment only (409 in production); nothing is stored, and the
         audit log keeps the counts, not the file. Unknown overrides or a sample that is not base64
         or over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5
-        seconds or too much memory is refused (422), another waiting behind two is 503, and a token
-        validates 10 samples a minute (429 beyond).
+        seconds or too much memory is refused (422), another waiting behind two is 503
+        (`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one
+        call, with the same `Idempotency-Key`, count once.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: sample.validate
       parameters:
         - name: environment
@@ -727,6 +1080,7 @@ paths:
         at most (409 beyond). A test environment only (409 in production). The audit log keeps the
         name, size and SHA-256, never the content.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.ingest
       parameters:
         - name: environment
@@ -795,6 +1149,7 @@ paths:
       description: |
         Removes it and its content from the database. A test environment only (409 in production).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: specification.delete
       parameters:
         - name: environment
@@ -824,8 +1179,10 @@ paths:
         message of what stopped it. A test environment only (409 in production); nothing is stored
         or sent, and the audit log keeps the outcome, not the input or the output. When the api
         runs mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:
-        503, saying so.
+        501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same
+        `Idempotency-Key`, count once.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-audit: mapping.run
       parameters:
         - name: environment
@@ -875,8 +1232,32 @@ paths:
       operationId: listMappings
       tags: [configuration]
       summary: List the mappings
+      description: |
+        By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
+        `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
+        or renamed between two pages can be missing from them, or be in both.
       x-libredi-role: viewer
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
+      parameters:
+        - name: name
+          in: query
+          description: The mappings of this exact name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: limit
+          in: query
+          description: Mappings per page, 1 to 100. Without it, all of them.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, sent with the same `limit` and filters.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,2000}$"
       responses:
         "200":
           description: Every mapping, by name.
@@ -891,6 +1272,7 @@ paths:
       tags: [configuration]
       summary: Create a mapping
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       x-libredi-audit: mapping.create
       requestBody:
@@ -908,11 +1290,13 @@ paths:
                 $ref: "#/components/schemas/Mapping"
         default:
           $ref: "#/components/responses/Problem"
-  /mappings/{id}/versions:
+  /mappings/{id}:
     get:
-      operationId: listMappingVersions
+      operationId: getMapping
       tags: [configuration]
-      summary: List the versions of a mapping
+      summary: Read a mapping
+      description: |
+        Its name and the number of its newest version, without any version.
       x-libredi-role: viewer
       x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
       parameters:
@@ -923,7 +1307,45 @@ paths:
             type: string
       responses:
         "200":
-          description: The versions, newest first.
+          description: The mapping.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Mapping"
+        default:
+          $ref: "#/components/responses/Problem"
+  /mappings/{id}/versions:
+    get:
+      operationId: listMappingVersions
+      tags: [configuration]
+      summary: List the versions of a mapping
+      description: |
+        The versions of a mapping, newest first, without their documents: a document, fixtures
+        included, can take 5 MiB, and is read on its own (`getMappingVersion`). A page holds `limit`
+        versions; pass `nextCursor` as `cursor` for the next one.
+      x-libredi-role: viewer
+      x-libredi-environment-scope: "None: mappings are shared by the environments, and reach production by promotion."
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Versions per page, 1 to 100, 50 by default.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, the number of a version.
+          schema:
+            type: string
+            pattern: "^[1-9][0-9]{0,8}$"
+      responses:
+        "200":
+          description: A page of versions.
           content:
             application/json:
               schema:
@@ -938,12 +1360,13 @@ paths:
         The document must follow contracts/mapping/mapping.schema.json and its expressions must
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version. It is sent as JSON, `{"document": ...}`, or as the mapping file itself in
-        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,
-        only values that JSON holds), which is read into the same document and checked the same
-        way; a YAML body that cannot be read is refused (400) with its line and column only. A
+        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases
+        and 5 MiB once they are written out, which is the limit of the JSON, only values that JSON
+        holds), which is read into the same document and checked the same way; a YAML body that cannot be read is refused (400) with its line and column only. A
         mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
         long or too much memory to check is refused (422).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       x-libredi-audit: mapping-version.create
       parameters:
@@ -1004,6 +1427,13 @@ paths:
       operationId: listFlows
       tags: [configuration]
       summary: List the flows of an environment
+      description: |
+        By name. Ask for a page of them with `limit`, and for the next one with its `nextCursor`, as
+        `cursor`; without `limit` the whole list is answered, and no `nextCursor`. What is added
+        or renamed between two pages can be missing from them, or be in both.
+
+        Each flow is whole, with its settings (the format of the ERP's files, the envelope): with
+        hundreds of flows, read them a page at a time.
       x-libredi-role: viewer
       parameters:
         - name: environment
@@ -1012,6 +1442,39 @@ paths:
           schema:
             type: string
             pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: name
+          in: query
+          description: The flows of this exact name.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: partnerId
+          in: query
+          description: The flows of this partner.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: endpointId
+          in: query
+          description: The flows that use this endpoint, to take files from it, or to send files or CONTRLs to it.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+        - name: limit
+          in: query
+          description: Flows per page, 1 to 100. Without it, all of them.
+          schema:
+            type: string
+            pattern: "^(?:[1-9][0-9]?|100)$"
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page, sent with the same `limit` and filters.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{1,2000}$"
       responses:
         "200":
           description: The flows, by name.
@@ -1029,6 +1492,7 @@ paths:
         Flows are created and changed in a test environment; production receives them by promotion
         only (409 otherwise).
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.create
       parameters:
         - name: environment
@@ -1053,13 +1517,45 @@ paths:
         default:
           $ref: "#/components/responses/Problem"
   /environments/{environment}/flows/{id}:
+    get:
+      operationId: getFlow
+      tags: [configuration]
+      summary: Read a flow of an environment
+      x-libredi-role: viewer
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The flow.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Flow"
+        default:
+          $ref: "#/components/responses/Problem"
     patch:
       operationId: updateFlow
       tags: [configuration]
       summary: Change a flow
       description: |
-        Refused in production (409): change the test flow, then promote it.
+        In production, `enabled` only: it stops a flow at once, or starts it again. Anything else is
+        refused there (409): change the test flow, then promote it.
+
+        An outbound flow takes the files of its source endpoint alone (409, `SOURCE_TAKEN`): a file of
+        the ERP does not say which flow it is for. Of those that an earlier version let share one, the
+        flow that runs is not disabled alone (409, `SOURCE_TAKEN`): the next would take its files.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: flow.update
       parameters:
         - name: environment
@@ -1098,6 +1594,7 @@ paths:
         fields of low confidence, the endpoints production needs, the partner it would copy there)
         and answers its report, passed or not. Nothing changes.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: "none: it changes nothing; the promotion it checks is recorded"
       x-libredi-environments: [production]
       parameters:
@@ -1134,6 +1631,12 @@ paths:
         direction and message is replaced, or created. A partner production does not have yet is
         copied there with its identifiers, unless one of them names another partner of production
         (422).
+
+        The request names the report that was read (`reviewed`, the `digest` of
+        `checkFlowPromotion`): when the flow, its partner or production changed since, so that the
+        promotion would do anything else, nothing changes and the answer is 409
+        (`PROMOTION_CHANGED`). The audit log has the promotion in both environments, and the partner
+        it created in production.
       x-libredi-role: admin
       x-libredi-audit: flow.promote
       x-libredi-environments: [production]
@@ -1149,6 +1652,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromotionRequest"
       responses:
         "200":
           description: The production flow, and the fixtures that passed.
@@ -1166,16 +1675,34 @@ paths:
       description: |
         Records a new message from the same archived file, linked to the original by `replayOf`,
         with the mapping versions chosen, and starts its processing (decided for #98 on
-        2026-12-04). The original stays as it is, with its history. A `failed`, `delivered` or
-        `acknowledged` message is replayed (409 otherwise); a delivered one is delivered again.
+        2026-12-04). The original stays as it is, with its history. A `failed`, `delivered`,
+        `acknowledged` or `duplicate` message is replayed (409 otherwise). A `duplicate` whose bytes
+        are those of its original is not: that one is the message to replay (409).
+
+        A replay that would deliver again what was delivered, or is on its way, has to ask for it
+        (`deliverAgain: true`), else it is refused with 409 (`WOULD_DELIVER_AGAIN`): the message was
+        delivered or acknowledged, another message of the same file, by replays, did not fail, some
+        of its files were delivered before it failed, or some of the interchanges of the file were
+        received already in another message (`INTERCHANGE_RECEIVED_ALREADY`).
+
+        A `duplicate` holds new orders when the partner's references started again: somebody looks at
+        them, and the request says so (`newOrders: true`), else 409 (`DUPLICATE_TO_CONFIRM`).
+
+        A message that had no flow, because its file came before the flow or while it was disabled,
+        is replayed with the one that handles it now: the only enabled flow of its endpoint, else of
+        its partner. When several could, the answer is 422 (`FLOW_AMBIGUOUS`) until the request
+        names one (`flowId`). An acknowledgement (CONTRL) that could not be read needs none, nor a
+        file that the worker gave up before it read it (`PROCESSING_STOPPED`).
+
         Operators replay in test; in production, admins of production, with promoted versions only
         (403 and 422 otherwise). Versions that do not exist: 422. Without `mappings`, the versions
-        the message's flow runs now (422 when it has no flow, or a flow without mappings): the
-        way to send back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the audit log as
-        `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
+        its flow runs now (422 when no flow handles it, or a flow without mappings): the way to send
+        back a message whose processing stopped (`PROCESSING_STOPPED`, #439). The replay is in the
+        audit log as `message.replay`. The `Idempotency-Key` is required: a repeated request returns the same
         replay (200); the key used for another message is refused (409). On PostgreSQL the versions must
         also be those of the mappings of the message's flow, in order (`api.replay_message`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       x-libredi-audit: message.replay
       parameters:
@@ -1220,23 +1747,67 @@ paths:
                 $ref: "#/components/schemas/Message"
         default:
           $ref: "#/components/responses/Problem"
+  /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend:
+    post:
+      operationId: resendAcknowledgement
+      tags: [messages]
+      summary: Send an acknowledgement again
+      description: |
+        Sends again an acknowledgement (CONTRL) of ours whose delivery was given up (`failedAt` in
+        the history of the message), once its cause is fixed: the same file, under the same name and
+        reference, never a new one. Its delivery is then under way: the history says what becomes of
+        it. One whose delivery was not given up, or whose job is no longer in the dead-letter queue
+        of the connectors, is refused (409). Operators send again in test; in production, admins of
+        production (403 otherwise). It is in the audit log as `message.resend-acknowledgement`.
+      x-libredi-role: operator
+      x-libredi-role-in-production: admin
+      x-libredi-audit: message.resend-acknowledgement
+      parameters:
+        - name: environment
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z][a-z0-9-]{0,31}$"
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sha256
+          in: path
+          required: true
+          description: The SHA-256 of its file, as the history of the message gives it.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      responses:
+        "200":
+          description: The acknowledgements of the message, this one on its way.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageAcknowledgements"
+        default:
+          $ref: "#/components/responses/Problem"
   /environments/{environment}/messages/replays:
     post:
       operationId: replayMessages
       tags: [messages]
       summary: Replay several messages, each as a new message
       description: |
-        Replays the messages named, at most 100, one after the other, as `replayMessage` does
-        each: a new message linked to its original, the same mapping versions for all, and the
-        same rules (states, roles, promoted versions in production). A message the rules refuse
-        is reported with its status and reason, and the others go on. Each replay is in the audit
-        log as `message.replay`, and the action as `message.bulk-replay`, with the messages named
-        and the replays made. The `Idempotency-Key` is required: each message is replayed with
-        `<key>:<its id>`, so the same action sent again gives back the replays it made
-        (`already-replayed`) and makes only those that are missing. A token asks for 30 of these
-        actions a minute at most (429 past them, with `Retry-After`).
+        Replays the messages named, at most 100, one after the other, as `replayMessage` does each:
+        a new message linked to its original, the same mapping versions for all, and the same rules
+        (states, roles, promoted versions in production), but for a `duplicate`, which is replayed
+        by itself. A message the rules refuse is reported with its status and reason, and the others
+        go on. Each replay is in the audit log as `message.replay`, and the action as
+        `message.bulk-replay`, with the messages named and the replays made. The `Idempotency-Key`
+        is required: each message is replayed with `<key>:<its id>`, so the same action sent again
+        gives back the replays it made (`already-replayed`) and makes only those that are missing. A
+        token asks for 30 of these actions a minute at most (429 past them, with `Retry-After`).
       x-libredi-audit: message.bulk-replay
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -1296,13 +1867,13 @@ paths:
             maxLength: 64
         - name: receivedFrom
           in: query
-          description: Received at or after this time.
+          description: Received at or after this time, in UTC (`Z`) or with an offset (`+01:00`).
           schema:
             type: string
             format: date-time
         - name: receivedTo
           in: query
-          description: Received before this time.
+          description: Received before this time, in UTC (`Z`) or with an offset (`+01:00`).
           schema:
             type: string
             format: date-time
@@ -1343,7 +1914,8 @@ paths:
         file is safe (archive first). The body is the file as received, of any content type.
 
         - A retry with the same `Idempotency-Key` (same environment) returns the message recorded
-          the first time, with 200, and records nothing. The same key with other bytes is 409.
+          the first time, with 200, and records nothing. The same key with other bytes, or with
+          another `partnerId`, is 409.
         - A file already received as an original (same environment, partner and bytes) is
           recorded too, in state `duplicate` with `duplicateOf` set, and is not processed.
         - The file is the partner's `partnerId`, which must be one of the environment (422
@@ -1351,7 +1923,9 @@ paths:
           checks it against the partner's identifiers. In a production environment, only an
           administrator may send a file as a partner (403); a partner's files come through its
           endpoints. Each file is in the audit log (`message.receive`), with its partner.
+        - A file of a partner that is not active is refused (409, `PARTNER_INACTIVE`).
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-production-role: admin
       x-libredi-audit: message.receive
       parameters:
@@ -1426,6 +2000,11 @@ paths:
         production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
         come is recorded as the time the api received the file. Files of one partner that wait
         more than 5 seconds for each other get 503 with `Retry-After`.
+
+        A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+        (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+        about the configuration, not the file, which the connectors leave at its source and send
+        again at a later poll. The `code` of a 422 says which reference is wrong.
       x-libredi-role: operator
       x-libredi-production-role: admin
       x-libredi-environment-scope: "The one of the body (403 when the token does not have it)."
@@ -1538,8 +2117,10 @@ paths:
         (oldest first, with the component, the flow, the mapping versions and, for a move to
         `failed`, the error as it was then), the current error with the positions in the file of
         the first problems, the documents of the file in their two forms (the EDIFACT message as
-        a tree and the canonical document), the outputs and their files, and the messages that
-        replay it (newest first). A message of an environment the token does not have is not
+        a tree and the canonical document), the outputs and their files, the messages that
+        replay it (newest first), and its acknowledgements (CONTRL): those we sent for a message
+        received, with what became of their delivery, and those a partner sent for what we sent. A
+        message of an environment the token does not have is not
         found.
       x-libredi-role: viewer
       x-libredi-environment-scope: "The message's: 404 when the token does not have it."
@@ -1564,8 +2145,9 @@ paths:
       tags: [messages]
       summary: Read a document or an output file of a message
       description: |
-        The bytes of one form of a document of the message (a JSON tree or canonical document) or
-        of a file of one of its outputs, from the archive, under the name it is downloaded with.
+        The bytes of one form of a document of the message (a JSON tree or canonical document), of
+        a file of one of its outputs or of one of its acknowledgements (CONTRL), from the archive,
+        under the name it is downloaded with.
         Only the files the history of the message names are served: any other SHA-256 is not
         found.
       x-libredi-role: viewer
@@ -1659,8 +2241,11 @@ paths:
       description: |
         What alerts, and where, as saved in the database (`api.alert_settings`). No secret is
         returned: each channel names the endpoint of the connectors that holds it. The whole
-        address of a webhook, whose path is often its credential, is returned to an admin only;
-        the other roles read where it goes (`https://host/…`). Before anything is saved, the
+        address of a webhook, whose path is often its credential, and those of the people an email
+        goes to are returned to an admin only; the other roles read where it goes
+        (`https://host/…`, `…@domain`). An assistant that is an admin reads the emails, and of a
+        webhook where it goes with a digest (`https://host/…#0123456789ab`), which keeps the address
+        when it is given back. Before anything is saved, the
         defaults are returned (alerts on failed messages, no channel) with `savedAt` null: the
         worker then alerts from its file, `alerts/alerts.json` of the configuration folder
         (docs/operations.md, Alerts). The list of incidents uses these thresholds.
@@ -1691,10 +2276,11 @@ paths:
         (#548). Each channel names the outbound endpoint of the connectors that sends it (`smtp`
         for an email, `webhook` for a webhook), which holds the credentials and the signing
         secret: no secret is sent or kept here. Settings that the alerts package refuses (an
-        address that is not one, http to another machine, an endpoint name that is not one...)
-        are 400 with every problem. Saved settings without a channel turn the environment's alerts
+        address that is not one, http to another machine, for a webhook or the console, credentials in
+        either address, an endpoint name that is not one...) are 400 with every problem. Saved settings without a channel turn the environment's alerts
         off, whatever the file says.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.save
       parameters:
         - name: environment
@@ -1735,6 +2321,7 @@ paths:
         sweep takes it (the environment alerts from its file, or lost its channels), so the new
         one replaces it, and the worker drops a request that old rather than send it late.
       x-libredi-role: admin
+      x-libredi-assistant: true
       x-libredi-audit: alert-settings.test
       parameters:
         - name: environment
@@ -1773,7 +2360,9 @@ paths:
             enum: [test, production]
         - name: limit
           in: query
-          description: Incidents to list, 1 to 500, 100 by default.
+          description: >-
+            Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share,
+            so that many of one kind do not hide the others.
           schema:
             type: string
             pattern: "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -1799,6 +2388,7 @@ paths:
         current in the environment: 404. Operators acknowledge in test; in production, admins of
         production (403 otherwise). It is in the audit log as `alert.acknowledge`.
       x-libredi-role: operator
+      x-libredi-assistant: true
       x-libredi-role-in-production: admin
       parameters:
         - name: environment
@@ -1844,23 +2434,29 @@ paths:
         duplicates, messages delivered and failed, bytes archived, translation time. Counters
         only: nothing about partners or files. For the cost of 1,000 messages (ADR 10, section 7);
         it measures, and billing is not its business. `from` and `to` are days (`YYYY-MM-DD`),
-        the last 30 days by default, 366 at most. In memory until the M3 schema has a table.
-        Delivered, failed and translation time are counted once the api records the results of
-        processing; until then they stay at 0.
+        the last 30 days by default, 366 at most.
+
+        On a database, the counters are read from the messages it keeps: they survive a restart,
+        are the same on every replica, and no longer have a message that retention removed. Each
+        message counts on the day it was received: `delivered` and `failed` say where the messages
+        of that day, replays included, have got to now. Without a database they are in memory, and
+        both stay at 0. Translation time is not recorded yet: it stays at 0.
         The rows and the totals are those of the environments of the token only.
       x-libredi-role: admin
       x-libredi-environment-scope: "The rows of the token's environments only."
       parameters:
         - name: from
           in: query
+          description: The first day, one of the calendar (`2026-02-31` is refused).
           schema:
             type: string
-            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+            format: date
         - name: to
           in: query
+          description: The last day, included.
           schema:
             type: string
-            pattern: "^\\d{4}-\\d{2}-\\d{2}$"
+            format: date
       responses:
         "200":
           description: The counters of the period.
@@ -1923,7 +2519,7 @@ components:
       enum: [viewer, operator, admin]
     ApiToken:
       type: object
-      required: [id, name, role, environments, createdAt, expiresAt, revokedAt, retiresAt]
+      required: [id, name, role, environments, assistant, createdAt, expiresAt, revokedAt, retiresAt]
       additionalProperties: false
       properties:
         id:
@@ -1944,6 +2540,15 @@ components:
           description: |
             The environments the token acts on. A route of another environment (in its path, its
             query or its body) answers 403, and a message of another environment is not found.
+        assistant:
+          type: boolean
+          description: |
+            Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+            in production, and the operations without `x-libredi-assistant` that change something
+            (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+            secret by a variable or a file, and the first alert settings of an environment. Its
+            calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+            MCP server asks of a draft (a confidence and a source for each field) is asked there.
         createdAt:
           type: string
           format: date-time
@@ -1997,6 +2602,13 @@ components:
           description: |
             The environments the token acts on: `test` only when left out, the least access. A
             token cannot give an environment it does not have itself (403).
+        assistant:
+          type: boolean
+          default: false
+          description: |
+            For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+            keeps it. Such a token is no administrator's: it is not the one that replaces the
+            bootstrap token, nor the last that lets an admin in.
     TokenRotation:
       type: object
       additionalProperties: false
@@ -2104,6 +2716,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Partner"
+        nextCursor:
+          type: [string, "null"]
+          description: With `limit`, where the next page starts, or null on the last page.
     NewPartner:
       type: object
       required: [name]
@@ -2122,6 +2737,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2133,6 +2754,57 @@ components:
           maxItems: 50
           items:
             $ref: "#/components/schemas/PartnerIdentifier"
+    InterchangeNumbering:
+      type: object
+      required: [prefix, width, next, nextReference, state]
+      additionalProperties: false
+      properties:
+        prefix:
+          type: string
+          pattern: "^[A-Z0-9]{0,8}$"
+          description: Written before the number.
+        width:
+          type: integer
+          minimum: 0
+          maximum: 14
+          description: The digits of the number, padded with zeros; 0 for a number as it is.
+        next:
+          type: integer
+          minimum: 1
+          description: The number of the next interchange.
+        nextReference:
+          type: [string, "null"]
+          description: |
+            The next reference as it will be written, such as `IC004712`. Null when the next number
+            does not fit: no interchange leaves for this partner until it has more digits.
+        state:
+          type: string
+          enum: [unset, set, used]
+          description: |
+            `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+            `set`: an administrator set it, and no interchange was numbered since. `used`:
+            interchanges were numbered, or the counter was written in the database by hand or by a
+            restore, and the next number only goes forward.
+    NewInterchangeNumbering:
+      type: object
+      required: [prefix, width]
+      additionalProperties: false
+      properties:
+        prefix:
+          type: string
+          pattern: "^[A-Z0-9]{0,8}$"
+          description: At most 14 characters with the number.
+        width:
+          type: integer
+          minimum: 0
+          maximum: 14
+        next:
+          type: integer
+          minimum: 1
+          maximum: 99999999999999
+          description: |
+            The number of the next interchange; the one it has when this is left out. Needed while the
+            state is `unset`.
     EndpointKind:
       type: string
       enum: [sftp-folder, sftp-remote, ftp-remote, as2, http-webhook, mailbox, local-folder]
@@ -2171,6 +2843,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Endpoint"
+        nextCursor:
+          type: [string, "null"]
+          description: With `limit`, where the next page starts, or null on the last page.
     NewEndpoint:
       type: object
       required: [name, kind]
@@ -2192,14 +2867,148 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
           maxLength: 200
+        partnerId:
+          type: [string, "null"]
+          description: |
+            Whose files come through the endpoint; null for the ERP's.
         settings:
           type: object
         enabled:
           type: boolean
+    As2Certificate:
+      type: object
+      required: [id, environment, as2Id, ours, state, fingerprint, subject, issuer, serialNumber, notBefore, notAfter, keyId, createdAt, updatedAt]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        as2Id:
+          type: string
+          description: The AS2 identifier it is for.
+        ours:
+          type: boolean
+          description: One of our identifiers; its private key is stored, sealed.
+        state:
+          type: string
+          enum: [next, current, previous]
+        fingerprint:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the certificate, to compare with the partner by another way.
+        subject:
+          type: string
+        issuer:
+          type: string
+        serialNumber:
+          type: string
+        notBefore:
+          type: string
+          format: date-time
+        notAfter:
+          type: string
+          format: date-time
+        keyId:
+          type: [string, "null"]
+          description: The sealing key the private key is sealed to; null for a partner's.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    As2CertificateList:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/As2Certificate"
+    As2CertificateDetail:
+      type: object
+      required: [id, environment, as2Id, ours, state, fingerprint, subject, issuer, serialNumber, notBefore, notAfter, keyId, createdAt, updatedAt, certificate]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        environment:
+          type: string
+        as2Id:
+          type: string
+          description: The AS2 identifier it is for.
+        ours:
+          type: boolean
+          description: One of our identifiers; its private key is stored, sealed.
+        state:
+          type: string
+          enum: [next, current, previous]
+        fingerprint:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the certificate, to compare with the partner by another way.
+        subject:
+          type: string
+        issuer:
+          type: string
+        serialNumber:
+          type: string
+        notBefore:
+          type: string
+          format: date-time
+        notAfter:
+          type: string
+          format: date-time
+        keyId:
+          type: [string, "null"]
+          description: The sealing key the private key is sealed to; null for a partner's.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        certificate:
+          type: string
+          description: The certificate, in PEM.
+    NewAs2Certificate:
+      type: object
+      required: [as2Id, certificate]
+      additionalProperties: false
+      properties:
+        as2Id:
+          type: string
+          pattern: "^[!-~]([ -~]{0,126}[!-~])?$"
+          description: |
+            The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+            either end. Quotes, backslashes, `$` and `%` are refused (400).
+        certificate:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+        privateKey:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: Its private key in PEM, for one of our identifiers.
+        passphrase:
+          type: string
+          minLength: 1
+          maxLength: 1024
+          description: The passphrase of the private key, when it has one. It is not kept.
     EndpointSecret:
       type: object
       required: [field, keyId, updatedAt]
@@ -2258,6 +3067,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Mapping"
+        nextCursor:
+          type: [string, "null"]
+          description: With `limit`, where the next page starts, or null on the last page.
     NewMapping:
       type: object
       required: [name]
@@ -2294,15 +3106,43 @@ components:
         promotedAt:
           type: [string, "null"]
           format: date-time
+    MappingVersionSummary:
+      type: object
+      description: A version of a mapping, without its document.
+      required: [mappingId, version, status, sha256, createdAt, promotedAt]
+      additionalProperties: false
+      properties:
+        mappingId:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          description: As in MappingVersion.
+          enum: [draft, promoted, retired]
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: SHA-256 of the canonical JSON text of the document.
+        createdAt:
+          type: string
+          format: date-time
+        promotedAt:
+          type: [string, "null"]
+          format: date-time
     MappingVersionList:
       type: object
-      required: [items]
+      required: [items, nextCursor]
       additionalProperties: false
       properties:
         items:
           type: array
           items:
-            $ref: "#/components/schemas/MappingVersion"
+            $ref: "#/components/schemas/MappingVersionSummary"
+        nextCursor:
+          type: [string, "null"]
+          description: Where the next page starts, or null on the last page.
     NewMappingVersion:
       type: object
       required: [document]
@@ -2355,6 +3195,9 @@ components:
         destinationEndpointId:
           type: [string, "null"]
         validation:
+          description: >-
+            Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated
+            strictly all the same: nothing ever read this field (#704).
           type: string
           enum: [strict, lenient]
         acknowledgement:
@@ -2383,6 +3226,9 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Flow"
+        nextCursor:
+          type: [string, "null"]
+          description: With `limit`, where the next page starts, or null on the last page.
     NewFlow:
       type: object
       required: [partnerId, name, direction, messageType, messageVersion, mappings]
@@ -2415,6 +3261,10 @@ components:
         destinationEndpointId:
           type: [string, "null"]
         validation:
+          description: >-
+            Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may
+            bend is in `settings.overrides` (#704).
+          deprecated: true
           type: string
           enum: [strict, lenient]
         acknowledgement:
@@ -2433,6 +3283,12 @@ components:
       type: object
       additionalProperties: false
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: |
+            The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+            and nothing is changed. Without it, the change is made to whatever is there.
         name:
           type: string
           minLength: 1
@@ -2442,6 +3298,10 @@ components:
         destinationEndpointId:
           type: [string, "null"]
         validation:
+          description: >-
+            Only `strict` is taken, or the `lenient` that the flow already has: it was never applied.
+            What a partner may bend is in `settings.overrides` (#704).
+          deprecated: true
           type: string
           enum: [strict, lenient]
         acknowledgement:
@@ -2495,11 +3355,19 @@ components:
             type: string
     PromotionReport:
       type: object
-      required: [passed, mappings, problems]
+      required: [passed, digest, mappings, problems, warnings]
       additionalProperties: false
       properties:
         passed:
           type: boolean
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: |
+            Names all that the promotion would put in production (the flow with its settings, the
+            versions of its mappings, a partner production does not have) and what it meets there, as
+            it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+            with it.
         mappings:
           type: array
           items:
@@ -2509,6 +3377,24 @@ components:
           description: What else stops the promotion, such as an endpoint missing in production.
           items:
             type: string
+        warnings:
+          type: array
+          description: |
+            What does not stop the promotion, and a person should know before it: the partner, or the
+            endpoint the files come through, is turned off in production; the partner has identifiers
+            in test that it lacks there; an older flow of the same message goes on there.
+          items:
+            type: string
+    PromotionRequest:
+      type: object
+      description: The promotion of what a report said, and of nothing else.
+      required: [reviewed]
+      additionalProperties: false
+      properties:
+        reviewed:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: The `digest` of the report that was read (`checkFlowPromotion`).
     PromotionResult:
       type: object
       required: [flow, report]
@@ -2557,6 +3443,21 @@ components:
         replayOf:
           type: [string, "null"]
           description: The message this one replays, when a person replayed it (POST .../replay).
+        replay:
+          type: [object, "null"]
+          description: |
+            The message that took this one over, when it was replayed: the newest replay, or replay
+            of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+            nothing is left to do for this message, and replaying it again would deliver its file
+            twice.
+          required: [id, state]
+          additionalProperties: false
+          properties:
+            id:
+              type: string
+            state:
+              type: string
+              enum: [received, duplicate, parsed, validated, mapped, delivered, acknowledged, failed]
         receivedAt:
           type: string
           format: date-time
@@ -2738,7 +3639,7 @@ components:
               minimum: 0
     MessageOutputFile:
       type: object
-      required: [fileName, sha256, size, deliveredAt]
+      required: [fileName, sha256, size, deliveredAt, receipt]
       additionalProperties: false
       properties:
         fileName:
@@ -2753,6 +3654,34 @@ components:
           type: [string, "null"]
           format: date-time
           description: When the connectors said it was delivered.
+        receipt:
+          description: What the partner answered when its transport has receipts; null otherwise.
+          anyOf:
+            - $ref: "#/components/schemas/MessageReceipt"
+            - type: "null"
+    MessageReceipt:
+      type: object
+      description: |
+        The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+        checked its signature, and its MIC against the one of what was sent.
+      required: [kind, messageId, disposition, mic, at]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [as2-mdn]
+        messageId:
+          type: string
+          description: The Message-ID of the AS2 message, which the partner has in its log.
+        disposition:
+          type: string
+          description: As the partner wrote it; a warning is a message taken.
+        mic:
+          type: string
+          description: The digest of the content the partner received, and its algorithm.
+        at:
+          type: string
+          format: date-time
     MessageOutput:
       type: object
       description: The files a run of the mappings of a message gave.
@@ -2792,7 +3721,15 @@ components:
       type: object
       description: What happened to a message since it was received.
       required:
-        [error, transitions, transitionsTruncated, documents, outputs, replays, processedWith, replayedWith]
+        - error
+        - transitions
+        - transitionsTruncated
+        - documents
+        - outputs
+        - replays
+        - processedWith
+        - replayedWith
+        - acknowledgements
       additionalProperties: false
       properties:
         error:
@@ -2873,11 +3810,138 @@ components:
             is not a replay.
           items:
             $ref: "#/components/schemas/MappingVersionRef"
+        acknowledgements:
+          $ref: "#/components/schemas/MessageAcknowledgements"
+    MessageAcknowledgements:
+      type: object
+      description: The acknowledgements (CONTRL) of a message, both ways.
+      required: [requested, awaitedSince, count, items]
+      additionalProperties: false
+      properties:
+        requested:
+          type: [boolean, "null"]
+          description: >-
+            For a message sent to a partner, whether its interchange asked for an acknowledgement
+            (UNB 0031); null for a message received, and when it is not known (sent before it was
+            recorded).
+        awaitedSince:
+          type: [string, "null"]
+          format: date-time
+          description: Since when the partner's acknowledgement is awaited; null when none is.
+        count:
+          type: integer
+          minimum: 0
+          description: How many the message has.
+        items:
+          type: array
+          description: Oldest first, the last 1,000 of them.
+          items:
+            $ref: "#/components/schemas/MessageAcknowledgement"
+    MessageAcknowledgement:
+      type: object
+      description: What an acknowledgement says of an interchange of the message.
+      required:
+        - direction
+        - position
+        - interchange
+        - outcome
+        - at
+        - file
+        - reference
+        - deliveredAt
+        - failedAt
+        - error
+        - messageId
+        - applied
+      additionalProperties: false
+      properties:
+        direction:
+          type: string
+          enum: [sent, received]
+          description: >-
+            `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the
+            interchange we sent.
+        position:
+          type: integer
+          minimum: 1
+          description: The place of the interchange in the file, from 1.
+        interchange:
+          type: string
+          description: The control reference of the interchange it answers (UNB 0020).
+        outcome:
+          type: string
+          enum: [accepted, partially_rejected, rejected, received]
+          description: >-
+            `received` says only that the partner has the interchange: its answer is still to come.
+        at:
+          type: string
+          format: date-time
+          description: When it was written (sent) or read (received).
+        file:
+          type: object
+          description: The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+          required: [fileName, sha256, size]
+          additionalProperties: false
+          properties:
+            fileName:
+              type: [string, "null"]
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+            size:
+              type: integer
+              minimum: 0
+        reference:
+          type: [string, "null"]
+          description: For one sent, its own control reference; null for one received.
+        deliveredAt:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            For one sent, when it was delivered to the partner. Null with `failedAt` null while its
+            delivery is under way.
+        failedAt:
+          type: [string, "null"]
+          format: date-time
+          description: For one sent, when its delivery was given up; `error` says why.
+        error:
+          type: [object, "null"]
+          required: [code, message]
+          additionalProperties: false
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+        messageId:
+          type: [string, "null"]
+          description: >-
+            For one received, the message of the CONTRL itself; null once retention removed it.
+        applied:
+          type: [boolean, "null"]
+          description: >-
+            For one received, whether the message took the answer: false for the contrary of one it
+            had already. Null for one sent.
     MessageReplay:
       type: object
       description: How a message is replayed.
       additionalProperties: false
       properties:
+        flowId:
+          type: string
+          description: |
+            The flow that handles a message that had none, when several could (422,
+            `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+        newOrders:
+          type: boolean
+          description: |
+            Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+            refused (409, `DUPLICATE_TO_CONFIRM`).
+        deliverAgain:
+          type: boolean
+          description: |
+            Deliver the file again, when it was delivered already or is on its way: without it, such
+            a replay is refused (409, `WOULD_DELIVER_AGAIN`).
         mappings:
           type: array
           description: |
@@ -2898,6 +3962,16 @@ components:
       required: [messageIds]
       additionalProperties: false
       properties:
+        deliverAgain:
+          type: array
+          description: |
+            Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+            is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+            that somebody else replayed meanwhile included, and the others go on.
+          maxItems: 100
+          items:
+            type: string
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         messageIds:
           type: array
           minItems: 1
@@ -2935,6 +4009,9 @@ components:
         status:
           type: [integer, "null"]
           description: For a refusal, the status a single replay would have had (404, 409, 422).
+        code:
+          type: [string, "null"]
+          description: The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
         detail:
           type: [string, "null"]
           description: For a refusal, why.
@@ -2975,7 +4052,7 @@ components:
         receivedAt:
           type: string
           format: date-time
-          description: When the connector received the file.
+          description: When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
         idempotencyKey:
           type: string
           pattern: "^[A-Za-z0-9._:-]{1,255}$"
@@ -3315,22 +4392,29 @@ components:
               type: [string, "null"]
             message:
               type: string
+            limit:
+              type: string
+              description: |
+                The limit that the run reached, when that is why it stopped: `timeoutMs`,
+                `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
         durationMs:
           type: integer
           minimum: 0
     AuditAction:
       type: string
-      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
+      enum: [token.create, token.revoke, token.rotate, partner.create, partner.update, partner.numbering, endpoint.create, endpoint.update, endpoint.test, endpoint-secret.set, endpoint-secret.delete, certificate.add, certificate.promote, certificate.delete, mapping.create, mapping.run, mapping-version.create, flow.create, flow.update, flow.promote, alert-settings.save, alert-settings.test, sample.validate, mcp.call, message.replay, message.resend-acknowledgement, message.receive, message.bulk-replay, alert.acknowledge, message.refused, specification.ingest, specification.read, specification.delete]
     AuditVia:
       type: string
       enum: [api, console, mcp]
       description: |
         How the action came: the console or the MCP server (which say so in a `Libredi-Client`
         header, `console` or `mcp`), or the api called directly. Informative: the token is what
-        proves who. The api records every call marked `mcp`, under its token, and allows a token
-        300 of them a minute (429 beyond). One that is not a read and acts on a production
-        environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-        role: a person changes production (ADR 8).
+        proves who. A call marked `mcp`, and every call of a token made for an assistant
+        (`ApiToken.assistant`), is an assistant's: the api records it under its token
+        (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+        its role, one that is not a read and acts on a production environment (named, or changed
+        besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+        person's (ADR 8).
     AuditEntry:
       type: object
       required:
@@ -3494,6 +4578,12 @@ components:
       required: [failed, stuckAfterMinutes, acknowledgementWithinMinutes, consoleUrl, channels]
       additionalProperties: false
       properties:
+        expectedSavedAt:
+          type: [string, "null"]
+          format: date-time
+          description: |
+            The `savedAt` the caller read, null when nothing was saved: 409 (`CHANGED_SINCE_READ`)
+            when someone saved others since. Without it, the settings replace whatever is there.
         failed:
           type: boolean
         stuckAfterMinutes:
@@ -3507,6 +4597,9 @@ components:
         consoleUrl:
           type: string
           maxLength: 2000
+          description: |
+            The address of the console, which alerts link to: https, or http on the machine itself,
+            without credentials, a query or a fragment.
         channels:
           type: array
           maxItems: 10
@@ -3594,8 +4687,9 @@ components:
         truncated:
           type: boolean
           description: |
-            More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-            (the newest are then not listed, and cannot be acknowledged until older ones end).
+            More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+            listing reads (its newest are then not listed, and cannot be acknowledged until older
+            ones end).
     AlertAcknowledge:
       type: object
       additionalProperties: false
@@ -3637,15 +4731,15 @@ components:
         delivered:
           type: integer
           minimum: 0
-          description: Messages delivered.
+          description: Messages received that day that are delivered or acknowledged now.
         failed:
           type: integer
           minimum: 0
-          description: Messages that failed.
+          description: Messages received that day that are failed now.
         archivedBytes:
           type: integer
           minimum: 0
-          description: Bytes written to the archive; a duplicate writes none.
+          description: Bytes of the files received, which the archive keeps; a duplicate adds none.
         translationMs:
           type: integer
           minimum: 0
@@ -3722,6 +4816,37 @@ components:
         requestId:
           type: string
           description: Identifier of the request, as in the X-Request-Id header.
+        code:
+          type: string
+          pattern: "^[A-Z][A-Z0-9_]*$"
+          description: |
+            The reason, for a program: it never changes once it is published, while `detail` is for a
+            person and may be reworded. Not every problem has one, and there may be new ones.
+
+            - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+              work of this kind. Nothing was done: send the request again after `Retry-After`.
+            - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+            - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+              before its end. What it changes may be done: check before sending it again, or send it
+              again with its `Idempotency-Key`.
+            - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+              used now. With the first, a change may have been recorded when only its answer was
+              lost; with the second, nothing was.
+            - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+              after `Retry-After`.
+            - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+              `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+              of the file may send.
+            - `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file
+              waits at its source.
+            - `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`
+              (422): what the request names is not there.
+            - `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.
+            - `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.
+            - `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.
+            - `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay
+              that somebody has to confirm, or whose flow they name.
+          examples: [OVERLOADED]
         promotion:
           $ref: "#/components/schemas/PromotionReport"
           description: Why a promotion was refused (status 422).

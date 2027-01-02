@@ -57,36 +57,83 @@ func (e ApiTokenEnvironments) Valid() bool {
 	}
 }
 
+// Defines values for As2CertificateState.
+const (
+	As2CertificateStateCurrent  As2CertificateState = "current"
+	As2CertificateStateNext     As2CertificateState = "next"
+	As2CertificateStatePrevious As2CertificateState = "previous"
+)
+
+// Valid indicates whether the value is a known member of the As2CertificateState enum.
+func (e As2CertificateState) Valid() bool {
+	switch e {
+	case As2CertificateStateCurrent:
+		return true
+	case As2CertificateStateNext:
+		return true
+	case As2CertificateStatePrevious:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for As2CertificateDetailState.
+const (
+	As2CertificateDetailStateCurrent  As2CertificateDetailState = "current"
+	As2CertificateDetailStateNext     As2CertificateDetailState = "next"
+	As2CertificateDetailStatePrevious As2CertificateDetailState = "previous"
+)
+
+// Valid indicates whether the value is a known member of the As2CertificateDetailState enum.
+func (e As2CertificateDetailState) Valid() bool {
+	switch e {
+	case As2CertificateDetailStateCurrent:
+		return true
+	case As2CertificateDetailStateNext:
+		return true
+	case As2CertificateDetailStatePrevious:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AuditAction.
 const (
-	AuditActionAlertAcknowledge     AuditAction = "alert.acknowledge"
-	AuditActionAlertSettingsSave    AuditAction = "alert-settings.save"
-	AuditActionAlertSettingsTest    AuditAction = "alert-settings.test"
-	AuditActionEndpointCreate       AuditAction = "endpoint.create"
-	AuditActionEndpointSecretDelete AuditAction = "endpoint-secret.delete"
-	AuditActionEndpointSecretSet    AuditAction = "endpoint-secret.set"
-	AuditActionEndpointTest         AuditAction = "endpoint.test"
-	AuditActionEndpointUpdate       AuditAction = "endpoint.update"
-	AuditActionFlowCreate           AuditAction = "flow.create"
-	AuditActionFlowPromote          AuditAction = "flow.promote"
-	AuditActionFlowUpdate           AuditAction = "flow.update"
-	AuditActionMappingCreate        AuditAction = "mapping.create"
-	AuditActionMappingRun           AuditAction = "mapping.run"
-	AuditActionMappingVersionCreate AuditAction = "mapping-version.create"
-	AuditActionMcpCall              AuditAction = "mcp.call"
-	AuditActionMessageBulkReplay    AuditAction = "message.bulk-replay"
-	AuditActionMessageReceive       AuditAction = "message.receive"
-	AuditActionMessageRefused       AuditAction = "message.refused"
-	AuditActionMessageReplay        AuditAction = "message.replay"
-	AuditActionPartnerCreate        AuditAction = "partner.create"
-	AuditActionPartnerUpdate        AuditAction = "partner.update"
-	AuditActionSampleValidate       AuditAction = "sample.validate"
-	AuditActionSpecificationDelete  AuditAction = "specification.delete"
-	AuditActionSpecificationIngest  AuditAction = "specification.ingest"
-	AuditActionSpecificationRead    AuditAction = "specification.read"
-	AuditActionTokenCreate          AuditAction = "token.create"
-	AuditActionTokenRevoke          AuditAction = "token.revoke"
-	AuditActionTokenRotate          AuditAction = "token.rotate"
+	AuditActionAlertAcknowledge             AuditAction = "alert.acknowledge"
+	AuditActionAlertSettingsSave            AuditAction = "alert-settings.save"
+	AuditActionAlertSettingsTest            AuditAction = "alert-settings.test"
+	AuditActionCertificateAdd               AuditAction = "certificate.add"
+	AuditActionCertificateDelete            AuditAction = "certificate.delete"
+	AuditActionCertificatePromote           AuditAction = "certificate.promote"
+	AuditActionEndpointCreate               AuditAction = "endpoint.create"
+	AuditActionEndpointSecretDelete         AuditAction = "endpoint-secret.delete"
+	AuditActionEndpointSecretSet            AuditAction = "endpoint-secret.set"
+	AuditActionEndpointTest                 AuditAction = "endpoint.test"
+	AuditActionEndpointUpdate               AuditAction = "endpoint.update"
+	AuditActionFlowCreate                   AuditAction = "flow.create"
+	AuditActionFlowPromote                  AuditAction = "flow.promote"
+	AuditActionFlowUpdate                   AuditAction = "flow.update"
+	AuditActionMappingCreate                AuditAction = "mapping.create"
+	AuditActionMappingRun                   AuditAction = "mapping.run"
+	AuditActionMappingVersionCreate         AuditAction = "mapping-version.create"
+	AuditActionMcpCall                      AuditAction = "mcp.call"
+	AuditActionMessageBulkReplay            AuditAction = "message.bulk-replay"
+	AuditActionMessageReceive               AuditAction = "message.receive"
+	AuditActionMessageRefused               AuditAction = "message.refused"
+	AuditActionMessageReplay                AuditAction = "message.replay"
+	AuditActionMessageResendAcknowledgement AuditAction = "message.resend-acknowledgement"
+	AuditActionPartnerCreate                AuditAction = "partner.create"
+	AuditActionPartnerNumbering             AuditAction = "partner.numbering"
+	AuditActionPartnerUpdate                AuditAction = "partner.update"
+	AuditActionSampleValidate               AuditAction = "sample.validate"
+	AuditActionSpecificationDelete          AuditAction = "specification.delete"
+	AuditActionSpecificationIngest          AuditAction = "specification.ingest"
+	AuditActionSpecificationRead            AuditAction = "specification.read"
+	AuditActionTokenCreate                  AuditAction = "token.create"
+	AuditActionTokenRevoke                  AuditAction = "token.revoke"
+	AuditActionTokenRotate                  AuditAction = "token.rotate"
 )
 
 // Valid indicates whether the value is a known member of the AuditAction enum.
@@ -97,6 +144,12 @@ func (e AuditAction) Valid() bool {
 	case AuditActionAlertSettingsSave:
 		return true
 	case AuditActionAlertSettingsTest:
+		return true
+	case AuditActionCertificateAdd:
+		return true
+	case AuditActionCertificateDelete:
+		return true
+	case AuditActionCertificatePromote:
 		return true
 	case AuditActionEndpointCreate:
 		return true
@@ -130,7 +183,11 @@ func (e AuditAction) Valid() bool {
 		return true
 	case AuditActionMessageReplay:
 		return true
+	case AuditActionMessageResendAcknowledgement:
+		return true
 	case AuditActionPartnerCreate:
+		return true
+	case AuditActionPartnerNumbering:
 		return true
 	case AuditActionPartnerUpdate:
 		return true
@@ -405,6 +462,27 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for InterchangeNumberingState.
+const (
+	InterchangeNumberingStateSet   InterchangeNumberingState = "set"
+	InterchangeNumberingStateUnset InterchangeNumberingState = "unset"
+	InterchangeNumberingStateUsed  InterchangeNumberingState = "used"
+)
+
+// Valid indicates whether the value is a known member of the InterchangeNumberingState enum.
+func (e InterchangeNumberingState) Valid() bool {
+	switch e {
+	case InterchangeNumberingStateSet:
+		return true
+	case InterchangeNumberingStateUnset:
+		return true
+	case InterchangeNumberingStateUsed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MappingVersionStatus.
 const (
 	MappingVersionStatusDraft    MappingVersionStatus = "draft"
@@ -426,6 +504,27 @@ func (e MappingVersionStatus) Valid() bool {
 	}
 }
 
+// Defines values for MappingVersionSummaryStatus.
+const (
+	MappingVersionSummaryStatusDraft    MappingVersionSummaryStatus = "draft"
+	MappingVersionSummaryStatusPromoted MappingVersionSummaryStatus = "promoted"
+	MappingVersionSummaryStatusRetired  MappingVersionSummaryStatus = "retired"
+)
+
+// Valid indicates whether the value is a known member of the MappingVersionSummaryStatus enum.
+func (e MappingVersionSummaryStatus) Valid() bool {
+	switch e {
+	case MappingVersionSummaryStatusDraft:
+		return true
+	case MappingVersionSummaryStatusPromoted:
+		return true
+	case MappingVersionSummaryStatusRetired:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageDirection.
 const (
 	MessageDirectionInbound  MessageDirection = "inbound"
@@ -438,6 +537,42 @@ func (e MessageDirection) Valid() bool {
 	case MessageDirectionInbound:
 		return true
 	case MessageDirectionOutbound:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageReplayState.
+const (
+	MessageReplayStateAcknowledged MessageReplayState = "acknowledged"
+	MessageReplayStateDelivered    MessageReplayState = "delivered"
+	MessageReplayStateDuplicate    MessageReplayState = "duplicate"
+	MessageReplayStateFailed       MessageReplayState = "failed"
+	MessageReplayStateMapped       MessageReplayState = "mapped"
+	MessageReplayStateParsed       MessageReplayState = "parsed"
+	MessageReplayStateReceived     MessageReplayState = "received"
+	MessageReplayStateValidated    MessageReplayState = "validated"
+)
+
+// Valid indicates whether the value is a known member of the MessageReplayState enum.
+func (e MessageReplayState) Valid() bool {
+	switch e {
+	case MessageReplayStateAcknowledged:
+		return true
+	case MessageReplayStateDelivered:
+		return true
+	case MessageReplayStateDuplicate:
+		return true
+	case MessageReplayStateFailed:
+		return true
+	case MessageReplayStateMapped:
+		return true
+	case MessageReplayStateParsed:
+		return true
+	case MessageReplayStateReceived:
+		return true
+	case MessageReplayStateValidated:
 		return true
 	default:
 		return false
@@ -474,6 +609,48 @@ func (e MessageState) Valid() bool {
 	case MessageStateReceived:
 		return true
 	case MessageStateValidated:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageAcknowledgementDirection.
+const (
+	MessageAcknowledgementDirectionReceived MessageAcknowledgementDirection = "received"
+	MessageAcknowledgementDirectionSent     MessageAcknowledgementDirection = "sent"
+)
+
+// Valid indicates whether the value is a known member of the MessageAcknowledgementDirection enum.
+func (e MessageAcknowledgementDirection) Valid() bool {
+	switch e {
+	case MessageAcknowledgementDirectionReceived:
+		return true
+	case MessageAcknowledgementDirectionSent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageAcknowledgementOutcome.
+const (
+	MessageAcknowledgementOutcomeAccepted          MessageAcknowledgementOutcome = "accepted"
+	MessageAcknowledgementOutcomePartiallyRejected MessageAcknowledgementOutcome = "partially_rejected"
+	MessageAcknowledgementOutcomeReceived          MessageAcknowledgementOutcome = "received"
+	MessageAcknowledgementOutcomeRejected          MessageAcknowledgementOutcome = "rejected"
+)
+
+// Valid indicates whether the value is a known member of the MessageAcknowledgementOutcome enum.
+func (e MessageAcknowledgementOutcome) Valid() bool {
+	switch e {
+	case MessageAcknowledgementOutcomeAccepted:
+		return true
+	case MessageAcknowledgementOutcomePartiallyRejected:
+		return true
+	case MessageAcknowledgementOutcomeReceived:
+		return true
+	case MessageAcknowledgementOutcomeRejected:
 		return true
 	default:
 		return false
@@ -549,6 +726,21 @@ func (e MessageErrorIssueSeverity) Valid() bool {
 	case MessageErrorIssueSeverityError:
 		return true
 	case MessageErrorIssueSeverityWarning:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageReceiptKind.
+const (
+	MessageReceiptKindAs2Mdn MessageReceiptKind = "as2-mdn"
+)
+
+// Valid indicates whether the value is a known member of the MessageReceiptKind enum.
+func (e MessageReceiptKind) Valid() bool {
+	switch e {
+	case MessageReceiptKindAs2Mdn:
 		return true
 	default:
 		return false
@@ -1047,13 +1239,21 @@ type AlertIncidentKind string
 type AlertIncidentList struct {
 	Items []AlertIncident `json:"items"`
 
-	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages one listing reads
-	// (the newest are then not listed, and cannot be acknowledged until older ones end).
+	// Truncated More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one
+	// listing reads (its newest are then not listed, and cannot be acknowledged until older
+	// ones end).
 	Truncated bool `json:"truncated"`
 }
 
 // ApiToken defines model for ApiToken.
 type ApiToken struct {
+	// Assistant Made for an AI assistant: whatever its role, and whatever program calls, it changes nothing
+	// in production, and the operations without `x-libredi-assistant` that change something
+	// (promotions, tokens, secrets) answer 403. So do the settings of an endpoint that name a
+	// secret by a variable or a file, and the first alert settings of an environment. Its
+	// calls are in the audit log, 300 a minute at most: beyond, they answer 429. What the
+	// MCP server asks of a draft (a confidence and a source for each field) is asked there.
+	Assistant bool      `json:"assistant"`
 	CreatedAt time.Time `json:"createdAt"`
 
 	// Environments The environments the token acts on. A route of another environment (in its path, its
@@ -1109,12 +1309,76 @@ type ArchivedFile struct {
 	// endpoint, the partner the file comes from. It must be one of the environment (422).
 	PartnerId *string `json:"partnerId,omitempty"`
 
-	// ReceivedAt When the connector received the file.
+	// ReceivedAt When the connector received the file, in UTC (`Z`) or with an offset (`+01:00`).
 	ReceivedAt time.Time `json:"receivedAt"`
 
 	// RemoteName The name of the file where the connector found it.
 	RemoteName *string `json:"remoteName,omitempty"`
 	Size       int     `json:"size"`
+}
+
+// As2Certificate defines model for As2Certificate.
+type As2Certificate struct {
+	// As2Id The AS2 identifier it is for.
+	As2Id       string    `json:"as2Id"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Environment string    `json:"environment"`
+
+	// Fingerprint SHA-256 of the certificate, to compare with the partner by another way.
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+	Issuer      string `json:"issuer"`
+
+	// KeyId The sealing key the private key is sealed to; null for a partner's.
+	KeyId     *string   `json:"keyId"`
+	NotAfter  time.Time `json:"notAfter"`
+	NotBefore time.Time `json:"notBefore"`
+
+	// Ours One of our identifiers; its private key is stored, sealed.
+	Ours         bool                `json:"ours"`
+	SerialNumber string              `json:"serialNumber"`
+	State        As2CertificateState `json:"state"`
+	Subject      string              `json:"subject"`
+	UpdatedAt    time.Time           `json:"updatedAt"`
+}
+
+// As2CertificateState defines model for As2Certificate.State.
+type As2CertificateState string
+
+// As2CertificateDetail defines model for As2CertificateDetail.
+type As2CertificateDetail struct {
+	// As2Id The AS2 identifier it is for.
+	As2Id string `json:"as2Id"`
+
+	// Certificate The certificate, in PEM.
+	Certificate string    `json:"certificate"`
+	CreatedAt   time.Time `json:"createdAt"`
+	Environment string    `json:"environment"`
+
+	// Fingerprint SHA-256 of the certificate, to compare with the partner by another way.
+	Fingerprint string `json:"fingerprint"`
+	Id          string `json:"id"`
+	Issuer      string `json:"issuer"`
+
+	// KeyId The sealing key the private key is sealed to; null for a partner's.
+	KeyId     *string   `json:"keyId"`
+	NotAfter  time.Time `json:"notAfter"`
+	NotBefore time.Time `json:"notBefore"`
+
+	// Ours One of our identifiers; its private key is stored, sealed.
+	Ours         bool                      `json:"ours"`
+	SerialNumber string                    `json:"serialNumber"`
+	State        As2CertificateDetailState `json:"state"`
+	Subject      string                    `json:"subject"`
+	UpdatedAt    time.Time                 `json:"updatedAt"`
+}
+
+// As2CertificateDetailState defines model for As2CertificateDetail.State.
+type As2CertificateDetailState string
+
+// As2CertificateList defines model for As2CertificateList.
+type As2CertificateList struct {
+	Items []As2Certificate `json:"items"`
 }
 
 // AuditAction defines model for AuditAction.
@@ -1141,10 +1405,12 @@ type AuditEntry struct {
 
 	// Via How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 	// header, `console` or `mcp`), or the api called directly. Informative: the token is what
-	// proves who. The api records every call marked `mcp`, under its token, and allows a token
-	// 300 of them a minute (429 beyond). One that is not a read and acts on a production
-	// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-	// role: a person changes production (ADR 8).
+	// proves who. A call marked `mcp`, and every call of a token made for an assistant
+	// (`ApiToken.assistant`), is an assistant's: the api records it under its token
+	// (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+	// its role, one that is not a read and acts on a production environment (named, or changed
+	// besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+	// person's (ADR 8).
 	Via AuditVia `json:"via"`
 }
 
@@ -1162,10 +1428,12 @@ type AuditList struct {
 
 // AuditVia How the action came: the console or the MCP server (which say so in a `Libredi-Client`
 // header, `console` or `mcp`), or the api called directly. Informative: the token is what
-// proves who. The api records every call marked `mcp`, under its token, and allows a token
-// 300 of them a minute (429 beyond). One that is not a read and acts on a production
-// environment (named, or changed besides, as by a promotion) is refused (403), whatever its
-// role: a person changes production (ADR 8).
+// proves who. A call marked `mcp`, and every call of a token made for an assistant
+// (`ApiToken.assistant`), is an assistant's: the api records it under its token
+// (`mcp.call`), allows a token 300 of them a minute (429 beyond), and refuses (403), whatever
+// its role, one that is not a read and acts on a production environment (named, or changed
+// besides, as by a promotion) or calls an operation without `x-libredi-assistant`: those are a
+// person's (ADR 8).
 type AuditVia string
 
 // CreatedApiToken defines model for CreatedApiToken.
@@ -1196,6 +1464,9 @@ type EndpointKind string
 // EndpointList defines model for EndpointList.
 type EndpointList struct {
 	Items []Endpoint `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // EndpointSecret defines model for EndpointSecret.
@@ -1253,9 +1524,16 @@ type EndpointTestStepStep string
 
 // EndpointUpdate defines model for EndpointUpdate.
 type EndpointUpdate struct {
-	Enabled  *bool                   `json:"enabled,omitempty"`
-	Name     *string                 `json:"name,omitempty"`
-	Settings *map[string]interface{} `json:"settings,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt,omitempty"`
+	Name              *string    `json:"name,omitempty"`
+
+	// PartnerId Whose files come through the endpoint; null for the ERP's.
+	PartnerId *string                 `json:"partnerId,omitempty"`
+	Settings  *map[string]interface{} `json:"settings,omitempty"`
 }
 
 // Environment defines model for Environment.
@@ -1300,7 +1578,9 @@ type Flow struct {
 	SourceEndpointId      *string                `json:"sourceEndpointId"`
 	Syntax                FlowSyntax             `json:"syntax"`
 	UpdatedAt             time.Time              `json:"updatedAt"`
-	Validation            FlowValidation         `json:"validation"`
+
+	// Validation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+	Validation FlowValidation `json:"validation"`
 }
 
 // FlowAcknowledgement defines model for Flow.Acknowledgement.
@@ -1312,12 +1592,15 @@ type FlowDirection string
 // FlowSyntax defines model for Flow.Syntax.
 type FlowSyntax string
 
-// FlowValidation defines model for Flow.Validation.
+// FlowValidation Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
 type FlowValidation string
 
 // FlowList defines model for FlowList.
 type FlowList struct {
 	Items []Flow `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // FlowMapping A mapping version of a flow's chain, in the order they run.
@@ -1331,17 +1614,26 @@ type FlowUpdate struct {
 	Acknowledgement       *FlowUpdateAcknowledgement `json:"acknowledgement,omitempty"`
 	DestinationEndpointId *string                    `json:"destinationEndpointId,omitempty"`
 	Enabled               *bool                      `json:"enabled,omitempty"`
-	Mappings              *[]FlowMapping             `json:"mappings,omitempty"`
-	Name                  *string                    `json:"name,omitempty"`
-	Settings              *map[string]interface{}    `json:"settings,omitempty"`
-	SourceEndpointId      *string                    `json:"sourceEndpointId,omitempty"`
-	Validation            *FlowUpdateValidation      `json:"validation,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time              `json:"expectedUpdatedAt,omitempty"`
+	Mappings          *[]FlowMapping          `json:"mappings,omitempty"`
+	Name              *string                 `json:"name,omitempty"`
+	Settings          *map[string]interface{} `json:"settings,omitempty"`
+	SourceEndpointId  *string                 `json:"sourceEndpointId,omitempty"`
+
+	// Validation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *FlowUpdateValidation `json:"validation,omitempty"`
 }
 
 // FlowUpdateAcknowledgement defines model for FlowUpdate.Acknowledgement.
 type FlowUpdateAcknowledgement string
 
-// FlowUpdateValidation defines model for FlowUpdate.Validation.
+// FlowUpdateValidation Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type FlowUpdateValidation string
 
 // Health defines model for Health.
@@ -1355,6 +1647,34 @@ type Health struct {
 
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
+
+// InterchangeNumbering defines model for InterchangeNumbering.
+type InterchangeNumbering struct {
+	// Next The number of the next interchange.
+	Next int `json:"next"`
+
+	// NextReference The next reference as it will be written, such as `IC004712`. Null when the next number
+	// does not fit: no interchange leaves for this partner until it has more digits.
+	NextReference *string `json:"nextReference"`
+
+	// Prefix Written before the number.
+	Prefix string `json:"prefix"`
+
+	// State `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+	// `set`: an administrator set it, and no interchange was numbered since. `used`:
+	// interchanges were numbered, or the counter was written in the database by hand or by a
+	// restore, and the next number only goes forward.
+	State InterchangeNumberingState `json:"state"`
+
+	// Width The digits of the number, padded with zeros; 0 for a number as it is.
+	Width int `json:"width"`
+}
+
+// InterchangeNumberingState `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+// `set`: an administrator set it, and no interchange was numbered since. `used`:
+// interchanges were numbered, or the counter was written in the database by hand or by a
+// restore, and the next number only goes forward.
+type InterchangeNumberingState string
 
 // Mapping defines model for Mapping.
 type Mapping struct {
@@ -1378,6 +1698,9 @@ type MappingCheck struct {
 // MappingList defines model for MappingList.
 type MappingList struct {
 	Items []Mapping `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // MappingRunInput defines model for MappingRunInput.
@@ -1390,8 +1713,12 @@ type MappingRunInput struct {
 type MappingRunResult struct {
 	DurationMs int `json:"durationMs"`
 	Error      *struct {
-		Code    string  `json:"code"`
-		Field   *string `json:"field"`
+		Code  string  `json:"code"`
+		Field *string `json:"field"`
+
+		// Limit The limit that the run reached, when that is why it stopped: `timeoutMs`,
+		// `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+		Limit   *string `json:"limit,omitempty"`
 		Message string  `json:"message"`
 	} `json:"error"`
 	Ok     bool                    `json:"ok"`
@@ -1420,7 +1747,10 @@ type MappingVersionStatus string
 
 // MappingVersionList defines model for MappingVersionList.
 type MappingVersionList struct {
-	Items []MappingVersion `json:"items"`
+	Items []MappingVersionSummary `json:"items"`
+
+	// NextCursor Where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor"`
 }
 
 // MappingVersionRef A version of a mapping: its id in the configuration, the mapping it is a version of, the name of that mapping and the number of the version, as GET /mappings/{id}/versions/{version} reads it.
@@ -1430,6 +1760,23 @@ type MappingVersionRef struct {
 	Version   int    `json:"version"`
 	VersionId string `json:"versionId"`
 }
+
+// MappingVersionSummary A version of a mapping, without its document.
+type MappingVersionSummary struct {
+	CreatedAt  time.Time  `json:"createdAt"`
+	MappingId  string     `json:"mappingId"`
+	PromotedAt *time.Time `json:"promotedAt"`
+
+	// Sha256 SHA-256 of the canonical JSON text of the document.
+	Sha256 string `json:"sha256"`
+
+	// Status As in MappingVersion.
+	Status  MappingVersionSummaryStatus `json:"status"`
+	Version int                         `json:"version"`
+}
+
+// MappingVersionSummaryStatus As in MappingVersion.
+type MappingVersionSummaryStatus string
 
 // Message defines model for Message.
 type Message struct {
@@ -1459,6 +1806,15 @@ type Message struct {
 	PartnerId  *string   `json:"partnerId"`
 	ReceivedAt time.Time `json:"receivedAt"`
 
+	// Replay The message that took this one over, when it was replayed: the newest replay, or replay
+	// of a replay, that did not fail, else the newest one. With a `state` other than `failed`,
+	// nothing is left to do for this message, and replaying it again would deliver its file
+	// twice.
+	Replay *struct {
+		Id    string             `json:"id"`
+		State MessageReplayState `json:"state"`
+	} `json:"replay,omitempty"`
+
 	// ReplayOf The message this one replays, when a person replayed it (POST .../replay).
 	ReplayOf *string `json:"replayOf"`
 	Size     int     `json:"size"`
@@ -1470,11 +1826,84 @@ type Message struct {
 // MessageDirection defines model for Message.Direction.
 type MessageDirection string
 
+// MessageReplayState defines model for Message.Replay.State.
+type MessageReplayState string
+
 // MessageState Where the message is in its processing (docs/architecture.md). The intake records `received` or `duplicate`.
 type MessageState string
 
+// MessageAcknowledgement What an acknowledgement says of an interchange of the message.
+type MessageAcknowledgement struct {
+	// Applied For one received, whether the message took the answer: false for the contrary of one it had already. Null for one sent.
+	Applied *bool `json:"applied"`
+
+	// At When it was written (sent) or read (received).
+	At time.Time `json:"at"`
+
+	// DeliveredAt For one sent, when it was delivered to the partner. Null with `failedAt` null while its delivery is under way.
+	DeliveredAt *time.Time `json:"deliveredAt"`
+
+	// Direction `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+	Direction MessageAcknowledgementDirection `json:"direction"`
+	Error     *struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+
+	// FailedAt For one sent, when its delivery was given up; `error` says why.
+	FailedAt *time.Time `json:"failedAt"`
+
+	// File The CONTRL, read with `GET /messages/{id}/files/{sha256}`.
+	File struct {
+		FileName *string `json:"fileName"`
+		Sha256   string  `json:"sha256"`
+		Size     int     `json:"size"`
+	} `json:"file"`
+
+	// Interchange The control reference of the interchange it answers (UNB 0020).
+	Interchange string `json:"interchange"`
+
+	// MessageId For one received, the message of the CONTRL itself; null once retention removed it.
+	MessageId *string `json:"messageId"`
+
+	// Outcome `received` says only that the partner has the interchange: its answer is still to come.
+	Outcome MessageAcknowledgementOutcome `json:"outcome"`
+
+	// Position The place of the interchange in the file, from 1.
+	Position int `json:"position"`
+
+	// Reference For one sent, its own control reference; null for one received.
+	Reference *string `json:"reference"`
+}
+
+// MessageAcknowledgementDirection `sent`: ours, for an interchange the partner sent. `received`: the partner's, for the interchange we sent.
+type MessageAcknowledgementDirection string
+
+// MessageAcknowledgementOutcome `received` says only that the partner has the interchange: its answer is still to come.
+type MessageAcknowledgementOutcome string
+
+// MessageAcknowledgements The acknowledgements (CONTRL) of a message, both ways.
+type MessageAcknowledgements struct {
+	// AwaitedSince Since when the partner's acknowledgement is awaited; null when none is.
+	AwaitedSince *time.Time `json:"awaitedSince"`
+
+	// Count How many the message has.
+	Count int `json:"count"`
+
+	// Items Oldest first, the last 1,000 of them.
+	Items []MessageAcknowledgement `json:"items"`
+
+	// Requested For a message sent to a partner, whether its interchange asked for an acknowledgement (UNB 0031); null for a message received, and when it is not known (sent before it was recorded).
+	Requested *bool `json:"requested"`
+}
+
 // MessageBulkReplay Several messages to replay with the same mapping versions, and why.
 type MessageBulkReplay struct {
+	// DeliverAgain Those of `messageIds` whose file is to be delivered again, when it was delivered already or
+	// is on its way. Any other such message is refused alone (409, `WOULD_DELIVER_AGAIN`), one
+	// that somebody else replayed meanwhile included, and the others go on.
+	DeliverAgain *[]string `json:"deliverAgain,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, each
 	// message runs the versions its own flow runs now.
 	Mappings   *[]FlowMapping `json:"mappings,omitempty"`
@@ -1486,6 +1915,9 @@ type MessageBulkReplay struct {
 
 // MessageBulkReplayItem What became of one message of a bulk replay.
 type MessageBulkReplayItem struct {
+	// Code The `code` of the refusal, when it has one (`WOULD_DELIVER_AGAIN`).
+	Code *string `json:"code,omitempty"`
+
 	// Detail For a refusal, why.
 	Detail    *string                      `json:"detail"`
 	MessageId string                       `json:"messageId"`
@@ -1571,6 +2003,9 @@ type MessageErrorIssueSeverity string
 
 // MessageHistory What happened to a message since it was received.
 type MessageHistory struct {
+	// Acknowledgements The acknowledgements (CONTRL) of a message, both ways.
+	Acknowledgements MessageAcknowledgements `json:"acknowledgements"`
+
 	// Documents In the order of the file, at most 1,000.
 	Documents []MessageDocument `json:"documents"`
 
@@ -1640,16 +2075,50 @@ type MessageOutputFile struct {
 	// DeliveredAt When the connectors said it was delivered.
 	DeliveredAt *time.Time `json:"deliveredAt"`
 	FileName    string     `json:"fileName"`
-	Sha256      string     `json:"sha256"`
-	Size        int        `json:"size"`
+
+	// Receipt What the partner answered when its transport has receipts; null otherwise.
+	Receipt *MessageReceipt `json:"receipt"`
+	Sha256  string          `json:"sha256"`
+	Size    int             `json:"size"`
 }
+
+// MessageReceipt The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway
+// checked its signature, and its MIC against the one of what was sent.
+type MessageReceipt struct {
+	At time.Time `json:"at"`
+
+	// Disposition As the partner wrote it; a warning is a message taken.
+	Disposition string             `json:"disposition"`
+	Kind        MessageReceiptKind `json:"kind"`
+
+	// MessageId The Message-ID of the AS2 message, which the partner has in its log.
+	MessageId string `json:"messageId"`
+
+	// Mic The digest of the content the partner received, and its algorithm.
+	Mic string `json:"mic"`
+}
+
+// MessageReceiptKind defines model for MessageReceipt.Kind.
+type MessageReceiptKind string
 
 // MessageReplay How a message is replayed.
 type MessageReplay struct {
+	// DeliverAgain Deliver the file again, when it was delivered already or is on its way: without it, such
+	// a replay is refused (409, `WOULD_DELIVER_AGAIN`).
+	DeliverAgain *bool `json:"deliverAgain,omitempty"`
+
+	// FlowId The flow that handles a message that had none, when several could (422,
+	// `FLOW_AMBIGUOUS`): an enabled flow of its partner, in its environment and direction.
+	FlowId *string `json:"flowId,omitempty"`
+
 	// Mappings The mapping versions to run, in the order they run; each must exist. Left out, the
 	// versions the message's flow runs now: what sends back a message whose processing
 	// stopped (#439).
 	Mappings *[]FlowMapping `json:"mappings,omitempty"`
+
+	// NewOrders Somebody looked at the orders of a `duplicate`, and they are new: without it, its replay is
+	// refused (409, `DUPLICATE_TO_CONFIRM`).
+	NewOrders *bool `json:"newOrders,omitempty"`
 
 	// Reason Why it is replayed, for the people who read its history.
 	Reason *string `json:"reason,omitempty"`
@@ -1696,6 +2165,11 @@ type MessageTransitionTo string
 
 // NewApiToken defines model for NewApiToken.
 type NewApiToken struct {
+	// Assistant For an AI assistant (see `ApiToken`). It cannot be changed afterwards, and a rotation
+	// keeps it. Such a token is no administrator's: it is not the one that replaces the
+	// bootstrap token, nor the last that lets an admin in.
+	Assistant *bool `json:"assistant,omitempty"`
+
 	// Environments The environments the token acts on: `test` only when left out, the least access. A
 	// token cannot give an environment it does not have itself (403).
 	Environments *[]NewApiTokenEnvironments `json:"environments,omitempty"`
@@ -1710,6 +2184,22 @@ type NewApiToken struct {
 
 // NewApiTokenEnvironments defines model for NewApiToken.Environments.
 type NewApiTokenEnvironments string
+
+// NewAs2Certificate defines model for NewAs2Certificate.
+type NewAs2Certificate struct {
+	// As2Id The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at
+	// either end. Quotes, backslashes, `$` and `%` are refused (400).
+	As2Id string `json:"as2Id"`
+
+	// Certificate One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64.
+	Certificate string `json:"certificate"`
+
+	// Passphrase The passphrase of the private key, when it has one. It is not kept.
+	Passphrase *string `json:"passphrase,omitempty"`
+
+	// PrivateKey Its private key in PEM, for one of our identifiers.
+	PrivateKey *string `json:"privateKey,omitempty"`
+}
 
 // NewEndpoint defines model for NewEndpoint.
 type NewEndpoint struct {
@@ -1742,7 +2232,10 @@ type NewFlow struct {
 	Settings              *map[string]interface{} `json:"settings,omitempty"`
 	SourceEndpointId      *string                 `json:"sourceEndpointId,omitempty"`
 	Syntax                *NewFlowSyntax          `json:"syntax,omitempty"`
-	Validation            *NewFlowValidation      `json:"validation,omitempty"`
+
+	// Validation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	Validation *NewFlowValidation `json:"validation,omitempty"`
 }
 
 // NewFlowAcknowledgement defines model for NewFlow.Acknowledgement.
@@ -1754,8 +2247,21 @@ type NewFlowDirection string
 // NewFlowSyntax defines model for NewFlow.Syntax.
 type NewFlowSyntax string
 
-// NewFlowValidation defines model for NewFlow.Validation.
+// NewFlowValidation Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+//
+// Deprecated: this type has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 type NewFlowValidation string
+
+// NewInterchangeNumbering defines model for NewInterchangeNumbering.
+type NewInterchangeNumbering struct {
+	// Next The number of the next interchange; the one it has when this is left out. Needed while the
+	// state is `unset`.
+	Next *int `json:"next,omitempty"`
+
+	// Prefix At most 14 characters with the number.
+	Prefix string `json:"prefix"`
+	Width  int    `json:"width"`
+}
 
 // NewMapping defines model for NewMapping.
 type NewMapping struct {
@@ -1800,17 +2306,54 @@ type PartnerIdentifierScheme string
 // PartnerList defines model for PartnerList.
 type PartnerList struct {
 	Items []Partner `json:"items"`
+
+	// NextCursor With `limit`, where the next page starts, or null on the last page.
+	NextCursor *string `json:"nextCursor,omitempty"`
 }
 
 // PartnerUpdate defines model for PartnerUpdate.
 type PartnerUpdate struct {
-	Active      *bool                `json:"active,omitempty"`
-	Identifiers *[]PartnerIdentifier `json:"identifiers,omitempty"`
-	Name        *string              `json:"name,omitempty"`
+	Active *bool `json:"active,omitempty"`
+
+	// ExpectedUpdatedAt The `updatedAt` the caller read: 409 (`CHANGED_SINCE_READ`) when someone changed it since,
+	// and nothing is changed. Without it, the change is made to whatever is there.
+	ExpectedUpdatedAt *time.Time           `json:"expectedUpdatedAt,omitempty"`
+	Identifiers       *[]PartnerIdentifier `json:"identifiers,omitempty"`
+	Name              *string              `json:"name,omitempty"`
 }
 
 // Problem Problem details for HTTP APIs (RFC 9457).
 type Problem struct {
+	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
+	// person and may be reworded. Not every problem has one, and there may be new ones.
+	//
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+	//   work of this kind. Nothing was done: send the request again after `Retry-After`.
+	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+	// - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+	//   before its end. What it changes may be done: check before sending it again, or send it
+	//   again with its `Idempotency-Key`.
+	// - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+	//   used now. With the first, a change may have been recorded when only its answer was
+	//   lost; with the second, nothing was.
+	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+	//   after `Retry-After`.
+	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+	//   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+	//   of the file may send.
+	// - `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file
+	//   waits at its source.
+	// - `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`
+	//   (422): what the request names is not there.
+	// - `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.
+	// - `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.
+	// - `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.
+	// - `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay
+	//   that somebody has to confirm, or whose flow they name.
+	//
+	//
+	// Examples: OVERLOADED
+	Code   *string `json:"code,omitempty"`
 	Detail *string `json:"detail,omitempty"`
 
 	// Errors Each part of the request that does not match the schema (status 400).
@@ -1840,11 +2383,27 @@ type ProblemErrorsLocation string
 
 // PromotionReport defines model for PromotionReport.
 type PromotionReport struct {
+	// Digest Names all that the promotion would put in production (the flow with its settings, the
+	// versions of its mappings, a partner production does not have) and what it meets there, as
+	// it is (the endpoints, the partner, the flow it replaces). The promotion is asked for
+	// with it.
+	Digest   string         `json:"digest"`
 	Mappings []MappingCheck `json:"mappings"`
 	Passed   bool           `json:"passed"`
 
 	// Problems What else stops the promotion, such as an endpoint missing in production.
 	Problems []string `json:"problems"`
+
+	// Warnings What does not stop the promotion, and a person should know before it: the partner, or the
+	// endpoint the files come through, is turned off in production; the partner has identifiers
+	// in test that it lacks there; an older flow of the same message goes on there.
+	Warnings []string `json:"warnings"`
+}
+
+// PromotionRequest The promotion of what a report said, and of nothing else.
+type PromotionRequest struct {
+	// Reviewed The `digest` of the report that was read (`checkFlowPromotion`).
+	Reviewed string `json:"reviewed"`
 }
 
 // PromotionResult defines model for PromotionResult.
@@ -2046,13 +2605,13 @@ type UsageReport struct {
 
 // UsageRow defines model for UsageRow.
 type UsageRow struct {
-	// ArchivedBytes Bytes written to the archive; a duplicate writes none.
+	// ArchivedBytes Bytes of the files received, which the archive keeps; a duplicate adds none.
 	ArchivedBytes int `json:"archivedBytes"`
 
 	// Day The day, UTC, `YYYY-MM-DD`.
 	Day string `json:"day"`
 
-	// Delivered Messages delivered.
+	// Delivered Messages received that day that are delivered or acknowledged now.
 	Delivered int               `json:"delivered"`
 	Direction UsageRowDirection `json:"direction"`
 
@@ -2060,7 +2619,7 @@ type UsageRow struct {
 	Duplicates  int    `json:"duplicates"`
 	Environment string `json:"environment"`
 
-	// Failed Messages that failed.
+	// Failed Messages received that day that are failed now.
 	Failed int `json:"failed"`
 
 	// Received Files received (originals).
@@ -2178,6 +2737,11 @@ type ClientInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2200,6 +2764,11 @@ type ClientInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2258,6 +2827,11 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2290,6 +2864,11 @@ func (c *Client) ReceiveArchivedMessageWithBody(ctx context.Context, contentType
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -2534,6 +3113,11 @@ type ClientWithResponsesInterface interface {
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
 	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2556,6 +3140,11 @@ type ClientWithResponsesInterface interface {
 	// production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 	// come is recorded as the time the api received the file. Files of one partner that wait
 	// more than 5 seconds for each other get 503 with `Retry-After`.
+	//
+	// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+	// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+	// about the configuration, not the file, which the connectors leave at its source and send
+	// again at a later poll. The `code` of a 422 says which reference is wrong.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -2822,6 +3411,11 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
 //
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /messages/archived (the `ReceiveArchivedMessage` operationId).
@@ -2850,6 +3444,11 @@ func (c *ClientWithResponses) ReceiveArchivedMessageWithBodyWithResponse(ctx con
 // production (403), and its partner in its entry `message.receive` of the audit log. A `receivedAt` still to
 // come is recorded as the time the api received the file. Files of one partner that wait
 // more than 5 seconds for each other get 503 with `Retry-After`.
+//
+// A file that came through a disabled endpoint, or an inactive partner's, is refused with 409
+// (`ENDPOINT_DISABLED`, `PARTNER_INACTIVE`) and nothing of it is recorded: the answer is
+// about the configuration, not the file, which the connectors leave at its source and send
+// again at a later poll. The `code` of a 422 says which reference is wrong.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

@@ -65,7 +65,12 @@ async function setup(tester: EndpointTester = new UnconfiguredEndpointTester()) 
   const sftp = await configuration.createEndpoint("test", {
     name: "retailer sftp",
     kind: "sftp-remote",
-    settings: { host: "sftp.example.com", user: "edi", password: { env: "RETAILER_PASSWORD" } },
+    settings: {
+      host: "sftp.example.com",
+      user: "edi",
+      password: { env: "RETAILER_PASSWORD" },
+      maxFileBytes: 2_097_152,
+    },
   });
   const test = (id: string, token = operator, query = "") =>
     app.inject({
@@ -91,7 +96,7 @@ describe("testing the connection to an endpoint", () => {
     expect(response.json()).toEqual(failedAtAuthentication);
     expect(response.body).not.toContain(SERVICE_SECRET);
     // The settings go as they are: the secret by reference, resolved by the connectors, with the
-    // endpoint whose stored secrets they may open.
+    // endpoint whose stored secrets they may open. Only maxFileBytes, the api's own, stays (#647).
     expect(connectors.asked).toEqual([
       {
         authorization: `Bearer ${SERVICE_SECRET}`,
@@ -208,6 +213,28 @@ describe("testing the connection to an endpoint", () => {
     const timedOut = await slow.test(slow.sftp.id);
     expect(timedOut.statusCode).toBe(503);
     expect(timedOut.json().detail).toMatch(/did not answer within/);
+  });
+
+  it("says when to retry when the connectors run as many tests as they can", async () => {
+    const busy = () => {
+      const answer = json(503, { title: "Service Unavailable", code: "OVERLOADED" });
+      answer.headers.set("retry-after", "4");
+      return answer;
+    };
+    const { test, sftp } = await setup(
+      new HttpEndpointTester({
+        url: "http://connectors:8080",
+        secret: SERVICE_SECRET,
+        fetch: fakeConnectors(busy).fetch,
+      }),
+    );
+    const refused = await test(sftp.id);
+    expect(refused.statusCode).toBe(503);
+    expect(refused.headers["retry-after"]).toBe("4");
+    expect(refused.json()).toMatchObject({
+      code: "OVERLOADED",
+      detail: expect.stringMatching(/as many connection tests as they can.*Retry in 4 seconds/),
+    });
   });
 
   it("answers 422 when the connectors refuse the endpoint's settings, without quoting them", async () => {

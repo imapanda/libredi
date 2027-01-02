@@ -5,7 +5,9 @@ import axe from "axe-core";
 import { describe, expect, it } from "vitest";
 import { App } from "./App.tsx";
 import { BULK_MESSAGES } from "./features/bulk-replay/messages.ts";
+import { ENDPOINTS_MESSAGES } from "./features/endpoints/messages.ts";
 import { VALID } from "./features/errors/fixtures.ts";
+import { FLOWS_MESSAGES } from "./features/flows/messages.ts";
 import { MAPPINGS_MESSAGES } from "./features/mappings/messages.ts";
 import { DETAIL_MESSAGES } from "./features/message-detail/messages.ts";
 import { LANGUAGES, type Language } from "./i18n/i18n.tsx";
@@ -157,6 +159,53 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
     expect(await audit()).toEqual([]);
   });
 
+  it("the form of an endpoint to change, with a setting of each type and a problem", async () => {
+    const e = ENDPOINTS_MESSAGES[language];
+    const { user } = await signIn(language, "admin", "/endpoints", (api) => {
+      api.config.endpoints[0] = {
+        ...(api.config.endpoints[0] as (typeof api.config.endpoints)[number]),
+        kind: "sftp-remote",
+        settings: {
+          host: "sftp.example.com",
+          password: { stored: "password" },
+          token: { env: "TOKEN" },
+          folder: "/in",
+          retries: 3,
+          verbose: false,
+          hostKeyAlgorithms: ["ssh-ed25519"],
+        },
+      };
+    });
+    const name = e["endpointForm.edit"].replace("{name}", "erp drop");
+    await user.click(await screen.findByRole("button", { name }));
+    const form = screen.getByRole("form", { name });
+    expect(within(form).getAllByLabelText(e["endpointForm.other.name"])).toHaveLength(5);
+    expect(await audit()).toEqual([]);
+    await user.clear(
+      within(form).getByLabelText(e["endpointForm.other.value"], { selector: "textarea" }),
+    );
+    await user.click(within(form).getByRole("button", { name: t["form.save"] }));
+    await within(form).findByRole("alert");
+    expect(await audit()).toEqual([]);
+  });
+
+  it("the form of an outbound flow, with what it still needs, and a problem", async () => {
+    const f = FLOWS_MESSAGES[language];
+    const { user } = await signIn(language, "admin", "/flows");
+    await user.click(await screen.findByRole("button", { name: t["flows.new"] }));
+    await user.selectOptions(screen.getByLabelText(t["flows.field.direction"]), "outbound");
+    await user.click(screen.getByRole("button", { name: f["flowForm.addStep"] }));
+    // The queries read a non-breaking space as a space.
+    expect(screen.getByText(f["flowForm.needs"].replace("\u00a0", " "))).toBeTruthy();
+    expect(await audit()).toEqual([]);
+    await user.type(screen.getByLabelText(t["flows.column.name"]), "x");
+    await user.selectOptions(screen.getByLabelText(t["flows.column.partner"]), "1");
+    await user.type(screen.getByLabelText(f["flowForm.format"]), "x");
+    await user.click(screen.getByRole("button", { name: t["form.save"] }));
+    await screen.findByText(f["flowForm.problem.formatYaml"]);
+    expect(await audit()).toEqual([]);
+  });
+
   it("the detail of a message, with its file segment by segment", async () => {
     const d = DETAIL_MESSAGES[language];
     const api = seed();
@@ -209,7 +258,20 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
           version: 1,
           createdAt: "2030-10-15T08:00:03.000Z",
           mappings: [],
-          files: [{ fileName: "orders-1.csv", ...output, deliveredAt: "2030-10-15T08:00:04.000Z" }],
+          files: [
+            {
+              fileName: "orders-1.csv",
+              ...output,
+              deliveredAt: "2030-10-15T08:00:04.000Z",
+              receipt: {
+                kind: "as2-mdn",
+                messageId: "<0123456789abcdef0123456789abcdef@libredi>",
+                disposition: "automatic-action/MDN-sent-automatically; processed",
+                mic: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=, sha-256",
+                at: "2030-10-15T08:00:04.000Z",
+              },
+            },
+          ],
         },
       ],
     });
@@ -244,6 +306,7 @@ describe.each(Object.keys(LANGUAGES) as Language[])("accessibility, %s", (langua
       }),
     );
     await waitFor(() => expect(outputs.querySelector("pre")).not.toBeNull());
+    await user.click(within(outputs).getByText(d["detail.receipt"]));
     expect(await audit()).toEqual([]);
   });
 

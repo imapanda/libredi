@@ -35,7 +35,10 @@ export interface AlertSettings {
    * never, for partners that do not acknowledge.
    */
   readonly acknowledgementWithinMinutes: number | null;
-  /** The address of the console, such as `https://libredi.example.com`: alerts link to it. */
+  /**
+   * The address of the console, such as `https://libredi.example.com`: alerts link to it. https,
+   * or http on the machine itself ({@link consoleUrlProblem}).
+   */
   readonly consoleUrl: string;
   readonly channels: readonly Channel[];
 }
@@ -72,13 +75,39 @@ function minutes(value: number | null, name: string): string[] {
     : [`${name} must be a whole number of minutes from 1 to 10080 (a week), or null`];
 }
 
-/**
- * What is wrong with settings, in plain language: empty when they can be used. The api checks
- * settings with it before saving them, so the worker can trust what it reads.
- */
 /** The name of an endpoint of the connectors, as `transport.deliver` takes it. */
 const ENDPOINT = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
+/**
+ * Why the address of the console should not be in alerts, or undefined (#634). Their readers
+ * follow its links and sign in there: over plain http to another machine, the link and the token
+ * can be read and changed on the way, and credentials in it would go to every reader.
+ */
+export function consoleUrlProblem(consoleUrl: string): string | undefined {
+  const url = webUrl(consoleUrl);
+  if (url === undefined) return undefined; // checkSettings says so
+  if (url.protocol === "http:" && !LOOPBACK.has(url.hostname)) {
+    return "consoleUrl must use https (http only to this machine)";
+  }
+  return url.username !== "" || url.password !== ""
+    ? "consoleUrl must not hold credentials: every alert carries it"
+    : undefined;
+}
+
+/**
+ * What is wrong with settings that are about to be saved: what {@link checkSettings} says, and
+ * {@link consoleUrlProblem}. Apart, so that settings saved or written in the worker's file before
+ * that rule keep alerting: a link over http is better than no alert.
+ */
+export function checkNewSettings(settings: AlertSettings): string[] {
+  const console = consoleUrlProblem(settings.consoleUrl);
+  return [...checkSettings(settings), ...(console === undefined ? [] : [console])];
+}
+
+/**
+ * What is wrong with settings, in plain language: empty when they can be used, by the worker that
+ * alerts under them and by the api that shows them.
+ */
 export function checkSettings(settings: AlertSettings): string[] {
   const problems = [
     ...minutes(settings.stuckAfterMinutes, "stuckAfterMinutes"),

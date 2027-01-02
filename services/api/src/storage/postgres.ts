@@ -1,6 +1,6 @@
 import { FilesystemArchive } from "@libredi/archive";
 import type { JobEnvelope } from "@libredi/contracts/jobs";
-import { PgTokenRepository } from "@libredi/db";
+import { connectionConfig, PgTokenRepository } from "@libredi/db";
 import pg from "pg";
 import {
   type AcknowledgementStore,
@@ -10,40 +10,44 @@ import {
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
+import type { As2CertificateRepository } from "../configuration/as2.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
-import {
-  endpointMaxFileBytes,
-  PartnerBusy,
-  type PartnerUsage,
-} from "../messages/partner-limits.ts";
+import { PartnerBusy, type PartnerUsage } from "../messages/partner-limits.ts";
 import type {
   DuplicateCheck,
   DuplicateIntake,
   DuplicateVerdict,
-  EndpointDirectory,
   IntakeArchive,
   IntakePorts,
   IntakeUnitOfWork,
-  KnownEndpoint,
   ProcessingQueue,
 } from "../messages/ports.ts";
 import {
   ContentTaken,
+  checkDuplicate,
+  deliversAgain,
   HISTORY_LIMITS,
   IdempotencyKeyTaken,
   idsStartingWith,
   type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
+  type MessageReceipt,
   type MessageRepository,
   type MessageState,
+  REPLAYABLE_STATES,
   type ReplayRecord,
   ReplayRefused,
+  type ResendOutcome,
+  SameFile,
   type StateCount,
+  type StoredAcknowledgement,
   type StoredIssue,
   type StoredMessage,
   type StoredOutput,
+  type TakenOver,
+  WouldDeliverAgain,
 } from "../messages/repository.ts";
 import type {
   AwaitedAcknowledgements,
@@ -54,16 +58,20 @@ import type {
   StateCount as StateFigure,
 } from "../metrics.ts";
 import type { SpecificationRepository } from "../specifications/service.ts";
+import type { UsageReader } from "../usage/meter.ts";
 import {
   PgAcknowledgementStore,
   PgAlertMessageSource,
   PgAlertOutbox,
   PgAlertSettingsRepository,
 } from "./alerts.ts";
+import { PgAs2CertificateRepository } from "./as2-certificates.ts";
 import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
 import { PgSpecificationRepository } from "./specifications.ts";
+import { inTransaction, sharedPool } from "./transaction.ts";
+import { PgUsageReader } from "./usage.ts";
 
 /*
  * The api's ports on PostgreSQL (the schema of packages/db) and on the shared archive folder,
@@ -85,9 +93,8 @@ const REPLAY_REFUSALS: Readonly<Record<string, 404 | 409 | 422>> = {
   "22023": 422, // invalid_parameter_value: no flow or file, or versions that do not fit
 };
 
-const ROW_ID = /^[1-9][0-9]{0,18}$/;
 const rowId = (value: string | null): string | null =>
-  value !== null && ROW_ID.test(value) ? value : null;
+  value !== null && isRowId(value) ? value : null;
 
 interface MessageRow {
   id: string;
@@ -186,20 +193,7 @@ function recordedPartner(p: {
  * transaction can go on to say why.
  */
 async function atomically(db: Db, work: (client: pg.PoolClient) => Promise<void>): Promise<void> {
-  if (db instanceof pg.Pool) {
-    const client = await db.connect();
-    try {
-      await client.query("BEGIN");
-      await work(client);
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
-    return;
-  }
+  if (db instanceof pg.Pool) return inTransaction(db, work);
   await db.query("SAVEPOINT adapter_write");
   try {
     await work(db);
@@ -355,6 +349,19 @@ export class PgMessageRepository implements MessageRepository {
             return;
           }
         }
+        if (original.duplicateOf !== null) {
+          const first = await client.query(
+            "SELECT FROM api.messages WHERE id = $1 AND encode(file_sha256, 'hex') = $2",
+            [original.duplicateOf, original.fileSha256],
+          );
+          if (first.rowCount !== 0) throw new SameFile(original.duplicateOf);
+        }
+        checkDuplicate(original, record);
+        // One still in progress is refused by the function below.
+        const again = REPLAYABLE_STATES.includes(original.state)
+          ? await this.#deliversAgain(client, original.id)
+          : undefined;
+        if (again !== undefined && !record.deliverAgain) throw new WouldDeliverAgain(again);
         const versions = (
           await client.query<{ id: string | null }>(
             `SELECT v.id::text AS id
@@ -374,13 +381,15 @@ export class PgMessageRepository implements MessageRepository {
         }
         const [replay] = (
           await client.query<{ id: string }>(
-            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5) AS id",
+            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5, $6::bigint, $7) AS id",
             [
               original.id,
               record.actor.id,
               versions.map((row) => row.id),
               record.reason,
               record.idempotencyKey,
+              rowId(record.flowId),
+              record.newOrders,
             ],
           )
         ).rows;
@@ -407,6 +416,85 @@ export class PgMessageRepository implements MessageRepository {
     }
     if (made === undefined) throw new Error("api.replay_message gave no message");
     return { message: made, replayed: false };
+  }
+
+  /**
+   * Why a replay would deliver again, inside its transaction: the messages of one file, which
+   * replays link, are replayed one after the other (a lock of the transaction on the first of
+   * them), so that two people who replay at the same moment do not both pass. Few messages each
+   * time, by the primary key and the index on replay_of.
+   */
+  async #deliversAgain(client: pg.PoolClient, id: string): Promise<string | undefined> {
+    // The message, the one it replays, and so on up to the first one received; then, for a copy
+    // found a duplicate, the message it repeats.
+    const up = (
+      await client.query<{ id: string; copied: boolean }>(
+        `WITH RECURSIVE up AS (
+            SELECT id, replay_of, duplicate_of, 0 AS step, false AS copied
+              FROM api.messages WHERE id = $1
+            UNION ALL
+            SELECT m.id, m.replay_of, m.duplicate_of, up.step + 1, up.copied OR up.replay_of IS NULL
+              FROM up JOIN api.messages m ON m.id = coalesce(up.replay_of, up.duplicate_of)
+          )
+          SELECT id, copied FROM up ORDER BY step`,
+        [id],
+      )
+    ).rows;
+    const before = up.filter((row) => !row.copied).map((row) => row.id);
+    const first = before.at(-1) ?? id;
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      `libredi.replayed.${up.at(-1)?.id ?? id}`,
+    ]);
+    // Read under the lock: what another replay committed while this one waited is seen.
+    const { rows } = await client.query<{
+      id: string;
+      state: MessageState;
+      errorCode: string | undefined;
+      inPart: boolean;
+      deliveredSince: boolean;
+      copy: boolean;
+    }>(
+      `WITH RECURSIVE family AS (
+          SELECT id, false AS copy FROM api.messages WHERE id = $1
+          UNION ALL
+          SELECT m.id, f.copy OR m.copy FROM family f CROSS JOIN LATERAL (
+            SELECT r.id, false AS copy FROM api.messages r WHERE r.replay_of = f.id
+            UNION ALL
+            SELECT d.id, true FROM api.messages d WHERE d.duplicate_of = f.id
+          ) m
+        )
+        SELECT m.id, family.copy, m.state, m.error->>'code' AS "errorCode", EXISTS (
+            SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
+              WHERE o.message_id = m.id AND f.delivered_at IS NOT NULL) AS "inPart",
+            EXISTS (SELECT FROM api.transitions t, api.messages asked
+              WHERE t.message_id = m.id AND t.to_state = 'delivered'
+                AND asked.id = $2 AND t.at > asked.received_at) AS "deliveredSince"
+          FROM family JOIN api.messages m USING (id) ORDER BY m.id DESC`,
+      [first, id],
+    );
+    const message = rows.find((row) => row.id === id);
+    if (message === undefined) return undefined;
+    return deliversAgain(
+      message,
+      rows.filter((row) => row.id !== id && (!before.includes(row.id) || row.deliveredSince)),
+    );
+  }
+
+  async takenOver(ids: readonly string[]): Promise<ReadonlyMap<string, TakenOver>> {
+    if (ids.length === 0) return new Map();
+    const { rows } = await this.#pool.query<{ of: string; id: string; state: MessageState }>(
+      `SELECT o.id AS of, t.id, t.state FROM unnest($1::uuid[]) AS o(id)
+        CROSS JOIN LATERAL (
+          WITH RECURSIVE later AS (
+            SELECT r.id, r.state FROM api.messages r WHERE r.replay_of = o.id
+            UNION ALL
+            SELECT r.id, r.state FROM later l JOIN api.messages r ON r.replay_of = l.id
+          )
+          SELECT id, state FROM later ORDER BY state = 'failed', id DESC LIMIT 1
+        ) t`,
+      [[...ids]],
+    );
+    return new Map(rows.map((row) => [row.of, { id: row.id, state: row.state }]));
   }
 
   async findById(id: string): Promise<StoredMessage | undefined> {
@@ -555,10 +643,22 @@ export class PgMessageRepository implements MessageRepository {
     };
   }
 
+  async resendAcknowledgement(
+    environment: string,
+    id: string,
+    sha256: string,
+  ): Promise<ResendOutcome> {
+    const { rows } = await this.#pool.query<{ outcome: ResendOutcome }>(
+      "SELECT api.resend_acknowledgement($1, $2, $3) AS outcome",
+      [environment, id, sha256],
+    );
+    return rows[0]?.outcome ?? "unknown";
+  }
+
   /**
    * Reads what the worker recorded of a message (#122): api.transitions, the error of
    * api.messages, api.documents (migration 0015), api.outputs and their files, and the messages
-   * that replay it. Five small queries on the indexes of message_id, none of them a scan.
+   * that replay it, and its acknowledgements (migration 0038). Small queries on the indexes of message_id, none of them a scan.
    */
   async history(id: string): Promise<MessageHistory | undefined> {
     const [message] = (
@@ -619,14 +719,54 @@ export class PgMessageRepository implements MessageRepository {
         sha256: string;
         size: string;
         delivered_at: Date | null;
+        receipt: MessageReceipt | null;
       }>(
         `SELECT o.version, o.created_at, o.mapping_version_ids::text[] AS mapping_version_ids,
-            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at
+            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at,
+            f.receipt
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
           JOIN api.archive_objects a ON a.sha256 = f.sha256
           WHERE o.message_id = $1 ORDER BY o.version, f.file_name LIMIT $2`,
         [id, HISTORY_LIMITS.outputFiles],
+      )
+    ).rows;
+    const acknowledgements = (
+      await this.#pool.query<{
+        role: string;
+        position: number;
+        interchange_reference: string;
+        outcome: StoredAcknowledgement["outcome"];
+        at: Date;
+        file_name: string | null;
+        sha256: string;
+        size: string;
+        control_reference: string | null;
+        delivered_at: Date | null;
+        failed_at: Date | null;
+        error: unknown;
+        contrl_message_id: string | null;
+        applied: boolean | null;
+        count: string;
+      }>(
+        `SELECT count(*) OVER () AS count, a.role, a.position, a.interchange_reference, a.outcome, a.at, f.file_name,
+            encode(a.sha256, 'hex') AS sha256, o.size::text AS size, a.control_reference,
+            a.delivered_at, a.failed_at, a.error, a.contrl_message_id, a.applied
+          FROM api.acknowledgements a
+          JOIN api.message_files f
+            ON f.message_id = a.message_id AND f.role = a.role AND f.sha256 = a.sha256
+          JOIN api.archive_objects o ON o.sha256 = a.sha256
+          WHERE a.message_id = $1 ORDER BY a.id DESC LIMIT $2`,
+        [id, HISTORY_LIMITS.acknowledgements],
+      )
+    ).rows.reverse();
+    // What was sent last: an outbound message is known by its last interchange.
+    const [sent] = (
+      await this.#pool.query<{ requested: boolean | null; awaited_since: Date | null }>(
+        `SELECT acknowledgement_requested AS requested, acknowledgement_awaited_since AS awaited_since
+          FROM api.interchanges WHERE message_id = $1 AND direction = 'outbound'
+          ORDER BY position DESC LIMIT 1`,
+        [id],
       )
     ).rows;
     const replays = (
@@ -722,6 +862,7 @@ export class PgMessageRepository implements MessageRepository {
         sha256: file.sha256,
         size: Number(file.size),
         deliveredAt: file.delivered_at === null ? null : new Date(file.delivered_at),
+        receipt: file.receipt,
       });
     }
     const archived = (sha256: string | null, size: string | null) =>
@@ -764,6 +905,25 @@ export class PgMessageRepository implements MessageRepository {
         message.replay_of === null && message.replay_ids === null
           ? null
           : named(message.replay_ids),
+      acknowledgements: {
+        requested: sent?.requested ?? null,
+        awaitedSince: dateOrNull(sent?.awaited_since),
+        count: Number(acknowledgements[0]?.count ?? 0),
+        items: acknowledgements.map((row) => ({
+          direction: row.role === "acknowledgement-sent" ? "sent" : "received",
+          position: row.position,
+          interchange: row.interchange_reference,
+          outcome: row.outcome,
+          at: new Date(row.at),
+          file: { fileName: row.file_name, sha256: row.sha256, size: Number(row.size) },
+          reference: row.control_reference,
+          deliveredAt: dateOrNull(row.delivered_at),
+          failedAt: dateOrNull(row.failed_at),
+          error: codeAndMessage(row.error),
+          messageId: row.contrl_message_id,
+          applied: row.applied,
+        })),
+      },
       ...(truncated
         ? {
             processedWith:
@@ -803,6 +963,9 @@ const text = (value: unknown): string | null => (typeof value === "string" ? val
 
 const count = (value: unknown, min: number): number | null =>
   Number.isSafeInteger(value) && (value as number) >= min ? (value as number) : null;
+
+const dateOrNull = (value: Date | null | undefined): Date | null =>
+  value === null || value === undefined ? null : new Date(value);
 
 function codeAndMessage(value: unknown): { code: string; message: string } | null {
   const object = jsonObject(value);
@@ -1013,54 +1176,6 @@ export class PgMessageFigures implements MessageFiguresSource {
   }
 }
 
-/**
- * The endpoints of api.endpoints, for the intake to take a file's direction and partner from the
- * endpoint it came through (#326): named as the connectors name them, or by id. A disabled endpoint
- * is unknown: a file from it is refused (422) rather than guessed.
- */
-export class PgEndpointDirectory implements EndpointDirectory {
-  readonly #pool: pg.Pool;
-
-  constructor(pool: pg.Pool) {
-    this.#pool = pool;
-  }
-
-  async endpoint(environment: string, endpointId: string): Promise<KnownEndpoint | undefined> {
-    const [row] = (
-      await this.#pool.query<{
-        id: string;
-        partner_id: string | null;
-        kind: string;
-        settings: Record<string, unknown> | null;
-      }>(
-        `SELECT en.id::text AS id, en.partner_id::text AS partner_id, en.kind, en.settings
-          FROM api.endpoints en JOIN api.environments e ON e.id = en.environment_id
-          WHERE e.key = $1 AND (en.name = $2 OR en.id::text = $2) AND en.enabled
-          ORDER BY en.name = $2 DESC LIMIT 1`,
-        [environment, endpointId],
-      )
-    ).rows;
-    return row === undefined
-      ? undefined
-      : {
-          id: row.id,
-          partnerId: row.partner_id,
-          kind: row.kind,
-          maxFileBytes: endpointMaxFileBytes(row.settings ?? {}),
-        };
-  }
-
-  async partner(environment: string, id: string): Promise<boolean> {
-    if (!isRowId(id)) return false;
-    const { rowCount } = await this.#pool.query(
-      `SELECT FROM api.partners p JOIN api.environments e ON e.id = p.environment_id
-        WHERE e.key = $1 AND p.id = $2::bigint`,
-      [environment, id],
-    );
-    return (rowCount ?? 0) > 0;
-  }
-}
-
 /** Jobs to the worker: pgmq.send on the queue (api.grant_send lets the api send to `messages`). */
 export class PgProcessingQueue implements ProcessingQueue {
   readonly #pool: Db;
@@ -1069,8 +1184,14 @@ export class PgProcessingQueue implements ProcessingQueue {
     this.#pool = pool;
   }
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
-    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb)", [queue, JSON.stringify(job)]);
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
+    // pgmq's own header for a group, which the claims of packages/queue read.
+    const headers = group === undefined ? null : JSON.stringify({ "x-pgmq-group": group });
+    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb, $3::jsonb)", [
+      queue,
+      JSON.stringify(job),
+      headers,
+    ]);
   }
 }
 
@@ -1080,8 +1201,8 @@ export class PgTokens implements TokenRepository {
   readonly #repository: PgTokenRepository;
 
   constructor(pool: pg.Pool) {
-    this.#pool = pool;
-    this.#repository = new PgTokenRepository(pool);
+    this.#pool = sharedPool(pool);
+    this.#repository = new PgTokenRepository(this.#pool);
   }
 
   insert(token: StoredToken): Promise<void> {
@@ -1110,36 +1231,21 @@ export class PgTokens implements TokenRepository {
   ): Promise<StoredToken | undefined> {
     if (check === undefined)
       return (await this.#repository.revoke(id, at)) as StoredToken | undefined;
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
+    return inTransaction(this.#pool, async (client) => {
       await client.query(
         "SELECT id FROM api.tokens WHERE role = 'admin' OR id = $1 ORDER BY id FOR UPDATE",
         [id],
       );
       const tokens = new PgTokenRepository(client);
       const target = (await tokens.findById(id)) as StoredToken | undefined;
-      if (target === undefined) {
-        await client.query("COMMIT");
-        return target;
-      }
+      if (target === undefined) return target;
       // The check sees the token as it is, revoked or retiring (a rotation refuses one already
       // replaced), under the lock.
       const admins = (await tokens.list()).filter((token) => token.role === "admin");
       check(target, admins as StoredToken[]);
-      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) {
-        await client.query("COMMIT");
-        return target;
-      }
-      const revoked = await tokens.revoke(id, at);
-      await client.query("COMMIT");
-      return revoked as StoredToken | undefined;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      if (target.revokedAt !== null && target.revokedAt.getTime() <= at.getTime()) return target;
+      return (await tokens.revoke(id, at)) as StoredToken | undefined;
+    });
   }
 }
 
@@ -1155,22 +1261,13 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
   }
 
   async run<T>(work: (ports: IntakePorts) => Promise<T>): Promise<T> {
-    const client = await this.#pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work({
+    return inTransaction(this.#pool, (client) =>
+      work({
         duplicates: new PgDuplicateCheck(client),
         messages: new PgMessageRepository(client),
         queue: new PgProcessingQueue(client),
-      });
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      }),
+    );
   }
 }
 
@@ -1180,31 +1277,35 @@ export interface PostgresStorage {
   readonly duplicates: DuplicateCheck;
   readonly queue: ProcessingQueue;
   readonly archive: IntakeArchive;
-  readonly endpoints: EndpointDirectory;
   readonly unitOfWork: IntakeUnitOfWork;
   readonly configuration: ConfigurationRepository;
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly as2Certificates: As2CertificateRepository;
   readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
+  readonly usage: UsageReader;
+  /** Answers when the database runs a statement for this api, on its own connections (/readyz). */
+  ping(): Promise<void>;
   close(): Promise<void>;
 }
 
 export interface PostgresStorageOptions {
   /**
    * Longest a statement may run before PostgreSQL cancels it (#396): an expensive query cannot
-   * hold a connection of the pool. None by default.
+   * hold a connection of the pool. Default {@link STATEMENT_TIMEOUT_MS}.
    */
   readonly statementTimeoutMs?: number;
+  /** Longest to open a connection, or to wait for a free one. Default 10 s (@libredi/db). */
+  readonly connectTimeoutMs?: number;
   /**
    * Longest a transaction may stay open and idle before PostgreSQL ends its session: one left
-   * open by a fault would hold its locks. Above the longest route, since a promotion keeps its
-   * transaction open while the fixtures run. None by default.
+   * open by a fault would hold its locks. Above the longest route. None by default.
    */
   readonly idleInTransactionTimeoutMs?: number;
   /**
@@ -1214,6 +1315,8 @@ export interface PostgresStorageOptions {
   readonly maxConnections?: number;
 }
 
+const STATEMENT_TIMEOUT_MS = 30_000;
+
 /** Everything the api keeps, on PostgreSQL and on the archive folder shared with the services. */
 export async function postgresStorage(
   databaseUrl: string,
@@ -1221,14 +1324,15 @@ export async function postgresStorage(
   options: PostgresStorageOptions = {},
 ): Promise<PostgresStorage> {
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    // Nothing waits for ever for a database that does not answer (docs/failure-modes.md).
+    ...connectionConfig(databaseUrl, {
+      statementMs: options.statementTimeoutMs ?? STATEMENT_TIMEOUT_MS,
+      ...(options.connectTimeoutMs === undefined ? {} : { connectMs: options.connectTimeoutMs }),
+      ...(options.idleInTransactionTimeoutMs === undefined
+        ? {}
+        : { idleInTransactionMs: options.idleInTransactionTimeoutMs }),
+    }),
     max: options.maxConnections ?? 10,
-    ...(options.statementTimeoutMs === undefined
-      ? {}
-      : { statement_timeout: options.statementTimeoutMs }),
-    ...(options.idleInTransactionTimeoutMs === undefined
-      ? {}
-      : { idle_in_transaction_session_timeout: options.idleInTransactionTimeoutMs }),
   });
   // A session that PostgreSQL ends (one of the timeouts above, a restart) emits "error" on its
   // client, or on the pool when the client is idle. Unheard, the event would stop the process; the
@@ -1242,18 +1346,22 @@ export async function postgresStorage(
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),
     queue: new PgProcessingQueue(pool),
-    endpoints: new PgEndpointDirectory(pool),
     unitOfWork: new PgIntakeUnitOfWork(pool),
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    as2Certificates: new PgAs2CertificateRepository(pool),
     specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
     figures: new PgMessageFigures(pool),
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
+    usage: new PgUsageReader(pool),
     archive: await FilesystemArchive.open(archiveDir),
+    ping: async () => {
+      await pool.query("SELECT 1");
+    },
     close: () => pool.end(),
   };
 }
