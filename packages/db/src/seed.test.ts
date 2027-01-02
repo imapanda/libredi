@@ -76,6 +76,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("a year of invented traffic", () => {
             lag(at) OVER w AS earlier FROM api.transitions WINDOW w AS (PARTITION BY message_id ORDER BY id)) t
         WHERE from_state <> before OR at < earlier`),
     ).toBe(0);
+    // What the triggers of api.messages would have kept apart, had they run.
+    expect(
+      await count(`FROM api.messages m FULL JOIN api.messages_in_progress p ON p.message_id = m.id
+        WHERE (m.state IN ('received', 'parsed', 'validated', 'mapped')) IS DISTINCT FROM (p.message_id IS NOT NULL)`),
+    ).toBe(0);
   });
 
   it("has failures, replays, copies and acknowledgements", async () => {
