@@ -8,8 +8,8 @@
 --    control reference used before, as when a partner's counter starts again. One with the same
 --    bytes is the same file: the original is replayed.
 --
--- api.replay_message of 0033 with these rules and one parameter more, the last: the api of the
--- release before calls it without.
+-- api.replay_message of 0033 with these rules and two parameters more, the last ones: the api of the
+-- release before calls it without them, and replays what it did, no duplicate.
 
 SET LOCAL ROLE libredi_owner;
 SET LOCAL lock_timeout = '5s';
@@ -22,7 +22,9 @@ CREATE FUNCTION api.replay_message(
   p_mapping_version_ids bigint[],
   p_reason text,
   p_idempotency_key text DEFAULT NULL,
-  p_flow_id bigint DEFAULT NULL
+  p_flow_id bigint DEFAULT NULL,
+  -- Somebody looked at the orders of a duplicate: they are new.
+  p_new_orders boolean DEFAULT false
 ) RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -67,6 +69,11 @@ BEGIN
       p_message_id, message.duplicate_of
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
+  IF message.state = 'duplicate' AND NOT p_new_orders THEN
+    RAISE EXCEPTION 'message % is a duplicate of message %: it is replayed once its orders are known to be new',
+      p_message_id, message.duplicate_of
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
   IF message.file_sha256 IS NULL THEN
     RAISE EXCEPTION 'message % has no file: there is nothing to replay', p_message_id
       USING ERRCODE = 'invalid_parameter_value';
@@ -79,11 +86,12 @@ BEGIN
   SELECT * INTO flow FROM api.flows f
     WHERE f.id = coalesce(message.flow_id, p_flow_id)
       AND (message.flow_id IS NOT NULL OR (f.environment_id = message.environment_id
-        AND f.direction = message.direction
-        AND (message.partner_id IS NULL OR f.partner_id = message.partner_id)));
+        AND f.direction = message.direction AND f.enabled
+        AND CASE WHEN message.partner_id IS NULL THEN f.source_endpoint_id = message.endpoint_id
+          ELSE f.partner_id = message.partner_id END));
   IF NOT FOUND THEN
     IF p_flow_id IS NOT NULL THEN
-      RAISE EXCEPTION 'flow % is not one that could handle message %: a flow of its partner, environment and direction',
+      RAISE EXCEPTION 'flow % is not one that could handle message %: an enabled flow of its partner, environment and direction',
         p_flow_id, p_message_id
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
@@ -148,5 +156,7 @@ BEGIN
   RETURN replay_id;
 END
 $$;
-REVOKE ALL ON FUNCTION api.replay_message(uuid, text, text, bigint[], text, text, bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION api.replay_message(uuid, text, text, bigint[], text, text, bigint) TO libredi_api;
+REVOKE ALL ON FUNCTION api.replay_message(uuid, text, text, bigint[], text, text, bigint, boolean)
+  FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION api.replay_message(uuid, text, text, bigint[], text, text, bigint, boolean)
+  TO libredi_api;

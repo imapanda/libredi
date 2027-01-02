@@ -54,12 +54,14 @@ export function deliversAgain(
   message: Delivering & { readonly errorCode: string | undefined },
   others: readonly Omit<Delivering, "duplicateOf">[],
 ): string | undefined {
-  if (message.state === "duplicate") {
+  const other = others.find(({ state, inPart }) => state !== "failed" || inPart);
+  if (message.state === "duplicate" && other === undefined) {
     return `Its interchanges have the references of message ${message.duplicateOf}, received before.`;
   }
-  if (message.state !== "failed") return `The message was ${message.state}.`;
+  if (message.state !== "failed" && message.state !== "duplicate") {
+    return `The message was ${message.state}.`;
+  }
   if (message.inPart) return "Some of its files were delivered before it failed.";
-  const other = others.find(({ state, inPart }) => state !== "failed" || inPart);
   if (other !== undefined) {
     return other.state === "failed"
       ? `Some files of message ${other.id}, of the same file, were delivered before it failed.`

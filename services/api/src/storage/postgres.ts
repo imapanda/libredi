@@ -366,7 +366,7 @@ export class PgMessageRepository implements MessageRepository {
         }
         const [replay] = (
           await client.query<{ id: string }>(
-            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5, $6::bigint) AS id",
+            "SELECT api.replay_message($1, 'token', $2, $3::bigint[], $4, $5, $6::bigint, $7) AS id",
             [
               original.id,
               record.actor.id,
@@ -374,6 +374,7 @@ export class PgMessageRepository implements MessageRepository {
               record.reason,
               record.idempotencyKey,
               rowId(record.flowId),
+              record.deliverAgain,
             ],
           )
         ).rows;

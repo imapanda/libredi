@@ -730,7 +730,18 @@ export function registerMessageRoutes(
     asked: ReplayOrder,
   ): Promise<{ message: StoredMessage; replayed: boolean }> => {
     let order = asked;
+    let { flowId } = asked;
     try {
+      // Each is looked at before its orders are delivered: a list of them is not.
+      if (order.amongOthers) {
+        const message = await intake.get(order.id);
+        if (message?.environment === order.environment && message.state === "duplicate") {
+          throw new ReplayRefused(
+            409,
+            "A duplicate is replayed by itself, once its orders are known to be new.",
+          );
+        }
+      }
       if (order.mappings === undefined) {
         // A retry of a replay already made gives it back, whatever the flow runs now.
         const earlier = await intake.earlierReplay(
@@ -739,13 +750,15 @@ export function registerMessageRoutes(
           order.idempotencyKey,
         );
         if (earlier !== undefined) return { message: earlier, replayed: true };
-        const mappings = await intake.flowVersions(
+        const handled = await intake.flowVersions(
           order.environment,
           order.id,
           replayPolicy,
           order.flowId,
         );
-        order = { ...order, mappings };
+        order = { ...order, mappings: handled.mappings };
+        // The one they were read from, whatever is created or disabled meanwhile.
+        flowId = handled.flowId ?? undefined;
       }
       const result = await intake.replay(
         {
@@ -754,7 +767,7 @@ export function registerMessageRoutes(
           mappings: order.mappings ?? [],
           reason: order.reason,
           deliverAgain: order.deliverAgain,
-          flowId: order.flowId,
+          flowId,
           idempotencyKey: order.idempotencyKey,
           tokenId: request.token?.id ?? "",
           traceparent: traceparentOf(request.traceContext),
@@ -865,13 +878,6 @@ export function registerMessageRoutes(
       try {
         for (const id of ids) {
           try {
-            // Each is looked at before its orders are delivered: a list of them is not.
-            if ((await intake.get(id))?.state === "duplicate") {
-              throw new ReplayRefused(
-                409,
-                "A duplicate is replayed by itself, once its orders are known to be new.",
-              );
-            }
             // One key per message, made from the action's: the same action sent again gives
             // back the replays it made, and makes those it did not.
             const { message, replayed } = await replayOne(request, {
@@ -881,6 +887,7 @@ export function registerMessageRoutes(
               reason,
               deliverAgain,
               idempotencyKey: `${key}:${id}`,
+              amongOthers: true,
             });
             items.push({
               messageId: id,
@@ -965,6 +972,8 @@ interface ReplayOrder {
   readonly deliverAgain: boolean | undefined;
   /** The flow that handles it, for a message that had none. */
   readonly flowId?: string | undefined;
+  /** One of the messages of a bulk replay. */
+  readonly amongOthers?: true;
   readonly idempotencyKey: string | undefined;
 }
 

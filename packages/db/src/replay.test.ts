@@ -379,16 +379,47 @@ describe.skipIf(TEST_DATABASE_URL === "")("replay", () => {
     };
     const versions = [ids["orders1"], ids["erp1"]];
     const other = await duplicate();
-    const [row] = await replay(other, versions);
+    // As the api of the release before asks: it knows no duplicate to replay.
+    await expect(replay(other, versions)).rejects.toThrow(
+      `message ${other} is a duplicate of message ${original}: it is replayed once`,
+    );
+    const looked = (id: string) =>
+      as(
+        "libredi_api",
+        "SELECT api.replay_message($1, 'token', 'x', $2, NULL, NULL, NULL, true) AS id",
+        [id, versions],
+      );
+    const [row] = await looked(other);
     expect(
       await one("SELECT state, duplicate_of, replay_of FROM api.messages WHERE id = $1", [row?.id]),
     ).toEqual({ state: "received", duplicate_of: null, replay_of: other });
+    // The worker processes it: its references, claimed by the original, are not found again.
+    const claim = (id: unknown) =>
+      as("libredi_worker", "SELECT * FROM api.worker_claim_interchanges($1, $2::jsonb)", [
+        id,
+        JSON.stringify([
+          {
+            senderId: "SHOP",
+            senderQualifier: "14",
+            recipientId: "US",
+            recipientQualifier: "14",
+            reference: "1",
+          },
+        ]),
+      ]);
+    const first = await receivedMessage(test);
+    expect(await claim(first)).toEqual([]);
+    expect(await claim(await receivedMessage(test))).toHaveLength(1);
+    expect(await claim(row?.id)).toEqual([]);
+    expect(
+      await one("SELECT replay FROM api.interchanges WHERE message_id = $1", [row?.id]),
+    ).toEqual({ replay: true });
     const copy = await duplicate();
     await pool.query(
       "UPDATE api.messages m SET file_sha256 = o.file_sha256 FROM api.messages o WHERE m.id = $1 AND o.id = $2",
       [copy, original],
     );
-    await expect(replay(copy, versions)).rejects.toThrow(`is a copy of message ${original}`);
+    await expect(looked(copy)).rejects.toThrow(`is a copy of message ${original}`);
   });
 
   it("leaves the interchanges of an inbound replay out of the reference key, not those of an outbound one", async () => {

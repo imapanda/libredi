@@ -87,19 +87,23 @@ describe.skipIf(TEST_DATABASE_URL === "")("a replay, on PostgreSQL", () => {
     await failed(second, "FLOW_NOT_CONFIGURED");
     const invoices = await flow(retail, "Invoices", "INVOIC");
     expect(await replay(second)).toMatchObject({ status: 422, body: { code: "FLOW_AMBIGUOUS" } });
-    // Of another partner, or of another environment: not one that could handle it.
+    // Of another partner, or disabled: not one that could handle it.
     const elsewhere = await flow(await partner("Other"), "Orders", "ORDERS");
-    expect((await replay(second, { flowId: elsewhere })).status).toBe(422);
+    const off = await flow(retail, "Off", "DESADV");
+    await api.call("PATCH", `${t}/flows/${off}`, { enabled: false });
+    for (const flowId of [elsewhere, off]) {
+      expect((await replay(second, { flowId })).status, flowId).toBe(422);
+      // The database holds the rule too.
+      await expect(
+        api.owner.query(
+          "SELECT api.replay_message($1, 'token', 'x', NULL, NULL, NULL, $2::bigint)",
+          [second, flowId],
+        ),
+      ).rejects.toThrow(`flow ${flowId} is not one that could handle message ${second}`);
+    }
     const named = await replay(second, { flowId: invoices });
     expect(named.status, JSON.stringify(named.body)).toBe(201);
     expect((await row(named.body.id)).flow).toBe(invoices);
-    // The database holds the rule too.
-    await expect(
-      api.owner.query("SELECT api.replay_message($1, 'token', 'x', NULL, NULL, NULL, $2::bigint)", [
-        second,
-        elsewhere,
-      ]),
-    ).rejects.toThrow(`flow ${elsewhere} is not one that could handle message ${second}`);
   });
 
   it("of an acknowledgement that could not be read needs no flow, and nothing else goes without", async () => {

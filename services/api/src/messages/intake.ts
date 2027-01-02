@@ -611,7 +611,13 @@ export class IntakeService {
   ): Promise<StoredMessage | undefined> {
     if (idempotencyKey === undefined) return undefined;
     const earlier = await this.#messages.findByIdempotencyKey(environment, idempotencyKey);
-    return earlier?.replayOf === messageId ? earlier : undefined;
+    if (earlier !== undefined && earlier.replayOf !== messageId) {
+      throw new ReplayRefused(
+        409,
+        `This Idempotency-Key was used for message ${earlier.id}. Use a new key for a new replay.`,
+      );
+    }
+    return earlier;
   }
 
   /**
@@ -631,6 +637,8 @@ export class IntakeService {
       if (named === undefined || named === own) return own;
       throw new ReplayRefused(422, `The message is of flow ${own}, not of flow ${named}.`);
     }
+    // Read before any flow is looked for, as when it arrived.
+    if (named === undefined && isUnreadAcknowledgement(message)) return null;
     const flows = await policy.flowsFor(message);
     if (named !== undefined) {
       if (flows.some((flow) => flow.id === named)) return named;
@@ -644,7 +652,6 @@ export class IntakeService {
     if (ofEndpoint !== undefined) return ofEndpoint.id;
     const [only, ...others] = flows;
     if (only !== undefined && others.length === 0) return only.id;
-    if (isUnreadAcknowledgement(message)) return null;
     throw only === undefined
       ? new ReplayRefused(
           422,
@@ -662,7 +669,7 @@ export class IntakeService {
 
   /**
    * The mapping versions the flow of a message runs now: what "send it back" replays with, when
-   * the person does not choose. Refuses (ReplayRefused) a message that is not there in this
+   * the person does not choose, and that flow. Refuses (ReplayRefused) a message that is not there in this
    * environment (404), or that no flow handles, or whose flow runs no mapping (422). None for an
    * acknowledgement, which is read without a flow.
    */
@@ -671,13 +678,13 @@ export class IntakeService {
     messageId: string,
     policy: ReplayPolicy,
     named?: string,
-  ): Promise<readonly FlowStep[]> {
+  ): Promise<{ readonly flowId: string | null; readonly mappings: readonly FlowStep[] }> {
     const message = await this.#messages.findById(messageId);
     if (message === undefined || message.environment !== environment) {
       throw new ReplayRefused(404, "There is no message with this id in this environment.");
     }
     const flowId = await this.#flowOfReplay(message, policy, named);
-    if (flowId === null) return [];
+    if (flowId === null) return { flowId, mappings: [] };
     const steps = await policy.flowMappings(environment, flowId);
     if (steps === undefined || steps.length === 0) {
       throw new ReplayRefused(
@@ -685,7 +692,7 @@ export class IntakeService {
         `The flow of the message (${flowId}) has no mapping in ${environment}: choose the mapping versions to replay it with.`,
       );
     }
-    return steps;
+    return { flowId, mappings: steps };
   }
 
   /**

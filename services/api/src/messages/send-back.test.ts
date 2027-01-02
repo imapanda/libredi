@@ -224,10 +224,12 @@ describe("sending back a message with the versions of its flow", () => {
   });
 
   it("replays an acknowledgement that could not be read, which needs no flow (#680)", async () => {
-    const { replay, messages, queue } = await setup();
+    const { replay, messages, queue, flow } = await setup();
     const CONTRL = "01900000-0000-7000-8000-000000000013";
     const error = { code: "CONTRL_SENDER_NOT_PARTNER", message: "Not the partner's." };
-    await messages.insert(message({ id: CONTRL, endpointId: null, error }));
+    // Its partner has one flow, which reads orders: it is not for it.
+    const { partnerId } = flow;
+    await messages.insert(message({ id: CONTRL, partnerId, endpointId: null, error }));
     const answer = await replay(CONTRL, {});
     expect(answer.statusCode, answer.body).toBe(201);
     expect(await messages.flowOf(answer.json().id)).toBeNull();
@@ -236,7 +238,7 @@ describe("sending back a message with the versions of its flow", () => {
   });
 
   it("replays a duplicate whose bytes are others, once somebody says that its orders are new (#680)", async () => {
-    const { bulk, replay, messages, queue, flow } = await setup();
+    const { bulk, replay, messages, queue, flow, audit } = await setup();
     const COPY = "01900000-0000-7000-8000-000000000014";
     const NEW = "01900000-0000-7000-8000-000000000015";
     const duplicate = { state: "duplicate" as const, duplicateOf: DELIVERED };
@@ -259,13 +261,23 @@ describe("sending back a message with the versions of its flow", () => {
       ),
     });
     // Not from a list, where nobody looks at each of them.
-    const all = (await bulk("test", { messageIds: [COPY, NEW], deliverAgain: true })).json();
-    expect(all).toMatchObject({ replayed: 0, refused: 2 });
-    expect(all.items[1].detail).toMatch(/^A duplicate is replayed by itself/);
+    for (const asked of [{}, { deliverAgain: true }]) {
+      const all = (await bulk("test", { messageIds: [COPY, NEW], ...asked })).json();
+      expect(all).toMatchObject({ replayed: 0, refused: 2 });
+      expect(all.items[1].detail).toMatch(/^A duplicate is replayed by itself/);
+    }
+    expect((await audit.list({ action: "message.replay", limit: 1 })).items[0]).toMatchObject({
+      targetId: NEW,
+      outcome: "refused",
+    });
     expect(queue.sent).toEqual([]);
-    const done = await replay(NEW, { deliverAgain: true });
+    const done = await replay(NEW, { deliverAgain: true }, "looked-at");
     expect(done.statusCode, done.body).toBe(201);
     expect(done.json()).toMatchObject({ state: "received", replayOf: NEW, duplicateOf: null });
+    // A colleague who comes after is told of the one on its way.
+    expect((await replay(NEW, {}, "colleague")).json().detail).toMatch(
+      new RegExp(`^Message ${done.json().id}, of the same file, is received`),
+    );
   });
 
   it("sends back several messages at once, each with its own flow's versions", async () => {
