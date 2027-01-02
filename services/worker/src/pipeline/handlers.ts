@@ -44,7 +44,9 @@ import {
   DELIVER_QUEUE,
   deliverJobs,
   deliveryNameProblem,
+  endpointGroup,
   MESSAGES_QUEUE,
+  partnerGroup,
   perMessage,
   pipelineJobs,
 } from "./jobs.ts";
@@ -263,8 +265,9 @@ const UNANSWERED: ReadonlySet<string> = new Set([
 export const MOST_SENDERS_PER_FILE = 50;
 
 /**
- * The reference of a message (UNH 0062) as its document records it: an..14. The validation takes a
- * longer one, which the database refuses: such a document is recorded without it.
+ * The reference of a message (UNH 0062) as its document records it: an..14. The validation refuses
+ * a longer one (`VALUE_TOO_LONG`), and so would the database: should one pass, its document is
+ * recorded without it.
  */
 function documentReference(reference: string | undefined): { reference?: string } {
   const valid = reference !== undefined && reference.length >= 1 && reference.length <= 14;
@@ -273,8 +276,9 @@ function documentReference(reference: string | undefined): { reference?: string 
 
 /**
  * A text as the key of an interchange holds it: itself, or, longer than the `most` characters the
- * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). A
- * reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
+ * database takes, a hash of it after a `#`, so that a key too long is claimed all the same (#847). The
+ * validation refuses one (`VALUE_TOO_LONG`), whatever the partner's rules: this is for one that would
+ * pass. A reference the partner may send is an..14, and none is a `#` and 13 such characters by chance.
  */
 function claimKey(text: string, most: number): string {
   if (text.length <= most) return text;
@@ -596,13 +600,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
     client: SqlClient,
     job: Job,
     attempt: number,
-    fileSha256: string,
+    message: StoredMessage,
   ): Promise<boolean> => {
-    if (await room.take((await archive.size?.(fileSha256)) ?? 0)) return true;
+    if (await room.take((await archive.size?.(message.fileSha256)) ?? 0)) return true;
     if (attempt > 1) throw new Error("no room for the file yet: others of its size are in hand");
     const again = jobAfter(job, job.type, job.payload, job.version);
     await sendJob(client, pipelineJobs, MESSAGES_QUEUE, again, {
       delaySeconds: WITHOUT_ROOM_SECONDS,
+      group: partnerGroup(message),
     });
     return false;
   };
@@ -614,10 +619,17 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * the step before keeps what it did (its transitions, the CONTRL it sent). A crash retries the
    * whole job: nothing of it was committed, and each step starts from the state it finds. A message
    * of many `documents` is never run here (see {@link MOST_DOCUMENTS_CHAINED}).
+   *
+   * The savepoint is released once rolled back to. The savepoints of two steps, one in the other,
+   * have the same name, and PostgreSQL goes back to the latest: left there, that of the inner step
+   * would be the one the outer goes back to when sending the inner step's job fails too. What the
+   * outer step did would then commit, with a job for that same step, which finds it done: the
+   * message would stay where it is, with no job to move it on.
    */
   const next = async (
     client: SqlClient,
     from: Job,
+    message: StoredMessage,
     type: string,
     payload: Record<string, unknown>,
     documents: number,
@@ -633,9 +645,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return;
       } catch {
         await client.query("ROLLBACK TO SAVEPOINT next_step");
+        await client.query("RELEASE SAVEPOINT next_step");
       }
     }
-    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+    await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group: partnerGroup(message) });
   };
 
   async function messageOf(client: SqlClient, job: Job): Promise<StoredMessage> {
@@ -750,7 +763,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     await store.setDocuments(client, message.id, "canonical", records);
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
-    await next(client, job, "message.map", { documents: archived }, archived.length);
+    await next(client, job, message, "message.map", { documents: archived }, archived.length);
   }
 
   const mostMessages = dependencies.mostMessagesPerFile ?? MOST_MESSAGES_PER_FILE;
@@ -769,7 +782,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     const bytes = await archive.get(message.fileSha256);
     // A CONTRL from the partner arrives like any file of its endpoint: the intake cannot tell it
     // apart, the worker can, from UNH. An ERP file is never one. It needs no flow.
@@ -1197,7 +1210,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return "failed";
     }
     await moved(client, message.id, "parsed", "validated", { component });
-    await next(client, job, "message.map", { documents }, documents.length);
+    await next(client, job, message, "message.map", { documents }, documents.length);
     return "validated";
   }
 
@@ -1283,7 +1296,10 @@ export function createPipeline(dependencies: PipelineDependencies) {
         pipelineJobs,
         MESSAGES_QUEUE,
         jobAfter(job, "message.map", { documents, outputs, mappedWith: versions }, 2),
-        failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS },
+        {
+          group: partnerGroup(message),
+          ...(failure === null ? {} : { delaySeconds: AFTER_FAILURE_SECONDS }),
+        },
       );
       return;
     }
@@ -1327,7 +1343,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       outputs: records.map((record) => record.sha256),
       ...(versions.every((id) => VERSION_ID.test(id)) ? { mappingVersionIds: versions } : {}),
     };
-    await next(client, job, "message.render", payload, outputs.length);
+    await next(client, job, message, "message.render", payload, outputs.length);
   }
 
   /**
@@ -1346,7 +1362,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // rolls back, so none of the files of a set is sent.
     const problem = deliveryNameProblem(output.name);
     if (problem !== undefined) throw new PermanentError(problem);
-    return sendJob(client, deliverJobs, DELIVER_QUEUE, {
+    const delivery: Job = {
       type: "transport.deliver",
       version: 1,
       messageId: messageIdOf(job),
@@ -1360,7 +1376,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
         archiveSha256: output.sha256,
         ...(contentType === undefined ? {} : { contentType }),
       },
-    });
+    };
+    const group = endpointGroup(job.environment, endpoint);
+    return sendJob(client, deliverJobs, DELIVER_QUEUE, delivery, { group });
   };
 
   /**
@@ -1500,7 +1518,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     if (message.state !== "mapped" || message.outputs !== undefined) return;
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
-    if (!(await hasRoomFor(client, job, attempt, message.fileSha256))) return;
+    if (!(await hasRoomFor(client, job, attempt, message))) return;
     if (flow.direction === "outbound") return build(job, client, message, flow);
     // Each file is archived as soon as it is written, and nothing is sent before the last one is.
     const outputs: OutputFile[] = [];

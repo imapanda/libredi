@@ -1631,11 +1631,15 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         id: uuidv7(Date.now()),
         payload: { messageId: uuidv7(Date.now()) },
       };
-      await new PgProcessingQueue(api).send("messages", job as never);
-      const { rows } = await owner.query<{ message: unknown }>(
-        "SELECT message FROM pgmq.read('messages', 30, 10)",
+      const other = { ...job, version: 2 };
+      await new PgProcessingQueue(api).send("messages", job as never, "test/p1");
+      await new PgProcessingQueue(api).send("messages", other as never);
+      const { rows } = await owner.query<{ message: unknown; headers: unknown }>(
+        "SELECT message, headers FROM pgmq.read('messages', 30, 10)",
       );
-      expect(rows.map((row) => row.message)).toContainEqual(job);
+      // With the group of the job, by which the worker takes turns between partners (#811).
+      expect(rows).toContainEqual({ message: job, headers: { "x-pgmq-group": "test/p1" } });
+      expect(rows).toContainEqual({ message: other, headers: null });
     });
   });
 

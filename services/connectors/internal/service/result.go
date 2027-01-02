@@ -164,7 +164,8 @@ func (s *Service) result(job jobs.ClaimedJob, err error) []jobs.Outgoing {
 	if marshalErr != nil {
 		return nil
 	}
-	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg)}}
+	// In the group of its delivery: the results of one endpoint do not hold back the others'.
+	return []jobs.Outgoing{{Queue: ResultQueue, Message: omitNulls(msg), Group: job.Group}}
 }
 
 // omitNulls drops the null top-level properties (absent correlationId or traceparent),

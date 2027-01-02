@@ -541,6 +541,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
         "delete_as2_certificate",
         "promote_as2_certificate",
         "put_endpoint_secret",
+        "queue_state",
         "replay_message",
         "set_interchange_numbering",
         "set_legal_hold",

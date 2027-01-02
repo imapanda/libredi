@@ -1109,8 +1109,14 @@ export class PgProcessingQueue implements ProcessingQueue {
     this.#pool = pool;
   }
 
-  async send(queue: string, job: JobEnvelope): Promise<void> {
-    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb)", [queue, JSON.stringify(job)]);
+  async send(queue: string, job: JobEnvelope, group?: string): Promise<void> {
+    // pgmq's own header for a group, which the claims of packages/queue read.
+    const headers = group === undefined ? null : JSON.stringify({ "x-pgmq-group": group });
+    await this.#pool.query("SELECT pgmq.send($1, $2::jsonb, $3::jsonb)", [
+      queue,
+      JSON.stringify(job),
+      headers,
+    ]);
   }
 }
 
