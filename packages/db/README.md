@@ -242,6 +242,11 @@ environment, in a transaction, with no gap on retries (#78).
   `message` for UNH 0062 when a partner wants it unique across interchanges). It holds the next
   number, and how a number is written: a prefix and a width (`IC` and 6 give `IC000042`), at most
   14 characters in all (an..14).
+- An administrator sets the prefix, the width and the next number of the interchanges to a partner,
+  to go on from the numbers of another EDI provider (#784), with `api.set_interchange_numbering`
+  (the api's role has no right to write the counters). `starts_at` remembers the number set: while
+  it is the next one, none was given, and any other number may still be set; after, a number before
+  the next one is refused (55000). It waits for the transaction that numbers, if there is one.
 - `api.allocate_reference(environment, partner, kind)` creates the counter on first use and
   increments it, **in the caller's transaction**. The row stays locked until that transaction
   ends: transactions that number for one partner take turns, and one that rolls back gives its
@@ -356,6 +361,12 @@ Every call takes the connection it is given: the one of the job's or the request
   a retry of an MCP client) gives back the message it made, even at the same moment; a key used for
   another message is refused (`unique_violation`). The key is kept as the new message's
   `idempotency_key`, unique per environment as at intake. Without a key, each call is a replay.
+
+- Since [`0045`](migrations/0045_replay_what_is_stuck.sql), it also replays two kinds of message that
+  nothing could (#680): one that had no flow, with the flow given (`p_flow_id`, one of its partner,
+  environment and direction), or none for an acknowledgement that could not be read; and a duplicate
+  whose bytes are not those of its original, as when a partner's control references start again,
+  once the caller says that its orders are new (`p_new_orders`).
 
 ### Documents of a message ([`0015`](migrations/0015_message_documents.sql))
 
@@ -558,6 +569,16 @@ that no code uses fails it, so a later migration adds its own line there.
   a crash empties it: the trigger puts back the row of its queue, without which pgmq's notified no
   one again (#699). A sender uses READ COMMITTED, the default: at a stricter level, a row updated
   since its snapshot fails its commit, as it failed the send before.
+
+### The state of a queue ([`0046`](migrations/0046_queue_state.sql))
+
+`api.queue_state(queue, cap, group)` says how many jobs of a queue are ready, and how long the one
+ready the longest has waited, for the whole queue or one group of it (#811). The services read it
+through `queueState` of `packages/queue`: the gauges of the worker and of the connectors, and a
+producer that must slow down. It runs with the rights of its owner, so that a service that may only
+send to a queue learns how long it is: numbers, never a job nor whose they are. It counts up to its
+cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
+access to `api`, call `connectors.queue_state(queue, cap)`.
 
 ## What the load test of PR #201 changed
 

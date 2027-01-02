@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -67,6 +68,7 @@ func postgresHarness(t *testing.T) harness {
 	if err := p.Create(t.Context(), name); err != nil {
 		t.Fatal(err)
 	}
+	createQueueState(t, pool)
 	return harness{q: p, pass: func() { time.Sleep(1100 * time.Millisecond) }, queue: name,
 		archived: func(t *testing.T) int {
 			_, a, _ := tables(name)
@@ -93,17 +95,52 @@ func postgresHarness(t *testing.T) harness {
 		}}
 }
 
+// createQueueState runs the migration of api.queue_state, which Stats calls, on a database that
+// has pgmq only. Found by its name, whatever its number.
+func createQueueState(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	files, err := filepath.Glob("../../../../packages/db/migrations/*_queue_state.sql")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the queue_state migration: %v, %v", files, err)
+	}
+	sql, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := `select pg_advisory_xact_lock(7230002);`
+	for _, role := range []string{"libredi_owner", "libredi_api", "libredi_worker", "libredi_connectors"} {
+		stub += `do $$ begin create role ` + role + ` nologin; exception when duplicate_object then null; end $$;`
+	}
+	stub += `create schema if not exists api; create schema if not exists connectors;
+		grant usage, create on schema api, connectors to libredi_owner;
+		drop function if exists connectors.queue_state; drop function if exists api.queue_state;`
+	err = pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		for _, script := range []string{stub, string(sql), `reset role; alter function api.queue_state owner to current_user;
+			alter function connectors.queue_state owner to current_user`} {
+			if _, err := tx.Exec(t.Context(), script); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestQueueContract(t *testing.T) {
 	for name, h := range map[string]func(*testing.T) harness{"memory": memoryHarness, "postgres": postgresHarness} {
 		t.Run(name, func(t *testing.T) {
 			t.Run("claim and complete", func(t *testing.T) { contractComplete(t, h(t)) })
 			t.Run("fencing after the lease runs out", func(t *testing.T) { contractFencing(t, h(t)) })
+			t.Run("commit", func(t *testing.T) { contractCommit(t, h(t)) })
 			t.Run("a lease run out that nobody took", func(t *testing.T) { contractLateHolder(t, h(t)) })
 			t.Run("release and dead-letter", func(t *testing.T) { contractRelease(t, h(t)) })
 			t.Run("age of the jobs that are ready", func(t *testing.T) { contractAge(t, h(t)) })
 			t.Run("defer without counting the attempt", func(t *testing.T) { contractDefer(t, h(t)) })
 			t.Run("messages sent with the end of a job", func(t *testing.T) { contractOutgoing(t, h(t)) })
 			t.Run("groups in turn", func(t *testing.T) { contractGroups(t, h(t)) })
+			t.Run("groups left out", func(t *testing.T) { contractLeaveOut(t, h(t)) })
 			t.Run("a deferred job keeps its turn", func(t *testing.T) { contractDeferredTurn(t, h(t)) })
 			t.Run("claimed before and new by turns", func(t *testing.T) { contractTurns(t, h(t)) })
 		})
@@ -192,6 +229,49 @@ func contractFencing(t *testing.T, h harness) {
 	}
 	if ok, _ := h.q.Complete(ctx, second.Claim); !ok {
 		t.Fatal("the current holder could not complete")
+	}
+}
+
+// Commit renews the lease and leaves a mark that the next claim sees, until the job is given back.
+func contractCommit(t *testing.T, h harness) {
+	ctx := t.Context()
+	if _, err := h.q.Send(ctx, h.queue, json.RawMessage(`{}`), 0); err != nil {
+		t.Fatal(err)
+	}
+	first := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); !ok || err != nil || first.Committed {
+		t.Fatalf("commit: %v, %v; first claim %+v", ok, err, first)
+	}
+	if more, _ := h.q.Claim(ctx, h.queue, 5, time.Second); len(more) != 0 {
+		t.Fatalf("claimed under its lease: %v", more)
+	}
+	h.pass()
+	second := claimOne(t, h)
+	if !second.Committed || string(second.Message) != `{}` {
+		t.Fatalf("second claim %+v, want the mark", second)
+	}
+	if ok, err := h.q.Commit(ctx, first.Claim, time.Second); ok || err != nil {
+		t.Fatalf("commit by the fenced holder: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Release(ctx, second.Claim, 0); !ok || err != nil {
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	third := claimOne(t, h)
+	if third.Committed {
+		t.Fatal("the mark is still there once the job was given back")
+	}
+	if ok, err := h.q.Release(ctx, third.Claim, 0); !ok || err != nil { // without a mark to take
+		t.Fatalf("release: %v, %v", ok, err)
+	}
+	fourth := claimOne(t, h)
+	if ok, err := h.q.Commit(ctx, fourth.Claim, time.Second); !ok || err != nil {
+		t.Fatalf("commit: %v, %v", ok, err)
+	}
+	if ok, err := h.q.Defer(ctx, fourth.Claim, 0); !ok || err != nil {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	if fifth := claimOne(t, h); fifth.Committed || fifth.Attempt != fourth.Attempt {
+		t.Fatalf("the claim after a deferral: %+v, want no mark, and the same attempt", fifth)
 	}
 }
 
@@ -321,6 +401,33 @@ func contractGroups(t *testing.T, h harness) {
 	}
 	if want := []string{"big", "small", "big", "small", "big", "small", "big", "big"}; !slices.Equal(got, want) {
 		t.Fatalf("groups %v, want %v", got, want)
+	}
+}
+
+// The jobs of the groups left out stay as they are, and the others go on.
+func contractLeaveOut(t *testing.T, h harness) {
+	sendGroups(t, h, "a", "a", "b", "b", "c", "")
+	claim := func(limit int, leaveOut ...string) (got []string) {
+		jobs, err := h.q.ClaimExcept(t.Context(), h.queue, limit, time.Minute, leaveOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.Attempt != 1 {
+				t.Fatalf("attempt %d", j.Attempt)
+			}
+			got = append(got, j.Group)
+		}
+		return got
+	}
+	if got := claim(9, "b", "no such group", "b"); !slices.Equal(got, []string{"a", "c", "", "a"}) {
+		t.Fatalf("without b: %q", got)
+	}
+	if got := claim(9, "b"); len(got) != 0 {
+		t.Fatalf("nothing but b is left: %q", got)
+	}
+	if got := claim(9, "", "a"); !slices.Equal(got, []string{"b", "b"}) {
+		t.Fatalf("b: %q", got)
 	}
 }
 
@@ -464,7 +571,19 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 		select now() + interval '1 hour', g % 2, case when g % 2 = 1 then now() end, '{"x-pgmq-group": "down"}', '{}' from generate_series(1, 20000) g`); err != nil {
 		t.Fatal(err)
 	}
-	sendGroups(t, h, "up")
+	// As many that are ready, for an endpoint that has all it takes at once.
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		select now() - interval '1 hour', '{"x-pgmq-group": "full"}', '{}' from generate_series(1, 20000) g`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Pool.Exec(t.Context(), `insert into `+table+` (vt, headers, message)
+		values (now(), '{"x-pgmq-group": "up"}', '{}')`); err != nil {
+		t.Fatal(err)
+	}
+	// The gauges neither read the table: as many pages as jobs they count.
+	if s, err := h.q.Stats(t.Context(), h.queue); err != nil || s.Depth < countCap || s.InFlight != countCap || s.OldestAgeSeconds < 3600 {
+		t.Fatalf("stats %+v, %v", s, err)
+	}
 	conn, err := p.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +607,8 @@ func TestPostgresClaimReadsAFewPagesWhateverWaits(t *testing.T) {
 	}
 	var text string
 	if err := conn.QueryRow(t.Context(), `explain (analyze, buffers, format json)
-		execute one_claim(60, '', '', '-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
+		execute one_claim(60, array['', 'down!'], array['down', chr(1114111)], array['', 'full!'], array['full', chr(1114111)],
+			'-infinity', '-infinity', true)`, pgx.QueryExecModeSimpleProtocol).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal([]byte(text), &plan); err != nil {
@@ -526,4 +646,13 @@ func contractAge(t *testing.T, h harness) {
 	age("ready again a moment ago, and sent more than three seconds ago", 0)
 	h.pass()
 	age("nobody took it again", 1)
+	// Put off without counting the attempt, as a delivery that waits for a server that is down for hours.
+	j = claimOne(t, h)
+	if ok, err := h.q.Defer(ctx, j.Claim, time.Second); err != nil || !ok {
+		t.Fatalf("defer: %v, %v", ok, err)
+	}
+	age("put off for a second", 0)
+	h.pass()
+	h.pass()
+	age("ready again for a second, and sent long before", 1)
 }

@@ -33,14 +33,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
     await database?.drop();
   });
 
-  it("reads the jobs waiting in the worker's queues, and how old the oldest is", async () => {
+  it("reads the jobs waiting in the worker's queues, and how long the first has been ready", async () => {
     // Two jobs that can be taken for a minute, sent an hour ago, and one that waits for its retry.
     await owner.query("SELECT pgmq.send($1, '{}'::jsonb) FROM generate_series(1, 3)", [
       MESSAGES_QUEUE,
     ]);
     await owner.query(
       `UPDATE pgmq.q_${MESSAGES_QUEUE}
-        SET enqueued_at = now() - interval '1 hour', vt = now() - interval '1 minute'`,
+        SET vt = now() - interval '1 minute', enqueued_at = now() - interval '1 hour'`,
     );
     await owner.query(
       `UPDATE pgmq.q_${MESSAGES_QUEUE} SET vt = now() + interval '1 hour'
@@ -65,10 +65,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("watchQueues on PostgreSQL", () => {
         signal: stop.signal,
         log: (entry) => logs.push(entry),
         database: {
-          query: async <R>(text: string) => {
-            const result = await shared.query(text);
+          query: async <R>(text: string, values?: unknown[]) => {
+            const result = await shared.query(text, values);
             // One round of every queue is enough.
-            if (text.includes(`pgmq.q_${RETENTION_QUEUE}`)) stop.abort();
+            if (values?.[0] === RETENTION_QUEUE) stop.abort();
             return { rows: result.rows as R[] };
           },
         },

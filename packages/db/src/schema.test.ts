@@ -537,7 +537,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       );
       expect(functions.rows.map((row) => row.name)).toEqual([
         "put_endpoint_secret",
+        "queue_state",
         "replay_message",
+        "set_interchange_numbering",
         "set_legal_hold",
       ]);
     });

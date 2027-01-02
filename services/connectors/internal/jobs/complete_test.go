@@ -29,6 +29,13 @@ func (u *unreliable) Complete(ctx context.Context, c Claim, then ...Outgoing) (b
 	return u.Memory.Complete(ctx, c, then...)
 }
 
+func (u *unreliable) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	if u.lost.Load() {
+		return false, nil
+	}
+	return u.Memory.Commit(ctx, c, lease)
+}
+
 func (u *unreliable) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
 	if u.lost.Load() {
 		return false, nil

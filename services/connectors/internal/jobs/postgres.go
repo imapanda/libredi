@@ -86,8 +86,11 @@ func msgID(c Claim) (int64, error) {
 	return id, nil
 }
 
-// setVT moves the end of a held claim's lease to now + d.
-func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, error) {
+// committed is the key of the headers of a job that marks it (Commit).
+const committed = "committed"
+
+// setVT moves the end of a held claim's lease to now + d, and sets what else is given.
+func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration, also string) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
 		return false, err
@@ -96,7 +99,7 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 	if err != nil {
 		return false, err
 	}
-	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)
+	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3)`+also+`
 		where msg_id = $1 and read_ct = $2`, id, c.Attempt, seconds(d))
 	if err != nil {
 		return false, err
@@ -106,10 +109,15 @@ func (p *Postgres) setVT(ctx context.Context, c Claim, d time.Duration) (bool, e
 
 // Extend implements Queue.
 func (p *Postgres) Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
-	return p.setVT(ctx, c, lease)
+	return p.setVT(ctx, c, lease, "")
 }
 
-// Defer implements Queue: read_ct goes back to what it was before the claim.
+// Commit implements Queue.
+func (p *Postgres) Commit(ctx context.Context, c Claim, lease time.Duration) (bool, error) {
+	return p.setVT(ctx, c, lease, `, headers = coalesce(headers, '{}') || '{"`+committed+`": true}'`)
+}
+
+// Defer implements Queue: read_ct goes back to what it was before the claim, and the mark of Commit goes.
 func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
 	q, _, err := tables(c.Queue)
 	if err != nil {
@@ -120,7 +128,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 		return false, err
 	}
 	tag, err := p.Pool.Exec(ctx, "update "+q+` set vt = clock_timestamp() + make_interval(secs => $3),
-		read_ct = read_ct - 1 where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
+		read_ct = read_ct - 1, headers = headers - '`+committed+`' where msg_id = $1 and read_ct = $2 and read_ct > 0`, id, c.Attempt, seconds(delay))
 	if err != nil {
 		return false, err
 	}
@@ -129,7 +137,7 @@ func (p *Postgres) Defer(ctx context.Context, c Claim, delay time.Duration) (boo
 
 // Release implements Queue.
 func (p *Postgres) Release(ctx context.Context, c Claim, delay time.Duration) (bool, error) {
-	return p.setVT(ctx, c, delay)
+	return p.setVT(ctx, c, delay, `, headers = headers - '`+committed+`'`)
 }
 
 // remove deletes a held claim, inside tx, and returns its message and its group; ok is false
@@ -258,22 +266,23 @@ func (p *Postgres) DeadLetter(ctx context.Context, c Claim, reason string, then 
 	return done, err
 }
 
-// Stats implements Queue.
+// Stats implements Queue. The depth and the age are those of queue_state (packages/db), the one
+// definition of the services.
 func (p *Postgres) Stats(ctx context.Context, queue string) (Stats, error) {
 	q, _, err := tables(queue)
 	if err != nil {
 		return Stats{}, err
 	}
 	var s Stats
-	err = p.Pool.QueryRow(ctx, `select
-		count(*) filter (where vt <= clock_timestamp()),
-		count(*) filter (where vt > clock_timestamp() and read_ct > 0),
-		coalesce(extract(epoch from clock_timestamp() - min(vt) filter (where vt <= clock_timestamp())), 0)::bigint
-	from `+q).Scan(&s.Depth, &s.InFlight, &s.OldestAgeSeconds)
+	err = p.Pool.QueryRow(ctx, `select state.ready, state.oldest_seconds::bigint, (select count(*) from (
+			select from `+q+` where `+claimedBefore+` and read_ct > 0 and vt > (select clock_timestamp())
+			order by `+jobGroup+`, vt limit `+strconv.Itoa(countCap)+`) as held)
+		from connectors.queue_state($1, $2) as state`, queue, countCap).
+		Scan(&s.Depth, &s.OldestAgeSeconds, &s.InFlight)
 	if err != nil || checkWithDeadLetter(queue) != nil {
 		return s, err // a queue with no room for "_dlq" has no dead-letter queue
 	}
 	dlq := pgx.Identifier{"pgmq", "q_" + queue + DeadLetterSuffix}.Sanitize()
-	err = p.Pool.QueryRow(ctx, "select count(*) from "+dlq).Scan(&s.DeadLettered)
+	err = p.Pool.QueryRow(ctx, "select count(*) from (select from "+dlq+" limit $1) as letters", countCap).Scan(&s.DeadLettered)
 	return s, err
 }
