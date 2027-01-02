@@ -379,7 +379,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
       expect(await as("libredi_api", "UPDATE api.reference_counters SET next_value = 1")).toBe(
         "42501",
       );
-      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBeNull();
+      // Only api.set_interchange_numbering, which checks that the next number still fits.
+      expect(await as("libredi_api", "UPDATE api.reference_counters SET width = 6")).toBe("42501");
+      expect(
+        await as("libredi_api", "INSERT INTO api.reference_counters (next_value) VALUES (1)"),
+      ).toBe("42501");
     });
 
     it("keeps every service out of the schemas of the others, and of public", async () => {
