@@ -8,7 +8,7 @@ import {
   registerProcessMetrics,
 } from "./metrics.ts";
 import { createOtlpHttpExporter } from "./otlp.ts";
-import { getTracer, setTracer, Tracer } from "./tracing.ts";
+import { getTracer, registerTracingMetrics, setTracer, Tracer } from "./tracing.ts";
 
 /** What is worth watching about the HTTP side of a service, by method, route and status. */
 export interface HttpObservation {
@@ -22,7 +22,81 @@ export interface HttpObservation {
 }
 
 const HEALTH = "/healthz";
+
+/** The routes that services named for their requests: see {@link nameRoute}. */
+const namedRoutes = new WeakMap<IncomingMessage, string>();
+
+/**
+ * Names the route of a request, for its metrics and its span, when the service knows it by a
+ * pattern (`/messages/:id`) that the path alone does not say. The pattern is the one the service
+ * declares, **never the path**: a label is never made of what a client sends.
+ */
+export function nameRoute(request: IncomingMessage, pattern: string): void {
+  namedRoutes.set(request, pattern);
+}
+
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+
+/**
+ * The label sets a count of requests keeps: some 50 routes of the api, a method or two each, a dozen
+ * statuses. Every label is one the code declares.
+ */
+const MOST_REQUEST_SERIES = 5000;
+
+const httpMetrics = new WeakMap<Registry, ReturnType<typeof createHttpMetrics>>();
+
+function createHttpMetrics(registry: Registry) {
+  return {
+    requests: registry
+      .counter(
+        "libredi_http_requests_total",
+        "HTTP requests answered, by method, route and status.",
+        ["method", "route", "status"],
+      )
+      .atMost(MOST_REQUEST_SERIES),
+    durations: registry.histogram(
+      "libredi_http_request_duration_seconds",
+      "Time to answer an HTTP request, by method and route.",
+      ["method", "route"],
+    ),
+    inFlight: registry.gauge("libredi_http_requests_in_flight", "HTTP requests being handled."),
+    dropped: registry.counter(
+      "libredi_http_connections_dropped_total",
+      "Connections closed as they came, because the server had as many as it may have.",
+    ),
+  };
+}
+
+/** The HTTP metrics of a registry, registered the first time. */
+function httpMetricsOf(registry: Registry) {
+  let metrics = httpMetrics.get(registry);
+  if (metrics === undefined) {
+    metrics = createHttpMetrics(registry);
+    httpMetrics.set(registry, metrics);
+  }
+  return metrics;
+}
+
+/**
+ * Registers the metrics that every service has: its process, its HTTP requests, its spans. Done by
+ * `runService` at start, so that they are there before the first request.
+ */
+export function registerServiceMetrics(registry: Registry = defaultRegistry): void {
+  registerProcessMetrics(registry);
+  httpMetricsOf(registry);
+  registerTracingMetrics(registry);
+}
+
+/**
+ * Starts the count of an answer at 0, for the answers that a dashboard or an alert counts: Prometheus
+ * sees no increase in a series that starts at 1, so that the first request after each start was missed.
+ */
+export function countFromZero(
+  answer: { readonly method: string; readonly route: string; readonly status: string },
+  registry: Registry = defaultRegistry,
+): void {
+  httpMetricsOf(registry).requests.inc(answer, 0);
+}
 
 /**
  * Runs `handle` for a request inside its trace context and records it: a server span (not for the
@@ -30,24 +104,6 @@ const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIO
  * the requests in flight. The context is the one of the `traceparent` header, if there is a valid
  * one, and carries the message and correlation ids of the `baggage` header.
  */
-const httpMetrics = new WeakMap<Registry, ReturnType<typeof createHttpMetrics>>();
-
-function createHttpMetrics(registry: Registry) {
-  return {
-    requests: registry.counter(
-      "libredi_http_requests_total",
-      "HTTP requests answered, by method, route and status.",
-      ["method", "route", "status"],
-    ),
-    durations: registry.histogram(
-      "libredi_http_request_duration_seconds",
-      "Time to answer an HTTP request, by method and route.",
-      ["method", "route"],
-    ),
-    inFlight: registry.gauge("libredi_http_requests_in_flight", "HTTP requests being handled."),
-  };
-}
-
 export function observeRequest(
   options: HttpObservation,
   request: IncomingMessage,
@@ -56,15 +112,10 @@ export function observeRequest(
 ): Promise<void> {
   const registry = options.registry ?? defaultRegistry;
   const tracer = options.tracer ?? getTracer();
-  let metrics = httpMetrics.get(registry);
-  if (metrics === undefined) {
-    metrics = createHttpMetrics(registry);
-    httpMetrics.set(registry, metrics);
-  }
-  const { requests, durations, inFlight } = metrics;
+  const { requests, durations, inFlight } = httpMetricsOf(registry);
 
   const path = (request.url ?? "").split("?", 1)[0] ?? "";
-  const route = path === HEALTH || options.routes?.includes(path) ? path : "other";
+  const declared = path === HEALTH || options.routes?.includes(path) ? path : "other";
   // A client chooses the method it sends: only the standard ones are labels.
   const method = METHODS.has(request.method ?? "") ? (request.method as string) : "other";
   const remote = remoteContextOf(request.headers);
@@ -74,9 +125,9 @@ export function observeRequest(
   const span =
     path === HEALTH
       ? undefined
-      : tracer.startSpan(`${method} ${route}`, {
+      : tracer.startSpan(`${method} ${declared}`, {
           kind: "server",
-          attributes: { "http.request.method": method, "http.route": route },
+          attributes: { "http.request.method": method, "http.route": declared },
           ...(remote.parent === undefined ? {} : { parent: remote.parent }),
           ...(remote.messageId === undefined ? {} : { messageId: remote.messageId }),
           ...(remote.correlationId === undefined ? {} : { correlationId: remote.correlationId }),
@@ -86,11 +137,13 @@ export function observeRequest(
 
   const done = new Promise<void>((resolve) => {
     response.once("close", () => {
+      const route = namedRoutes.get(request) ?? declared;
       const aborted = !response.writableFinished;
       const status = aborted ? "aborted" : String(response.statusCode);
       requests.inc({ method, route, status });
       durations.observe({ method, route }, Number(process.hrtime.bigint() - timer) / 1e9);
       inFlight.dec();
+      span?.setAttribute("http.route", route);
       span?.setAttribute("http.response.status_code", response.statusCode);
       if (aborted || response.statusCode >= 500) span?.setError(undefined, `HTTP ${status}`);
       span?.end();
@@ -113,10 +166,7 @@ export function instrumentServer(server: Server, options: HttpObservation = {}):
     response: ServerResponse,
   ) => unknown)[];
   server.removeAllListeners("request");
-  const dropped = (options.registry ?? defaultRegistry).counter(
-    "libredi_http_connections_dropped_total",
-    "Connections closed as they came, because the server had as many as it may have.",
-  );
+  const { dropped } = httpMetricsOf(options.registry ?? defaultRegistry);
   dropped.inc(undefined, 0);
   server.on("drop", () => dropped.inc());
   server.on("request", (request: IncomingMessage, response: ServerResponse) => {
@@ -246,7 +296,7 @@ export async function startObservability(
   stopTimeoutMs = 2000,
 ): Promise<Observability> {
   const logger = createLogger({ service });
-  registerProcessMetrics(registry);
+  registerServiceMetrics(registry);
   const tracer = tracerFromEnv(service, env, registry);
   setTracer(tracer);
   const port = readMetricsPort(env);

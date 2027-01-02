@@ -75,46 +75,24 @@ Prometheus text format, on a port **of its own**: set `METRICS_PORT` (for exampl
 behind the reverse proxy and its metrics are for whoever scrapes the internal network. Nothing is
 served when `METRICS_PORT` is not set, which is the default; Compose publishes no port either way.
 
-| Metric | Type | Labels | Meaning |
-| --- | --- | --- | --- |
-| `libredi_http_requests_total` | counter | `method`, `route`, `status` | Requests answered; `status` is `aborted` when the client left |
-| `libredi_http_request_duration_seconds` | histogram | `method`, `route` | Time to answer |
-| `libredi_http_requests_in_flight` | gauge | | Requests being handled |
-| `libredi_http_places` | gauge | `class` | Requests of a class that a replica handles at once, at most ([overload](operations.md#when-more-comes-than-a-replica-can-handle)) |
-| `libredi_http_places_taken` | gauge | `class` | Places taken now |
-| `libredi_http_requests_waiting` | gauge | `class` | Requests that wait for a place |
-| `libredi_http_place_wait_seconds` | histogram | `class` | Time a request that had to wait for a place waited, when it got one |
-| `libredi_http_requests_refused_total` | counter | `class`, `reason` | Requests refused for lack of a place: `full` (no room to wait), `waited` (too long) or `closing` (the service stops) |
-| `libredi_http_clients_at_their_pace` | gauge | | Requests without a place while their client sends the body or reads the answer |
-| `libredi_http_clients_cut_total` | counter | `reason` | Connections cut: `late` (the answer was not over in time), `slow` (too many clients sent or read slowly), `reading` (others waited for the place of a file being read), `pipelined` (a request sent before the last one was answered) |
-| `libredi_http_connections_dropped_total` | counter | | Connections closed as they came, over the 4,000 a service has at most |
-| `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried`, `deferred` (it waits for something that is down, or busy, and spends no attempt) or `dead_lettered` (a failure on the last attempt) |
-| `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
-| `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
-| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now: exact up to 10,000, then PostgreSQL's estimate of the table, so that reading it costs the same whatever waits |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job that has been ready the longest has waited to be taken: a queue that is not drained. A job between two tries is not ready |
-| `libredi_circuit_open` | gauge | `dependency` | 1 while a dependency that keeps failing is left alone: its calls fail at once ([failure modes](failure-modes.md)) |
-| `libredi_dependency_failures_total` | counter | `dependency` | Calls that a dependency failed: no answer, or an answer that says it is in trouble |
-| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
-| `process_cpu_seconds_total` | counter | | CPU time of the process |
-| `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
+**[Metrics](metrics.md) lists every one of them**, with its type, its labels and what it means. The
+list is a contract, [`contracts/metrics/metrics.json`](../contracts/metrics/metrics.json): a test
+of each service compares it with what the service registers, so that a metric cannot change its
+name, its labels or its meaning without the alerts and the [dashboards](health-dashboards.md) that
+read it. To add one, register it, add it to that file and run `pnpm --filter @libredi/contracts
+generate:metrics`.
 
-The translator adds the ones of its workers and of the limits that documents reach
-([translator](translator.md#starting-stopping-and-failing)).
+The rules, which `packages/contracts/src/metrics-catalogue.test.ts` checks: the `libredi_` prefix,
+seconds and bytes, `_total` for a counter and nothing else, a help text that is a sentence, and labels
+of few values. The `service` label is not in the list because Prometheus adds it when it scrapes.
 
-The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
-set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
-
-The names are the ones that the dashboards and alerts of the pull request that adds
-`infra/observability` read: `libredi_` prefix, seconds and bytes, `_total` for counters. The
-`service` label is not in the table because Prometheus adds it when it scrapes.
-
-`route` is one of the paths a service declares (`runService({ routes: [...] })`) or `other`, and
-`method` is one of the standard HTTP methods or `other`: **a label is never made of what a client
-sends**. A metric also stops recording new label sets beyond
-1000, and says how many it dropped, so a label made of an id by mistake cannot fill the memory. A
-service adds its own with `defaultRegistry.counter(name, help, labelNames)` (also `gauge` and
-`histogram`).
+`route` is one of the paths a service declares (`runService({ routes: [...] })`), or the pattern it
+gives for a request (`nameRoute`: the api says `/messages/:id`), or `other`, and `method` is one of
+the standard HTTP methods or `other`: **a label is never made of what a client sends**. A metric
+also stops recording new label sets beyond 1000 (5000 for the requests), and
+`libredi_metric_series_dropped_total` says how many it dropped, so a label made of an id by mistake
+cannot fill the memory. A service adds its own with `defaultRegistry.counter(name, help,
+labelNames)` (also `gauge` and `histogram`).
 
 A consumer wraps each job in `createJobTracker({ service }).track(job, run)`: it runs the job in
 the trace and with the ids of its envelope, counts it, times it and its wait in the queue, and logs
@@ -158,13 +136,10 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The depth of the queues** is read in three places: the connectors and the worker export
-  `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
-  consume (`api.queue_state`, `packages/db`), and `scripts/check-postgres.sh` writes the length and
-  age of every pgmq queue for node_exporter
-  ([health dashboards](health-dashboards.md)).
-- **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
-  the Prometheus configuration are in `infra/observability`
-  ([health dashboards](health-dashboards.md)); the services are ready to be scraped and to send
-  traces, and running those is a choice of the deployment.
+- **The connectors send no span.** They continue the trace of a job or start that of a file, put it
+  in their logs, in the calls and in the jobs they send, and export nothing to a collector.
+- **No collector and no Grafana in the Compose files.** Prometheus, Alertmanager and node_exporter
+  are in `compose.monitoring.yaml` ([monitoring](monitoring.md)); the
+  [dashboards](health-dashboards.md) are to import into a Grafana of yours, and where the spans go
+  is a choice of the deployment.
 - OTLP over gRPC and protobuf are not supported, only HTTP with JSON.

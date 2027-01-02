@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentContext, type TraceContext } from "./context.ts";
 import { METRICS_CONTENT_TYPE, Registry } from "./metrics.ts";
 import {
+  countFromZero,
   createMetricsServer,
   instrumentServer,
+  nameRoute,
   readMetricsPort,
   startObservability,
   tracerFromEnv,
@@ -53,6 +55,49 @@ function service(options: { routes?: string[] } = {}) {
   instrumentServer(server, { registry, tracer, routes: options.routes ?? ["/v1/run", "/boom"] });
   return { registry, exporter, tracer, seen, server };
 }
+
+describe("countFromZero", () => {
+  it("starts an answer at 0, and leaves the count of one already given", async () => {
+    const registry = new Registry();
+    const server = createServer((_request, response) => response.end("x"));
+    instrumentServer(server, { registry, routes: ["/files"] });
+    const answer = { method: "GET", route: "/files", status: "200" };
+    const counted = (count: number) =>
+      `libredi_http_requests_total{method="GET",route="/files",status="200"} ${count}\n`;
+    countFromZero(answer, registry);
+    expect(registry.render()).toContain(counted(0));
+    await (await fetch(`${await listen(server)}/files`)).text();
+    await vi.waitFor(() => expect(registry.render()).toContain(counted(1)));
+    countFromZero(answer, registry);
+    expect(registry.render()).toContain(counted(1));
+  });
+});
+
+describe("nameRoute", () => {
+  it("labels the request and names its span by the pattern a service gives", async () => {
+    const registry = new Registry();
+    const exporter = memoryExporter();
+    const tracer = new Tracer({ exporter, delayMs: 60_000 });
+    const server = createServer((request, response) => {
+      if (request.url?.startsWith("/messages/")) nameRoute(request, "/messages/:id");
+      response.end("x");
+    });
+    instrumentServer(server, { registry, tracer });
+    const base = await listen(server);
+    await (await fetch(`${base}/messages/42`)).text();
+    await (await fetch(`${base}/elsewhere/42`)).text();
+    await vi.waitFor(() => expect(registry.render()).toContain('route="other",status="200"} 1'));
+    expect(registry.render()).toContain(
+      'libredi_http_requests_total{method="GET",route="/messages/:id",status="200"} 1',
+    );
+    expect(registry.render()).not.toContain('42"');
+    await tracer.flush();
+    expect(exporter.spans.map((span) => span.attributes["http.route"])).toEqual([
+      "/messages/:id",
+      "other",
+    ]);
+  });
+});
 
 describe("instrumentServer", () => {
   it("counts the requests by method, route and status, and labels any unknown path other", async () => {

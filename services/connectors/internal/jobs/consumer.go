@@ -286,9 +286,9 @@ func NewConsumer(o Options) (*Consumer, error) {
 	c.claims, c.endClaims = context.WithCancel(context.Background())
 	if o.Metrics != nil {
 		c.m = &jobMetrics{
-			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by outcome: succeeded, retried or dead_lettered", "queue", "type", "outcome"),
-			duration: o.Metrics.Histogram("libredi_job_duration_seconds", "Time to process a job", "queue", "type"),
-			wait:     o.Metrics.Histogram("libredi_job_wait_seconds", "Time a job waited in its queue before it was taken", "queue", "type"),
+			total:    o.Metrics.Counter("libredi_jobs_total", "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (it waits for something that is down, or busy) or dead_lettered.", "queue", "type", "outcome"),
+			duration: o.Metrics.Histogram("libredi_job_duration_seconds", "Time to process a job, by queue and job type.", "queue", "type"),
+			wait:     o.Metrics.HistogramIn(obs.WaitBuckets, "libredi_job_wait_seconds", "Time a job waited in its queue before it was taken, by queue and job type.", "queue", "type"),
 		}
 	}
 	return c, nil

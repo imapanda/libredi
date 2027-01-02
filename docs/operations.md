@@ -504,8 +504,10 @@ is yours to add. Without the overlay:
    the internal network.
 2. Run Prometheus on the same network with `infra/observability/prometheus/prometheus.yml` and
    `alerts.yml`; it finds every replica through the DNS of Compose.
-3. In Grafana, add that Prometheus, then import the three dashboards of
-   `infra/observability/grafana` (services, messages, and storage, backups and PostgreSQL).
+3. In Grafana, add that Prometheus, then import the dashboards of
+   `infra/observability/grafana`: is traffic flowing, what is stuck and where, how is each partner
+   doing, the services, and storage, backups and PostgreSQL
+   ([health dashboards](health-dashboards.md)).
 4. For the last one, and the alerts on storage, backups and PostgreSQL: run node_exporter on the
    machine with its textfile collector, and the scripts from cron with `--metrics`
    ([backup alerts](backup.md#alerts), [PostgreSQL](#postgresql)).

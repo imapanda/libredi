@@ -207,6 +207,7 @@ jobs:
               - '.grype.yaml'
             api:
               - *ts-shared
+              - 'contracts/metrics/**'
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
@@ -222,6 +223,7 @@ jobs:
               - 'services/api/**'
             worker:
               - *ts-shared
+              - 'contracts/metrics/**'
               - 'services/worker/**'
               # The packages of its pipeline, and the reference flow its end-to-end test runs.
               - 'packages/contracts/**'
@@ -237,6 +239,7 @@ jobs:
             translator:
               - *ts-shared
               - 'contracts/mapping/**'
+              - 'contracts/metrics/**'
               - 'contracts/openapi/translator.yaml'
               - 'packages/archive/**'
               - 'packages/contracts/**'
@@ -244,6 +247,7 @@ jobs:
               - 'services/translator/**'
             mcp:
               - *ts-shared
+              - 'contracts/metrics/**'
               - 'contracts/openapi/**'
               - 'packages/api-client/**'
               - 'packages/contracts/**'
@@ -268,6 +272,7 @@ jobs:
               - '.github/workflows/ci.yml'
               - 'contracts/archive/**'
               - 'contracts/jobs/**'
+              - 'contracts/metrics/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
               - 'scripts/smoke-image.sh'

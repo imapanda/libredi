@@ -1,0 +1,1086 @@
+{
+  "$comment": "Every metric that the services and the scripts of Libredi export: what the alerts and the dashboards of infra/observability may read. The tests of each service compare it with what the service registers, name, type, labels and help; packages/contracts/src/metrics-catalogue.test.ts checks its rules, and docs/metrics.md is written from it. A metric that an operator's dashboards may read does not change its name or its labels without an entry in the release notes.",
+  "labels": {
+    "environment": {
+      "values": ["test", "production"],
+      "means": "The environment of the message, the endpoint or the sweep."
+    },
+    "state": {
+      "values": [
+        "received",
+        "parsed",
+        "validated",
+        "mapped",
+        "delivered",
+        "acknowledged",
+        "duplicate",
+        "failed",
+        "active",
+        "idle",
+        "idle in transaction",
+        "idle in transaction (aborted)",
+        "fastpath function call",
+        "disabled",
+        "busy",
+        "stopping"
+      ],
+      "means": "The state of a message, from received to failed; for libredi_postgres_connections, that of a session of PostgreSQL, from active to disabled; for libredi_translator_workers, that of a worker (busy, idle, stopping)."
+    },
+    "queue": {
+      "values": [
+        "messages",
+        "messages_dlq",
+        "worker_events",
+        "worker_events_dlq",
+        "connectors_deliver",
+        "connectors_deliver_dlq",
+        "worker_schedules",
+        "worker_schedules_dlq",
+        "worker_retention",
+        "worker_retention_dlq"
+      ],
+      "means": "A queue of pgmq, named by the migrations; `<queue>_dlq` is its dead-letter queue."
+    },
+    "type": {
+      "values": [
+        "message.parse",
+        "message.map",
+        "message.render",
+        "contrl.receive",
+        "transport.deliver",
+        "transport.result",
+        "alerts.sweep",
+        "retention.sweep",
+        "unknown"
+      ],
+      "means": "The type of a job, one that the code declares; `unknown` for a job that could not be read."
+    },
+    "outcome": {
+      "values": [
+        "succeeded",
+        "retried",
+        "deferred",
+        "dead_lettered",
+        "sent",
+        "failed",
+        "recorded",
+        "rejected",
+        "refused",
+        "unnamed",
+        "crowded",
+        "denied",
+        "invalid",
+        "skipped"
+      ],
+      "means": "What became of a job, an alert or a file, as the metric's help says."
+    },
+    "method": {
+      "most": 8,
+      "means": "A standard HTTP method, or `other`."
+    },
+    "route": {
+      "most": 100,
+      "means": "The pattern of a route the service declares (`/messages/:id`), or `other`: never the path a client sends."
+    },
+    "status": {
+      "most": 20,
+      "means": "The HTTP status answered, or `aborted` when the client left."
+    },
+    "endpoint": {
+      "configured": true,
+      "means": "The name of an endpoint of connectors.json, chosen by who configures it; always with its environment, since a name may be used in both."
+    },
+    "code": {
+      "values": [
+        "FAILED",
+        "REFUSED",
+        "TOO_LARGE",
+        "MAIL",
+        "DAMAGED",
+        "FILE_TOO_LARGE",
+        "PARTNER_RATE_REACHED",
+        "PARTNER_DAILY_FILES_REACHED",
+        "PARTNER_DAILY_BYTES_REACHED"
+      ],
+      "means": "Why the connectors set a file aside, or the api refused it for what its partner may send."
+    },
+    "volume": {
+      "values": ["database", "archive", "backups"],
+      "means": "A volume that scripts/check-storage.sh measures."
+    },
+    "database": {
+      "most": 3,
+      "means": "A database of the PostgreSQL of the stack."
+    },
+    "metric": {
+      "most": 60,
+      "means": "A metric of this list that had too many label sets."
+    },
+    "limit": {
+      "values": [
+        "timeoutMs",
+        "maxDepth",
+        "maxAtOnce",
+        "maxSequence",
+        "maxPadLength",
+        "maxPictureLength",
+        "maxStringLength",
+        "maxValueSize",
+        "maxNesting",
+        "maxOutputSize",
+        "maxFields",
+        "maxExpressionLength",
+        "maxMappingLength",
+        "memoryMb",
+        "residentMb",
+        "other"
+      ],
+      "means": "A limit of a mapping, by its name in the configuration."
+    },
+    "reason": {
+      "values": [
+        "sender_not_allowed",
+        "no_verdict",
+        "other_server",
+        "unreadable",
+        "not_checked",
+        "ambiguous",
+        "other_domain",
+        "no_signature",
+        "odd_signature",
+        "several_senders",
+        "result_none",
+        "result_fail",
+        "result_policy",
+        "result_neutral",
+        "result_temperror",
+        "result_permerror",
+        "result_other",
+        "idle",
+        "time",
+        "memory",
+        "failed",
+        "closed",
+        "no_sender",
+        "late",
+        "slow",
+        "reading",
+        "pipelined",
+        "full",
+        "waited",
+        "closing"
+      ],
+      "means": "Why a mail was refused for its sender ([files in](connectors.md#files-in)), or why a worker of the translator ended; why a request had no place, or a connection was cut."
+    },
+    "class": {
+      "values": ["intake", "files", "console", "tools", "tests"],
+      "means": "The requests that share the places of a service: of the api, the files that come in (`intake`), those that are read (`files`) and everything else (`console`); the tools of mcp; the tests of an endpoint by the connectors."
+    },
+    "dependency": {
+      "values": ["translator", "api"],
+      "means": "What a service calls, and leaves alone while it keeps failing."
+    },
+    "as2_id": {
+      "configured": true,
+      "means": "An AS2 identifier, ours or a partner's, as the configuration has it; always with its environment."
+    },
+    "direction": {
+      "values": ["to_send", "received"],
+      "means": "A folder shared with the AS2 gateway: what it has to send, or what it received."
+    }
+  },
+  "metrics": [
+    {
+      "name": "go_goroutines",
+      "type": "gauge",
+      "help": "Goroutines of the process.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "go_heap_inuse_bytes",
+      "type": "gauge",
+      "help": "Heap in use of the process.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_acknowledgement_oldest_wait_seconds",
+      "type": "gauge",
+      "help": "Seconds since the oldest delivered outbound message still waiting for its acknowledgement was delivered, by environment; 0 when none waits.",
+      "labels": ["environment"],
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_acknowledgements_awaited",
+      "type": "gauge",
+      "help": "Delivered outbound messages that wait for an acknowledgement (CONTRL), by environment.",
+      "labels": ["environment"],
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_alert_deliveries_failed_total",
+      "type": "counter",
+      "help": "In-app alerts that the connectors could not deliver (their endpoint, mail relay or webhook refused them).",
+      "labels": [],
+      "from": ["worker"]
+    },
+    {
+      "name": "libredi_alert_sweep_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the worker last swept an environment for messages that need a person.",
+      "labels": ["environment"],
+      "from": ["worker"]
+    },
+    {
+      "name": "libredi_alerts_total",
+      "type": "counter",
+      "help": "In-app alerts handed to the connectors (sent) or that could not be (failed), by environment.",
+      "labels": ["environment", "outcome"],
+      "values": {
+        "outcome": ["sent", "failed"]
+      },
+      "from": ["worker"]
+    },
+    {
+      "name": "libredi_api_token_next_expiry_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the next API token expires, or expired in the last 7 days, among those not revoked and made for more than 30 days; 0 when none does.",
+      "labels": [],
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_as2_certificate_days_left",
+      "type": "gauge",
+      "help": "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after",
+      "labels": ["as2_id", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_configuration_errors_total",
+      "type": "counter",
+      "help": "Times the configuration of the AS2 gateway could not be read or written",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_endpoint_ready",
+      "type": "gauge",
+      "help": "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_as2_oldest_file_age_seconds",
+      "type": "gauge",
+      "help": "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)",
+      "labels": ["direction"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_backup_last_size_bytes",
+      "type": "gauge",
+      "help": "The size of the last backup of scripts/backup.sh.",
+      "labels": [],
+      "from": ["scripts/backup.sh"]
+    },
+    {
+      "name": "libredi_backup_last_success_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the last backup of scripts/backup.sh ended.",
+      "labels": [],
+      "from": ["scripts/backup.sh"]
+    },
+    {
+      "name": "libredi_backup_last_verified_timestamp_seconds",
+      "type": "gauge",
+      "help": "When scripts/verify-backup.sh last restored a backup successfully.",
+      "labels": [],
+      "from": ["scripts/verify-backup.sh"]
+    },
+    {
+      "name": "libredi_circuit_open",
+      "type": "gauge",
+      "help": "1 while the calls to a dependency that keeps failing are refused, 0 otherwise, by dependency.",
+      "labels": ["dependency"],
+      "from": ["worker", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_connector_certificate_days_left",
+      "type": "gauge",
+      "help": "Days that were left, at the last check, before the TLS certificate of an endpoint expires.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_certificate_expiry_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the TLS certificate of an endpoint expires, as the last check that reached it read.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_delivery_errors_total",
+      "type": "counter",
+      "help": "Attempts to deliver a file to an endpoint that failed.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_endpoint_disabled",
+      "type": "gauge",
+      "help": "1 for an endpoint left off: its configuration cannot be used, or its server refuses the connectors, which try it again every hour.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_endpoint_untrusted",
+      "type": "gauge",
+      "help": "1 while the host key or the certificate of an endpoint is refused.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_changing",
+      "type": "gauge",
+      "help": "Files of an endpoint whose size or time changed at every poll for an hour or more: they are not taken.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_delivered_total",
+      "type": "counter",
+      "help": "Files delivered to an endpoint.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_quarantined_total",
+      "type": "counter",
+      "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), a mail without a file to take (MAIL), or a file of the AS2 gateway that is not the one it describes (DAMAGED).",
+      "labels": ["endpoint", "environment", "code"],
+      "values": {
+        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL", "DAMAGED"]
+      },
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_received_total",
+      "type": "counter",
+      "help": "Files received from an endpoint and recorded by the intake.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_files_too_large_total",
+      "type": "counter",
+      "help": "Files over the maxFileBytes of their endpoint, left at their source.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_intake_refusals_total",
+      "type": "counter",
+      "help": "Files of an endpoint left at their source because the api refused the connectors rather than the file: their token, or what the configuration says.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_intake_turned_off_total",
+      "type": "counter",
+      "help": "Files of an endpoint left at their source because an administrator turned the endpoint or its partner off in the api.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_last_clean_poll_timestamp_seconds",
+      "type": "gauge",
+      "help": "When a poll of an endpoint last ended without any file failing; when the connectors started, until the first one.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_last_intake_refusal_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the api last refused the connectors for a file of an endpoint.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_last_poll_timestamp_seconds",
+      "type": "gauge",
+      "help": "When a poll of an endpoint last went through its whole listing, whatever became of each file; when the connectors started, until the first one.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_mails_refused_total",
+      "type": "counter",
+      "help": "Mails of a mailbox refused for their sender, by reason: not in allowedSenders, or why the receiving mail server does not vouch for it.",
+      "labels": ["endpoint", "environment", "reason"],
+      "values": {
+        "reason": [
+          "sender_not_allowed",
+          "no_sender",
+          "no_verdict",
+          "other_server",
+          "unreadable",
+          "not_checked",
+          "ambiguous",
+          "other_domain",
+          "no_signature",
+          "odd_signature",
+          "several_senders",
+          "result_none",
+          "result_fail",
+          "result_policy",
+          "result_neutral",
+          "result_temperror",
+          "result_permerror",
+          "result_other"
+        ]
+      },
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_poll_errors_total",
+      "type": "counter",
+      "help": "Polls or scans of an endpoint that failed.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_poll_interval_seconds",
+      "type": "gauge",
+      "help": "How often an endpoint is polled, as configured.",
+      "labels": ["endpoint", "environment"],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_connector_shadow_mode",
+      "type": "gauge",
+      "help": "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_dependency_failures_total",
+      "type": "counter",
+      "help": "Calls to a dependency that it failed (no answer, or an answer that says it is in trouble), by dependency.",
+      "labels": ["dependency"],
+      "from": ["worker", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_clients_at_their_pace",
+      "type": "gauge",
+      "help": "Requests without a place while their client sends the body or reads the answer.",
+      "labels": [],
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_clients_cut_total",
+      "type": "counter",
+      "help": "Connections cut, by reason: late (the answer was not over in time), slow (too many clients sent or read slowly), reading (others waited for the place of the answer) or pipelined (a second request before the first was answered).",
+      "labels": ["reason"],
+      "values": {
+        "reason": ["late", "slow", "reading", "pipelined"]
+      },
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_connections_dropped_total",
+      "type": "counter",
+      "help": "Connections closed as they came, because the server had as many as it may have.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_place_wait_seconds",
+      "type": "histogram",
+      "help": "Time requests that had to wait for a place waited, by class, when they got one.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools"]
+      },
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_http_places",
+      "type": "gauge",
+      "help": "Requests of a class that this replica handles at once, at most.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools", "tests"]
+      },
+      "from": ["api", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_places_taken",
+      "type": "gauge",
+      "help": "Requests of a class that have a place.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools", "tests"]
+      },
+      "from": ["api", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_request_duration_seconds",
+      "type": "histogram",
+      "help": "Time to answer an HTTP request, by method and route.",
+      "labels": ["method", "route"],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_requests_in_flight",
+      "type": "gauge",
+      "help": "HTTP requests being handled.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_requests_refused_total",
+      "type": "counter",
+      "help": "Requests refused for lack of a place, by class and reason (full, waited or closing).",
+      "labels": ["class", "reason"],
+      "values": {
+        "reason": ["full", "waited", "closing"]
+      },
+      "from": ["api", "mcp", "connectors"]
+    },
+    {
+      "name": "libredi_http_requests_total",
+      "type": "counter",
+      "help": "HTTP requests answered, by method, route and status.",
+      "labels": ["method", "route", "status"],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "libredi_http_requests_waiting",
+      "type": "gauge",
+      "help": "Requests of a class that wait for a place.",
+      "labels": ["class"],
+      "values": {
+        "class": ["intake", "files", "console", "tools"]
+      },
+      "from": ["api", "mcp"]
+    },
+    {
+      "name": "libredi_job_duration_seconds",
+      "type": "histogram",
+      "help": "Time to process a job, by queue and job type.",
+      "labels": ["queue", "type"],
+      "from": ["worker", "connectors"]
+    },
+    {
+      "name": "libredi_job_wait_seconds",
+      "type": "histogram",
+      "help": "Time a job waited in its queue before it was taken, by queue and job type.",
+      "labels": ["queue", "type"],
+      "from": ["worker", "connectors"]
+    },
+    {
+      "name": "libredi_jobs_total",
+      "type": "counter",
+      "help": "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (it waits for something that is down, or busy) or dead_lettered.",
+      "labels": ["queue", "type", "outcome"],
+      "values": {
+        "outcome": ["succeeded", "retried", "deferred", "dead_lettered"]
+      },
+      "from": ["worker", "connectors"]
+    },
+    {
+      "name": "libredi_message_figures_timestamp_seconds",
+      "type": "gauge",
+      "help": "When the api last counted the messages of the database for its gauges; when it started, until its first count.",
+      "labels": [],
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_message_oldest_in_progress_seconds",
+      "type": "gauge",
+      "help": "Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is.",
+      "labels": ["environment", "state"],
+      "values": {
+        "state": ["received", "parsed", "validated", "mapped"]
+      },
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_messages_failed_unhandled",
+      "type": "gauge",
+      "help": "Failed messages of the last 9 days that wait for a person, by environment: not those that were replayed, nor those whose alert was acknowledged.",
+      "labels": ["environment"],
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_messages_in_state",
+      "type": "gauge",
+      "help": "Messages in each state now, by environment and state, counted from the database by the api.",
+      "labels": ["environment", "state"],
+      "values": {
+        "state": [
+          "received",
+          "parsed",
+          "validated",
+          "mapped",
+          "delivered",
+          "acknowledged",
+          "duplicate",
+          "failed"
+        ]
+      },
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_metric_series_dropped_total",
+      "type": "counter",
+      "help": "Observations not recorded, by metric: it had too many label sets.",
+      "labels": ["metric"],
+      "from": ["api", "translator", "mcp", "worker", "connectors"]
+    },
+    {
+      "name": "libredi_partner_files_refused_total",
+      "type": "counter",
+      "help": "Files the intake refused because of what their partner may send (size, rate, daily quotas), by environment and reason; a file tried again counts again.",
+      "labels": ["environment", "code"],
+      "values": {
+        "code": [
+          "FILE_TOO_LARGE",
+          "PARTNER_RATE_REACHED",
+          "PARTNER_DAILY_FILES_REACHED",
+          "PARTNER_DAILY_BYTES_REACHED"
+        ]
+      },
+      "from": ["api"]
+    },
+    {
+      "name": "libredi_postgres_check_timestamp_seconds",
+      "type": "gauge",
+      "help": "When scripts/check-postgres.sh last ran.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_connections",
+      "type": "gauge",
+      "help": "Client connections to PostgreSQL, by state.",
+      "labels": ["state"],
+      "values": {
+        "state": [
+          "active",
+          "idle",
+          "idle in transaction",
+          "idle in transaction (aborted)",
+          "fastpath function call",
+          "disabled"
+        ]
+      },
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_connections_max",
+      "type": "gauge",
+      "help": "Connections PostgreSQL gives its clients, those of superusers apart.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_connections_used",
+      "type": "gauge",
+      "help": "Client connections to PostgreSQL.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_database_size_bytes",
+      "type": "gauge",
+      "help": "Size of each database.",
+      "labels": ["database"],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_deadlocks_total",
+      "type": "counter",
+      "help": "Deadlocks PostgreSQL broke, by database.",
+      "labels": ["database"],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_duplicate_interchanges_last_hour",
+      "type": "gauge",
+      "help": "Files of the last hour not processed: their interchanges were received already.",
+      "labels": ["environment"],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_longest_idle_in_transaction_seconds",
+      "type": "gauge",
+      "help": "How long a session has been idle in a transaction, at most.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_longest_transaction_seconds",
+      "type": "gauge",
+      "help": "How long the longest transaction of a client has run, the dump of the backup apart.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_queue_length",
+      "type": "gauge",
+      "help": "Jobs in each queue of pgmq, dead-letter queues included, whether they are ready or not.",
+      "labels": ["queue"],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_queue_oldest_message_age_seconds",
+      "type": "gauge",
+      "help": "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.",
+      "labels": ["queue"],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_replication_slots_inactive",
+      "type": "gauge",
+      "help": "Replication slots that no replica reads: each keeps every WAL file.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_up",
+      "type": "gauge",
+      "help": "1 when scripts/check-postgres.sh could query PostgreSQL.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_wal_bytes",
+      "type": "gauge",
+      "help": "Size of the write-ahead log.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_postgres_xid_age",
+      "type": "gauge",
+      "help": "Age of the oldest transaction id not frozen, in transactions: writes stop at 2 billion.",
+      "labels": [],
+      "from": ["scripts/check-postgres.sh"]
+    },
+    {
+      "name": "libredi_probe_duration_seconds",
+      "type": "gauge",
+      "help": "How long the last probe delivered took, from intake to delivery.",
+      "labels": [],
+      "from": ["scripts/probe.sh"]
+    },
+    {
+      "name": "libredi_probe_first_run_timestamp_seconds",
+      "type": "gauge",
+      "help": "When scripts/probe.sh first ran with this folder.",
+      "labels": [],
+      "from": ["scripts/probe.sh"]
+    },
+    {
+      "name": "libredi_probe_last_run_timestamp_seconds",
+      "type": "gauge",
+      "help": "When scripts/probe.sh last ran.",
+      "labels": [],
+      "from": ["scripts/probe.sh"]
+    },
+    {
+      "name": "libredi_probe_last_success_timestamp_seconds",
+      "type": "gauge",
+      "help": "When a probe was last delivered in time.",
+      "labels": [],
+      "from": ["scripts/probe.sh"]
+    },
+    {
+      "name": "libredi_probe_success",
+      "type": "gauge",
+      "help": "1 when the last probe was delivered in time, 0 otherwise.",
+      "labels": [],
+      "from": ["scripts/probe.sh"]
+    },
+    {
+      "name": "libredi_queue_depth",
+      "type": "gauge",
+      "help": "Jobs of a queue that can be taken now.",
+      "labels": ["queue"],
+      "from": ["worker", "connectors"]
+    },
+    {
+      "name": "libredi_queue_oldest_message_age_seconds",
+      "type": "gauge",
+      "help": "How long the job of a queue that has been ready the longest has waited to be taken; 0 when none is ready.",
+      "labels": ["queue"],
+      "from": ["worker", "connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_files_left",
+      "type": "gauge",
+      "help": "Files that have stayed in an in folder of the SFTP gateway for more than a day, whatever keeps them there.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_last_clean_sweep_timestamp_seconds",
+      "type": "gauge",
+      "help": "When a sweep of the SFTP gateway last ended without an error; when the connectors started, until the first one.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_last_sweep_timestamp_seconds",
+      "type": "gauge",
+      "help": "When a sweep last read the in folder of at least one user; when the connectors started, until the first one.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_oldest_waiting_seconds",
+      "type": "gauge",
+      "help": "Age of the oldest file that waits to be sent again after a failed hook call, at the last sweep; 0 when none does.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_sweep_errors_total",
+      "type": "counter",
+      "help": "Sweeps of the SFTP gateway in which a file or the folder of a user failed.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_sweep_interval_seconds",
+      "type": "gauge",
+      "help": "How often the SFTP gateway is swept, as configured.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_swept_total",
+      "type": "counter",
+      "help": "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again).",
+      "labels": ["outcome"],
+      "values": {
+        "outcome": ["recorded", "rejected", "failed"]
+      },
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_unswept_users",
+      "type": "gauge",
+      "help": "Users of the SFTP gateway the sweeper cannot look at, SFTPGo refusing it or having no in folder for them: an upload whose hook call failed stays there.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_uploads_total",
+      "type": "counter",
+      "help": "Calls of the SFTP gateway's hook, by how they ended: recorded, refused for good, unnamed (sftpGateway.endpoints does not name the user, so nothing takes its files), failed or crowded (the sweeper sends those two again), denied (the password of the rules is not the connectors'), invalid (not a call of the rules) or skipped (a name that is not a file to record).",
+      "labels": ["outcome"],
+      "values": {
+        "outcome": [
+          "recorded",
+          "refused",
+          "unnamed",
+          "failed",
+          "crowded",
+          "denied",
+          "invalid",
+          "skipped"
+        ]
+      },
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_sftp_gateway_waiting_files",
+      "type": "gauge",
+      "help": "Files of the SFTP gateway's users that wait to be sent again after a failed hook call, at the last sweep.",
+      "labels": [],
+      "from": ["connectors"]
+    },
+    {
+      "name": "libredi_storage_check_timestamp_seconds",
+      "type": "gauge",
+      "help": "When scripts/check-storage.sh last measured every volume.",
+      "labels": [],
+      "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_storage_free_bytes",
+      "type": "gauge",
+      "help": "Space left for the services on the file system of a volume of Libredi.",
+      "labels": ["volume"],
+      "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_storage_free_files",
+      "type": "gauge",
+      "help": "Files (inodes) left on the file system of a volume of Libredi.",
+      "labels": ["volume"],
+      "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_storage_used_bytes",
+      "type": "gauge",
+      "help": "Space used on the file system of a volume of Libredi.",
+      "labels": ["volume"],
+      "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_storage_used_files",
+      "type": "gauge",
+      "help": "Files (inodes) used on the file system of a volume of Libredi.",
+      "labels": ["volume"],
+      "from": ["scripts/check-storage.sh"]
+    },
+    {
+      "name": "libredi_translator_documents_waiting",
+      "type": "gauge",
+      "help": "Documents that wait for their turn.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_limits_reached_total",
+      "type": "counter",
+      "help": "Documents stopped by a limit, by the name of the limit.",
+      "labels": ["limit"],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_run_seconds",
+      "type": "histogram",
+      "help": "Time a document was in the pool of workers, whether it was mapped or not.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_wait_seconds",
+      "type": "histogram",
+      "help": "Time a document waited for its turn.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers",
+      "type": "gauge",
+      "help": "Workers of this replica, by state: busy with a document, idle, or stopping.",
+      "labels": ["state"],
+      "values": {
+        "state": ["busy", "idle", "stopping"]
+      },
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers_ended_total",
+      "type": "counter",
+      "help": "Workers that ended: idle for a while, stopped for their time or their memory, failed by themselves, or closed with the service.",
+      "labels": ["reason"],
+      "values": {
+        "reason": ["idle", "time", "memory", "failed", "closed"]
+      },
+      "from": ["translator"]
+    },
+    {
+      "name": "libredi_translator_workers_max",
+      "type": "gauge",
+      "help": "Workers this replica may run at once.",
+      "labels": [],
+      "from": ["translator"]
+    },
+    {
+      "name": "nodejs_eventloop_lag_seconds",
+      "type": "gauge",
+      "help": "99th percentile of the lag of the event loop since the previous reading of the metrics: each reading starts a new window, so only one scraper should read them.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "nodejs_heap_used_bytes",
+      "type": "gauge",
+      "help": "Heap in use of the process.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "process_cpu_seconds_total",
+      "type": "counter",
+      "help": "CPU time of the process, user and system, in seconds.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker", "connectors"]
+    },
+    {
+      "name": "process_resident_memory_bytes",
+      "type": "gauge",
+      "help": "Resident memory of the process.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker", "connectors"]
+    },
+    {
+      "name": "process_uptime_seconds",
+      "type": "gauge",
+      "help": "Seconds since the process started.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker", "connectors"]
+    },
+    {
+      "name": "tracing_spans_dropped_total",
+      "type": "counter",
+      "help": "Spans lost: the queue was full, or the collector did not take them.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    },
+    {
+      "name": "tracing_spans_exported_total",
+      "type": "counter",
+      "help": "Spans sent to the trace collector.",
+      "labels": [],
+      "from": ["api", "translator", "mcp", "worker"]
+    }
+  ],
+  "external": [
+    {
+      "name": "up",
+      "labels": ["job", "instance", "service"],
+      "from": "Prometheus, for each target it scrapes"
+    },
+    {
+      "name": "ALERTS",
+      "labels": [
+        "alertname",
+        "alertstate",
+        "severity",
+        "environment",
+        "endpoint",
+        "queue",
+        "volume"
+      ],
+      "from": "Prometheus: the alerts that fire or are about to"
+    },
+    {
+      "name": "prometheus_rule_evaluation_failures_total",
+      "labels": ["rule_group"],
+      "from": "Prometheus itself (job prometheus)"
+    },
+    {
+      "name": "alertmanager_notifications_failed_total",
+      "labels": ["integration", "reason"],
+      "from": "Alertmanager itself (job alertmanager)"
+    },
+    {
+      "name": "node_filesystem_avail_bytes",
+      "labels": ["fstype", "mountpoint", "device"],
+      "from": "A node_exporter of your own that reads the disks: that of compose.monitoring.yaml does not"
+    },
+    {
+      "name": "node_filesystem_size_bytes",
+      "labels": ["fstype", "mountpoint", "device"],
+      "from": "The same"
+    }
+  ]
+}

@@ -63,16 +63,20 @@ export {
   Histogram,
   type Labels,
   METRICS_CONTENT_TYPE,
+  type MetricDescription,
   Registry,
   registerProcessMetrics,
 } from "./metrics.ts";
 export {
+  countFromZero,
   createMetricsServer,
   type HttpObservation,
   instrumentServer,
+  nameRoute,
   type Observability,
   observeRequest,
   readMetricsPort,
+  registerServiceMetrics,
   startObservability,
   tracerFromEnv,
 } from "./observe.ts";

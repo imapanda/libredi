@@ -230,17 +230,11 @@ replica that dies is no longer among them, and the calls it had are sent again. 
 full or stopping says so with a 503, and the call goes back to the queue of the worker service.
 Nothing is shared between replicas but the archive.
 
-**What it says of itself**, with `METRICS_PORT` set ([observability](observability.md#metrics)):
-
-| Metric | Type | Labels | Meaning |
-| --- | --- | --- | --- |
-| `libredi_translator_workers` | gauge | `state` | Workers: `busy`, `idle`, `stopping` |
-| `libredi_translator_workers_max` | gauge | | Workers it may run at once |
-| `libredi_translator_documents_waiting` | gauge | | Documents that wait for their turn. Above 0 for long: add replicas |
-| `libredi_translator_wait_seconds` | histogram | | How long documents waited for their turn, those that did not get it included |
-| `libredi_translator_run_seconds` | histogram | | How long documents were in a worker |
-| `libredi_translator_limits_reached_total` | counter | `limit` | Documents stopped by a limit, by its name. Any: look at the mapping of the message that failed |
-| `libredi_translator_workers_ended_total` | counter | `reason` | `idle`, `time` and `memory` (stopped for a document), `failed` (ended by itself, or could not start: `a worker failed` in the log says how), `closed` |
+**What it says of itself**, with `METRICS_PORT` set: its workers, the documents that wait for their
+turn, how long they wait and take, and the limits that documents reach
+([metrics](metrics.md#the-translator)). Documents that wait for long: add replicas. A limit that is
+reached: look at the mapping of the message that failed. A worker that ended by itself (`failed`), or
+could not start: `a worker failed` in the log says how.
 
 The calls refused are the `503` of `libredi_http_requests_total{route="/v1/mappings/run"}`.
 

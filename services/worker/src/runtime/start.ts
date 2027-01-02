@@ -227,9 +227,10 @@ export async function startWorker(
       .then((removed) => {
         if (removed > 0) log({ level: "info", msg: "removed leftovers of the archive", removed });
       })
-      .catch((error: unknown) =>
-        log({ level: "warn", msg: "cannot clean the archive's tmp/", error: String(error) }),
-      );
+      .catch((error: unknown) => {
+        log({ level: "warn", msg: "cannot clean the archive's tmp/", ...errorFields(error) });
+        log({ level: "debug", msg: "cannot clean the archive's tmp/", ...errorDetails(error) });
+      });
   void removeLeftovers();
   const cleaning = setInterval(removeLeftovers, 3_600_000);
   cleaning.unref();

@@ -222,8 +222,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	s := &Service{log: log, senders: map[string]sender{}, archive: &archive.Filesystem{Root: cfg.ArchiveDir, MaxSize: largest}, now: time.Now,
 		metrics: newServiceMetrics(opt.Metrics, endpoints), shadow: opt.Shadow}
 	if opt.Metrics != nil {
-		opt.Metrics.Gauge("libredi_connector_shadow_mode", "1 in shadow mode: every delivery goes to the shadow folder, none to its endpoint").
-			Set(map[bool]float64{true: 1}[s.shadow != ""])
+		s.metrics.shadowMode.Set(map[bool]float64{true: 1}[s.shadow != ""])
 	}
 	owner := cfg.ReplicaID
 	if owner == "" {
@@ -468,7 +467,8 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 			return nil
 		}
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.received })
-		log.Info("file received", "size", f.size)
+		// The id of the message the file became: what follows it from here to its delivery.
+		log.Info("file received", "size", f.size, "messageId", recorded.MessageID)
 		log.Debug("file received", "remoteName", f.remoteName, "archiveSha256", string(f.ref))
 		return nil
 	}

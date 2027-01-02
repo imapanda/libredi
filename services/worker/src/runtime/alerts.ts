@@ -494,7 +494,7 @@ export interface AlertSweepOptions {
  * infra/observability read them, so that a sweep that stopped, or alerts that do not leave, reach
  * the operator through Alertmanager.
  */
-function alertMetrics(registry: Registry = defaultRegistry) {
+export function alertMetrics(registry: Registry = defaultRegistry) {
   const metrics = {
     swept: registry.gauge(
       "libredi_alert_sweep_timestamp_seconds",
