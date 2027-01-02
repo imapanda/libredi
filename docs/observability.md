@@ -90,8 +90,8 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried`, `deferred` (it waits for something that is down, or busy, and spends no attempt) or `dead_lettered` (a failure on the last attempt) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
-| `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | Age of the oldest message waiting: a queue that is not drained |
+| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job that has been ready the longest has waited to be taken: a queue that is not drained. A job between two tries is not ready |
 | `libredi_circuit_open` | gauge | `dependency` | 1 while a dependency that keeps failing is left alone: its calls fail at once ([failure modes](failure-modes.md)) |
 | `libredi_dependency_failures_total` | counter | `dependency` | Calls that a dependency failed: no answer, or an answer that says it is in trouble |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
