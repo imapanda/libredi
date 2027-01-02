@@ -49,9 +49,9 @@ of Libredi ([install](install.md)). Then:
 
 The gateway needs 1.5 GiB of memory. With the overlay, the proxy gives every request 15 minutes to
 arrive instead of 30 seconds, as a large file over a slow line takes minutes. Clients that are slow
-on purpose can then keep connections open for longer, on the whole address:
-`LIBREDI_PROXY_BODY_TIMEOUT` sets another limit, and the limit of requests per client address still
-holds ([threat model](threat-model.md)).
+on purpose can then keep their connections open for longer, on the whole address, within the limits of
+connections and of requests per client address ([before exposing the
+stack](operations.md#before-exposing-the-stack)). `LIBREDI_PROXY_BODY_TIMEOUT` sets another limit.
 
 Partners reach two paths of your address, and nothing else of AS2: `/as2` for messages, and
 `/as2/receipts` for the receipts that come later.
