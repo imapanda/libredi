@@ -230,7 +230,7 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
+  connectors' archive. For a remote server, set `maxFileBytes` of its entry in the connectors'
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in
@@ -621,13 +621,15 @@ segment and what to do (#335); the codes and what to do are in
    format, envelope and endpoints) is the flow as it is when the replay runs. A message that is not
    a replay runs the versions its flow chains when each step runs.
 
-A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no flow, a mapping
-version missing, no ERP format or destination endpoint, a draft in production. The message says
-which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
-the job would find the same flow. When it says **the message has no flow** (none handled its file
-when it came in), a replay is refused (422, [#680](https://github.com/imapanda/libredi/issues/680))
-and the same bytes sent again are a `duplicate`: once the flow is there, ask for the file again
-under a new interchange reference.
+A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run, and says why: no flow,
+a mapping version missing, no ERP format or destination endpoint, a partner's rule that is not
+valid, a draft in production. Fix the flow (import it again in test, then promote it), then replay
+the message: retrying the job would find the same flow. When the worker has **no registry of the
+directory** of the messages, the flow is right: build the registry
+([install](install.md#first-partner-over-sftp), step 6), restart the worker, then replay. When it
+says **the message has no flow** (none handled its file when it came in), a replay is refused (422,
+[#680](https://github.com/imapanda/libredi/issues/680)) and the same bytes sent again are a
+`duplicate`: once the flow is there, ask for the file again under a new interchange reference.
 
 ## Interchanges received again
 
