@@ -52,13 +52,14 @@ export class SimTranslator implements Translator {
     return [...this.stopsOn].find(([mark]) => text.includes(mark))?.[1];
   }
 
-  runMapping(mapping: Mapping, inputSha256: string): Promise<string> {
+  runMapping(mapping: Mapping, inputSha256: string, signal?: AbortSignal): Promise<string> {
     if (this.#stop(inputSha256) === "end") {
       this.#simulation.count("workers ended by a document");
       this.#simulation.current.kill();
       return new Promise(() => {});
     }
-    return this.#simulation.call({
+    if (signal?.aborted === true) return Promise.reject(signal.reason);
+    const answer = this.#simulation.call({
       to: "translator",
       what: "run",
       faults: ["crash", "crash-after", "lost-call", "lost-answer", "slow", "pause"],
@@ -80,6 +81,13 @@ export class SimTranslator implements Translator {
           throw new MappingFailed(error.code, error.field, error.message);
         }
       },
+    });
+    if (signal === undefined) return answer;
+    // The worker stops waiting; the translator, which does not know, goes on.
+    return new Promise((resolve, reject) => {
+      const stop = () => reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+      answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     });
   }
 }

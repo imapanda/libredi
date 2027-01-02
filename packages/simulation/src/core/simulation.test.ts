@@ -117,13 +117,19 @@ describe("the scheduler", () => {
         simulation.after(100, () => stop.abort());
         seen.push(await sleep(5_000, undefined, { signal: stop.signal }).catch((e) => e.name));
         seen.push(simulation.now);
+        const limit = AbortSignal.timeout(400);
+        const from = performance.now();
+        seen.push(await sleep(5_000, undefined, { signal: limit }).catch((e) => e.name));
+        seen.push(performance.now() - from, limit.reason.name);
         await forever;
       });
     });
-    expect(seen).toEqual(["slept", 2_500, 1_000, 2_500, "AbortError", 2_600]);
+    const before = ["slept", 2_500, 1_000, 2_500, "AbortError", 2_600];
+    expect(seen).toEqual([...before, "AbortError", 400, "TimeoutError"]);
     // Out of a run, Node.js's own.
     expect(inflateRawSync(await pack(Buffer.from("out"))).toString()).toBe("out");
     expect(await sleep(1, "real")).toBe("real");
+    expect(AbortSignal.timeout(60_000).aborted).toBe(false);
   });
 
   it("stops an interval that is cleared, and one whose process is dead", async () => {
