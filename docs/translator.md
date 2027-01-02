@@ -25,6 +25,10 @@ curl -s -X POST http://translator:8080/v1/mappings/run \
 # {"output":{"sha256":"184cbf75a2f1abb0caa61a4826725e4e7a4a267e0399aed59fbdd0226e953870","size":18}}
 ```
 
+For a mapping whose `flow` says it gives a canonical document, the answer also names the schema the
+output was checked against (`"canonical": {"documentType": "invoice", "schemaVersion": 1}`). The
+worker takes no canonical document without it.
+
 The call is **idempotent**: the output is named by its content, so repeating a call stores nothing
 new and answers the same reference. A caller that gets no answer, or a 503, sends it again, to any
 replica. The mapping runs in a worker process of the replica's pool, with a time limit and a memory
@@ -37,6 +41,7 @@ limit, and cannot reach the network, the clock or the file system.
 | 404 | `archive-object-not-found` | The archive has no file with that SHA-256 | No, unless the file is still being written |
 | 405, 413, 415 | `method-not-allowed`, `payload-too-large`, `unsupported-media-type` | Not POST, more than 1 MiB, not `application/json` | No |
 | 422 | `mapping-failed` | The mapping failed on this document: `code`, `field`, `position` say how (see `@libredi/mapping`), and `limit` which limit it reached, if it did | No: same answer every time |
+| 422 | `mapping-failed`, `code` `CANONICAL_INVALID` | The mapping ran, and what it gave is not the valid canonical document its `flow` names: `field` is the place, `detail` the rule and the schema ([canonical documents](../contracts/canonical/README.md#where-a-document-is-checked)) | No |
 | 422 | `input-not-json`, `input-too-large` | The input is not a UTF-8 JSON document, or is larger than the replica reads | No |
 | 500 | `archive-corrupted`, `internal-error` | A file of the archive does not match its name, or a bug | Another replica will not help |
 | 503 | `overloaded`, `worker-failed`, `archive-unavailable`, `archive-not-configured` | Not now: `Retry-After` says when | Yes, on another replica if there is one |
@@ -202,15 +207,15 @@ callers that leave and a wait that is too long.
 A change is in the log: `not ready`, with the check and why, then `ready again`.
 
 Whoever chooses between replicas reads `/readyz`: on Kubernetes it is the readiness probe, and
-`/healthz` the liveness probe. The health check of the container is `/healthz`, as for the other
-services: Compose chooses nothing by it, and a volume that is gone is not mended by another
-container.
+`/healthz` the liveness probe. The health check of the container asks `/readyz`, as for the other
+services ([stopping and starting](operations.md#stopping-and-starting)): `docker compose ps` then
+says that a replica has lost its volume. Nothing restarts it for that, and nothing should.
 
 **Stopping** (`SIGTERM`): `/readyz` turns to 503; the calls that wait for their turn, and the new
 ones, get a 503 at once, for another replica; the documents that have a place are mapped and
 answered, each answer closing its connection; then the workers are stopped and the service exits
-with 0. It takes as long as those documents, a few milliseconds most often. What is not over after 8
-s is cut, well before the 20 s of `stop_grace_period`.
+with 0. It takes as long as those documents, a few milliseconds most often. What is not over after 12
+s is answered 503 and cut, well before the 20 s of `stop_grace_period`.
 
 **Dying** in the middle of a document leaves nothing to repair. The output is written under the name
 of its content, whole or not at all; the worker service sees its connection end and sends the

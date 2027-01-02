@@ -157,6 +157,7 @@ main.login {
 form {
   display: grid;
   gap: var(--space-2);
+  max-width: 48rem;
   margin-block: var(--space-3);
 }
 
@@ -185,9 +186,90 @@ button {
   border-color: var(--color-accent);
 }
 
+/* As high as an input, so that their labels are on one line side by side. */
+select {
+  min-height: 2.125rem;
+}
+
+/* A label before its control, on one line. */
+p > label + input,
+p > label + select {
+  margin-inline-start: var(--space-2);
+}
+
+/* What goes with the action of a form (cancel, add, clear), and the actions of each line of a
+ * list: drawn in outline, so that the one action of the page stands out. */
+td button {
+  background: var(--color-bg);
+  color: var(--color-accent);
+}
+
+/* A button is as wide as its words, not as the form. */
+form > button,
+fieldset > button {
+  justify-self: start;
+}
+
+/* The action of a page does not touch the list under it, nor another action. */
+section > button {
+  margin-block: var(--space-2);
+}
+
+button.secondary {
+  background: var(--color-bg);
+  color: var(--color-accent);
+}
+
 button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+/* It may have the focus, whose outline an opacity would make too faint (3:1, WCAG 1.4.11). */
+button[aria-disabled="true"] {
+  background: var(--color-muted);
+  border-color: var(--color-muted);
+  color: var(--color-bg);
+  cursor: not-allowed;
+}
+
+.login form > button {
+  justify-self: stretch;
+}
+
+/* Filters side by side, each label above its control, as many as the width takes. */
+.filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: end;
+  max-width: none;
+}
+
+.filters h2 {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.list-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-block: var(--space-3);
+}
+
+.list-filter input {
+  flex: 0 1 20rem;
+}
+
+.list-filter p {
+  margin: 0;
+}
+
+.cell-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
 }
 
 [role="alert"] {
@@ -241,9 +323,16 @@ h2:focus-visible {
   align-items: end;
 }
 
-.row label {
+.row label,
+.field {
   display: grid;
   gap: var(--space-1);
+}
+
+/* A long choice, such as the name of a token, is cut, and does not go over its neighbour. */
+.field {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 
 fieldset {
@@ -278,11 +367,17 @@ ol.plain {
 
 .details {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: var(--space-1) var(--space-3);
 }
 
+.details code {
+  overflow-wrap: anywhere;
+}
+
 .details dd {
+  /* Under one another when a name has several values. */
+  grid-column: 2;
   margin: 0;
 }
 
@@ -428,12 +523,27 @@ tr.changed td {
   overflow-x: auto;
 }
 
-.count {
+th.count,
+td.count {
   text-align: right;
+}
+
+.count {
   font-variant-numeric: tabular-nums;
 }
 
 .count.failed {
   color: var(--color-danger);
   font-weight: 600;
+}
+
+/* The review before a promotion: a long value wraps, so that both sides are on the screen. */
+.facts code,
+.compare code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+table.compare td {
+  min-width: 6ch;
 }

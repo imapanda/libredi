@@ -109,8 +109,21 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		}
 	}
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(port))
-	return func(ctx context.Context) (Session, error) {
+	return func(ctx context.Context) (session Session, err error) {
 		s := &ftpSession{}
+		// The library knows no context: a server that sends a byte now and then is never idle, and
+		// would hold the login for ever. It has twice the idle timeout in all (a greeting held back by
+		// a lookup of the client's name, then the exchanges), and less when ctx ends before.
+		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
+		defer func() {
+			if !stop() { // ctx ended: the session is closed, or about to be, also after the login
+				session, err = nil, errors.Join(ctx.Err(), err)
+			}
+			if session == nil {
+				_ = s.Close() // refused, out of time, or stopped by a bug: nobody else has it
+			}
+		}()
+		loginBy := time.Now().Add(2 * timeout)
 		// Every connection, control and data, goes through dialIdle: reads and writes have
 		// an idle timeout, and Close can shut them all at once. With a dial function, the
 		// library leaves TLS to it, except for the AUTH TLS upgrade of the control
@@ -132,6 +145,7 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			switch {
 			case first:
 				conn.Allow(replies.Reply)
+				conn.until.Store(loginBy.UnixNano())
 			case s.listing.Load():
 				conn.Allow(replies.ListingHard)
 			}
@@ -150,12 +164,8 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 		} else if c.TLS == FTPImplicitTLS {
 			options = append(options, ftp.DialWithTLS(tlsConfig))
 		}
-		// The greeting and the login end with ctx too: the caller has no session to close yet.
-		stop := context.AfterFunc(ctx, func() { _ = s.Close() })
-		defer stop()
 		conn, err := ftp.Dial(addr, options...)
 		if err != nil {
-			_ = s.Close()
 			return nil, err
 		}
 		s.c = conn
@@ -163,6 +173,7 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			_ = s.Close()
 			return nil, err
 		}
+		s.control().until.Store(0) // logged in: only its silences are limited from now on
 		return s, nil
 	}, nil
 }
@@ -223,7 +234,7 @@ func (s *ftpSession) stamp(p string) (int64, time.Time, error) {
 }
 
 // control is the control connection, nil before it is open.
-func (s *ftpSession) control() net.Conn {
+func (s *ftpSession) control() *idleConn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.conns) == 0 {

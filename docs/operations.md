@@ -246,8 +246,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
-  configuration too: a larger file is then not even downloaded.
+  connectors' archive. Not over AS2, whose [limit](as2-gateway.md#limits) is one for all. For a remote
+  server, set the endpoint's `maxSize` in the connectors' configuration too: a larger file is then not
+  even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
   SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
@@ -264,9 +265,11 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   reason a minute, so that a partner at its limit does not fill them. The codes are
   `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
   `PARTNER_DAILY_BYTES_REACHED`.
-- The counts come from the messages recorded, by the time the database recorded them (migration
-  0027), whatever time a connector gives, on an index of the partner's own. On the day of the
-  upgrade to it, the files recorded before the upgrade are not counted. The files of one
+- The counts come from the messages recorded, by the time the database recorded them, whatever time
+  a connector gives. The database keeps what each partner sent today in a row of
+  `api.partner_days`, so that a file costs the same whether it is the first of its day or the
+  twenty-thousandth. On the day of the upgrade that adds it, the files recorded before the upgrade
+  are not counted. The files of one
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
@@ -365,6 +368,38 @@ from the SFTP gateway.
   slow work at once takes the places of the others, within its requests a minute: revoke it
   ([API tokens](#api-tokens)).
 
+### When a call to the api fails
+
+What the clients of Libredi do, and what yours should do, an ERP that sends its files to
+`POST /messages` for example. The console, the MCP server and the command line share one client
+(`packages/api-client`); the connectors follow the same rules
+(`services/connectors/internal/intake`).
+
+| The call ended with | Was anything done? | Make it again? |
+| --- | --- | --- |
+| 503 with the code `OVERLOADED`, `SHUTTING_DOWN` or `PARTNER_BUSY`, or 429 with `Retry-After` | No | Yes, whatever the call, no sooner than `Retry-After` |
+| No connection, a connection cut, 502, any other 503 | Perhaps | Only a read, or a call with its `Idempotency-Key`: the same key, and nothing is done twice |
+| No answer in time, 504, 503 with the code `ROUTE_TIMEOUT` | Perhaps, and it may still be running | No: look at what became of it, or send it later with the same `Idempotency-Key` |
+| Any other 4xx, 500 | What the answer says | No: the answer would be the same |
+
+- **A few times, and not together.** The clients of Libredi make a call three times at most, wait up
+  to 250 ms, then up to 500 ms, at random, on top of `Retry-After`, and give up when the api asks for
+  more than 5 seconds. That covers a replica that restarts; a longer outage is for whoever called: the
+  connectors keep the file for the next poll, the console reads the page again every 15 seconds.
+- **One limit for the whole call**, whatever the number of times: 10 seconds, 35 for a tool of the
+  MCP server, 60 in the connectors, and more for the few calls of the console that run a check.
+- **An `Idempotency-Key` costs nothing**: the client chooses one when the operation takes it and the
+  caller gave none. Choose yours from what you send (the number of the order, not the time), so that
+  a program that restarts sends the same one.
+- **Compare the code, not the words.** `code` in the problem document is stable; `detail` is for a
+  person.
+- **An api that keeps failing is left alone**: after 10 failures in a row (a call made three times
+  counts for three), the MCP server and the connectors stop calling it for 5 seconds, then twice as
+  long each time, a minute at most, and try one call to see whether it is back. Meanwhile an
+  assistant is told when to come back, and the files stay where they are.
+  `libredi_circuit_open{dependency="api"}` is 1, and the log says `the api keeps failing`, then `the
+  api answers again`. Nothing is to be done but to repair the api.
+
 ### Limits and several replicas
 
 Some limits are counted in PostgreSQL, and hold whatever the number of replicas. The others are
@@ -395,10 +430,12 @@ docker compose logs --since 1h api                  # the last hour of one servi
 docker compose logs -f worker connectors            # follow several
 ```
 
-- **`healthz`** says the process answers; **`readyz`** says it can work (its database ran a
-  statement for it within 2 seconds). The proxy routes only `/api`, `/mcp` and the console: the
-  other services are checked by Compose itself, which runs each one's health check
-  (`docker compose ps`).
+- **`healthz`** says the process answers; **`readyz`** says it can work: it has started, it is not
+  stopping, and what it needs answers (the api, the worker and the connectors: a statement on their
+  own connections to the database; the translator: its archive folder and its workers). Every
+  service has both, and the health check of its container asks the second: a service that
+  `docker compose ps` calls healthy can do its work. The proxy routes only `/api`, `/mcp` and the
+  console: the others are seen through `docker compose ps`.
 - **Logs are JSON lines**, one per event, with `level`, `msg` and `service`, and a request id on
   every request. Errors are at `level: "error"`. To find the lines of one request or message:
 
@@ -418,6 +455,45 @@ docker compose logs -f worker connectors            # follow several
   `messageId` and the trace id (`traceparent`) that follows it across services, so one `grep`
   gives the whole path of a message.
 - A service that stays `unhealthy`: [troubleshooting](troubleshooting.md#the-compose-stack).
+
+## Stopping and starting
+
+On `main` since #895. Restarting a service, or the whole stack, loses nothing, and does nothing
+twice but for one case, which its receiver can tell (below). `docker compose restart worker`,
+`docker compose up -d` after a change, `docker compose stop` and a reboot all send `SIGTERM`, and
+each service then:
+
+1. says it is not ready, accepts no connection and takes no more work;
+2. ends what it has in hand, for 12 seconds at most: the requests it is answering, a file it is
+   receiving, the jobs it has begun. The jobs it had read and not begun go back to their queue;
+3. hands back what is not over: a job is undone and goes back at once, for another replica or for
+   the next start, without counting as an attempt; a request gets a 503 with the code `INTERRUPTED`.
+   **A delivery whose file has left** (the request of a webhook, the end of a mail, the rename on a
+   server) has 4 seconds more to hear from its destination;
+4. closes its connections and exits with 0, within 18 seconds. Docker kills a service after 20
+   (`stop_grace_period`): what it had in hand then comes back when its lease ends, a minute at most.
+
+**When the destination has not answered by then**, nobody knows whether it has the file, and what
+follows depends on whether it can tell a file it had already:
+
+- **a webhook** is called again, with the same `Idempotency-Key`: a receiver that may take more than
+  a few seconds has to check that key, and answer 200 to one it has had, or it takes the file twice;
+- **a file on a server** is looked for under its name, and not sent again when it is there;
+- **a mail** is not sent again: its message fails with the code `UNCONFIRMED`, for a person to ask the
+  recipient ([mails](connectors.md#files-out)).
+
+An exit code other than 0 is a failure, never a slow stop: `docker compose ps -a` shows it, and the
+last lines of the log say why.
+
+**Starting**, the api, the worker and the connectors wait for their database rather than being
+restarted in a loop: `waiting for the database to start` in the log, every 30 seconds, for 5 minutes.
+A wrong password is said at once. The order in which the containers start does not matter.
+
+**Without an interruption**: with two replicas of a service
+(`docker compose up -d --scale api=2 --scale worker=2`), restart them one at a time
+(`docker restart -t 20 libredi-api-1`, wait until `docker compose ps` says it is healthy, then the
+second): the proxy sends the requests to the one that answers. With one replica, requests wait or
+fail for the few seconds of its restart; files wait where they are, and are taken after it.
 
 ## Dashboards and alerts
 
@@ -642,10 +718,29 @@ and how many times it was tried. Its `id` is a string, in the connectors (Go) as
 (TypeScript), as #312 decides. The connectors write `connectors_deliver_dlq`, and the worker
 `messages_dlq`, `worker_events_dlq` and `worker_schedules_dlq` (migrations `0011` and `0016`).
 
-**Inspect** the letters (the table of a pgmq queue is `pgmq.q_<queue>`):
+**See what there is**, however many: how many letters, whose they are, the kind of their error,
+and what can be done with them.
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id;"
+scripts/dead-letters.sh list connectors_deliver
+```
+
+| `fate` | The letter | What to do |
+| --- | --- | --- |
+| `waits` | Its job was not done. A CONTRL for a partner waits whatever became of the message it answers | Fix the cause, then `send` |
+| `alert` | An alert that was not sent | Nothing: the worker sends it again by itself while its incident lasts |
+| `unsure` | A mail whose server did not say whether it took it (`UNCONFIRMED`) | Ask its recipient. If it did not come, send that letter: `send connectors_deliver --letter <msg_id> --yes`. If it did, remove it: `purge connectors_deliver --letter <msg_id> --yes` |
+| `replay` | A step of the worker whose message is `failed` | [Replay the message](#a-letter-of-the-workers-pipeline-messages_dlq) |
+| `replayed` | Its message was replayed since, or the same file by another replay | Nothing: sending it too would deliver the file twice |
+| `done` | Its message was delivered or acknowledged, or refused by the partner (`CONTRL_REJECTED`), who has the file then; or it is a duplicate, or past its retention | Nothing |
+| `scheduled` | A sweep of the alerts or of the retention | Nothing to send: the next one does its work. Why it failed is in its reason |
+| `unreadable` | It names no message | Find who sent it, below |
+
+**Read one** whole, with the text of its error, which can quote the partner's file (the table of a
+pgmq queue is `pgmq.q_<queue>`):
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT msg_id, enqueued_at, message->>'reason' AS reason, message->>'attempts' AS attempts FROM pgmq.q_connectors_deliver_dlq ORDER BY msg_id LIMIT 20;"
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT jsonb_pretty(message) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42;"
 ```
 
@@ -677,31 +772,43 @@ goes to `failed` with the code `INVALID_JOB`.
 > ERP would receive the file twice. Replay only to run the message again with other mapping
 > versions ([below](#a-failed-message-and-replay)).
 
-The state of the message of a letter:
+**Send them again**, one first to see that the cause is fixed, then the rest:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
+scripts/dead-letters.sh send connectors_deliver --limit 1 --yes
+scripts/dead-letters.sh send connectors_deliver --group production/erp-orders --per-minute 600 --yes
 ```
 
-**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
-partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
-below does it, alone.
+- Only the letters that wait go: never one whose message was delivered or replayed since. A mail that
+  may have arrived, or an alert, goes only when you name its letter.
+- The CONTRL of a message received goes the same way, whatever the state of its message, which does
+  not wait for it: never replay the message for it, since a replay answers the partner nothing more
+  (#606). The name of its file ends in `.contrl.edi`. The history of the message then says that it is
+  on its way, and its alert ends. The api sends one again too
+  (`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684).
+- They go by thousands, each thousand in one transaction: a letter is either back in the queue or
+  still dead, and a command that was stopped can be run again.
+- Their attempts are counted from 1 again. The endpoints are served in turn, so 100,000 deliveries
+  for one do not hold back the others. `--per-minute` spares a server that has just come back; each
+  run counts from its own start, so two at once send twice as fast.
+- It takes the letters there are when it starts, not those that fail again meanwhile.
+- Without `--yes`, it shows which would go and changes nothing.
+- Do not replay a message whose letter you sent again: nothing can tell that the file is on its way.
 
-**Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
-moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
-each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
-`connectors_deliver` are the connectors' (since #558, the worker only sends to that queue): for a
-letter of the connectors, the same in SQL as the owner, in one transaction:
+**Remove those nobody needs**, by their age in days:
 
 ```bash
-docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', message->'message', headers) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
+scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 ```
 
-The CONTRL of a message received is delivered the same way, whatever the state of its message, which
-does not wait for it: never replay the message for it, since a replay answers the partner nothing
-more (#606). The api sends its letter again
-(`POST /environments/{environment}/messages/{id}/acknowledgements/{sha256}/resend`, #684): no SQL is
-needed. The name of its file ends in `.contrl.edi`.
+It removes what is `replayed`, `done`, `scheduled`, `alert` or `unreadable`: look at what it shows
+without `--yes`, as an alert that was never sent is among them. It never removes a letter whose job
+is still to be done, or may be (`unsure`), nor one that keeps the error of a message that is still
+`failed`. One that you settled with the partner, and that nobody is to send, goes by its name:
+`purge connectors_deliver --letter <msg_id> --yes`. Nothing removes dead letters by itself.
+
+The audit log has an entry for each batch sent or removed (`dead-letters.send`,
+`dead-letters.purge`): the queue, how many letters, the first and the last, and the database role.
 
 What a delivery sent twice does depends on the endpoint:
 
@@ -733,6 +840,25 @@ refused:
 docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('connectors_deliver', jsonb_set(message->'message', '{payload,fileName}', '\"12-again.contrl.edi\"')) FROM pgmq.q_connectors_deliver_dlq WHERE msg_id = 42; SELECT pgmq.delete('connectors_deliver_dlq', 42::bigint); COMMIT;"
 ```
 
+### A letter of the results (`worker_events_dlq`)
+
+The result of a delivery is tried for three days, every 5 minutes at most, so that a database that
+could not write for a night (a full disk) needs nobody. One is given up at once when its message is
+not known, or when it is not valid. Its message stays `mapped`, though the connectors delivered its
+file, or gave it up: nothing else says so. **Once the cause is fixed, send the letters back**, which
+is always safe, as a result recorded twice changes nothing:
+
+```bash
+scripts/dead-letters.sh send worker_events --yes
+```
+
+The result of a CONTRL stays when its message was delivered meanwhile, as its `fate` is then `done`.
+Send that one (here the letter 42) by hand, as the owner:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -v ON_ERROR_STOP=1 -c "BEGIN; SELECT pgmq.send('worker_events', message->'message') FROM pgmq.q_worker_events_dlq WHERE msg_id = 42; SELECT pgmq.delete('worker_events_dlq', 42::bigint); COMMIT;"
+```
+
 ### A letter of the worker's pipeline (`messages_dlq`)
 
 A pipeline job (reading, mapping, writing the ERP files) that fails is tried again for about 50
@@ -762,8 +888,9 @@ once from *Messages* (state `failed`, select, *Replay*), with **the versions its
 which the console proposes by default; or `POST /environments/{environment}/messages/{id}/replay`
 with no `mappings` and an `Idempotency-Key` (required: a client that retries gets the same
 replay back). Do not move its letter back to `messages`: the message is `failed` now, and a
-step starts only from the state it expects, so the job would do nothing. Its letters stay as a
-record; empty the queue once read: `SELECT pgmq.purge_queue('messages_dlq');`.
+step starts only from the state it expects, so the job would do nothing. Its letter stays as a
+record, and `scripts/dead-letters.sh purge messages --older-than 90 --yes` removes it once the
+message is replayed.
 
 An ERP file that the ERP format cannot write from what the mappings gave (a value it requires is
 missing from the partner's document) fails the message with `ERP_FILE_NOT_WRITTEN` and the
@@ -905,6 +1032,79 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 - **The private key is lost**: the backups made with it cannot be opened. Make a new key pair at
   once, put the new public key in the recipients file, and take a backup.
 
+## The check of the archive
+
+The database says which files it refers to; the archive holds them. `scripts/check-archive.sh`
+checks one against the other, on the running stack, and changes neither:
+
+```bash
+scripts/check-archive.sh
+```
+
+It looks for every file the database refers to, compares its size, and counts the files that nothing
+refers to, in little memory and without a long transaction. Run it after a restore, after a move of
+the archive, and after any trouble with its volume, as the user that runs the stack; one at a time.
+It reads the list of the files from the database and looks at each one on the disk, as a backup
+does.
+
+With `--read`, it reads every file too and checks its bytes, at 20 MiB a second at most (`--rate`):
+the only way to find a file that the disk damaged before someone needs it. `--part 3/30` takes a
+thirtieth of the archive, so that a month of nights reads all of it:
+
+```cron
+30 3 * * * cd /srv/libredi && scripts/check-archive.sh --metrics /var/lib/node_exporter/textfile --read --part $(( $(date +\%s) / 86400 \% 30 + 1 ))/30 >/var/log/libredi-archive-check.log 2>&1 || logger -p user.err -t libredi "the check of the archive failed: see /var/log/libredi-archive-check.log"
+```
+
+With `--metrics`, each part leaves its result to Prometheus, and three alerts read it
+([runbook](runbook.md#the-archive)): `LibrediArchiveNotSound` tells of files that are missing, damaged
+or unreadable until their part is checked again, `LibrediArchiveCheckStopped` of a check that did not
+go to its end, and `LibrediArchiveNotChecked` of a part that its night forgot. They need a first
+result: run the line once by hand. Without Prometheus, leave `--metrics` out: the exit code and the
+log say the same.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it, five at most. Also when the check then stopped: it says so |
+| 2 | The check could not be made to its end, and found nothing wrong before: the archive or the database does not answer, a wrong option, an interruption. It gives the command that goes on |
+
+What a line says, and what to do:
+
+| Line | What it is | What to do |
+| --- | --- | --- |
+| `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
+| `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
+| `UNREADABLE` | The disk gave an error instead of the file, or of the list of a folder (`objects/2c/f2/`): the files of that folder that messages need are then told one by one | Look at the disk and at the rights on the folder first, then as above |
+| `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: [retention](#retention), once applied, removes it a month after it was last stored, except what was there before its first sweep, or that a restore made the database forget |
+| `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
+
+Files stored in the last day that nothing refers to, and those that retention is about to remove,
+are counted apart: both are normal. With `--database <name>`, the check is made against another
+database of the same server: a copy restored beside the one in use, before it takes its place.
+
+**To bring one file back from a backup**, without touching the database (`restore.sh` replaces it):
+the files of the archive are in `archive.tar.age`, each at its place. Where the private key is:
+
+```bash
+file=objects/2c/f2/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+umask 077
+age -d -i ~/libredi-backup.key /backups/libredi-2030-10-15/archive.tar.age | tar -x -O "$file" >~/found
+sha256sum ~/found
+```
+
+The sum must be the last part of the name: the file is then the right one (an empty `~/found` means
+that this backup does not have it). On the machine of the stack, in its folder, put it in its place
+for the user of the services (`LIBREDI_UID` and `LIBREDI_GID` of `.env`, here 10001), remove the
+copy, and check again:
+
+```bash
+folder=./data/archive/$(dirname "$file")
+sudo install -d -m 0750 -o 10001 -g 10001 "$(dirname "$folder")" "$folder"
+sudo install -m 0440 -o 10001 -g 10001 ~/found "./data/archive/$file"
+rm ~/found
+scripts/check-archive.sh --read
+```
+
 ## Storage
 
 On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
@@ -922,9 +1122,9 @@ docker system df
 | The volume | Likely cause | What to do |
 | --- | --- | --- |
 | `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
-| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
+| `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
-| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
+| any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to XFS |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
 Docker's own files (images, build cache, logs of the containers) share the disk on one machine:
@@ -942,9 +1142,9 @@ data is removed.
 | --- | --- | --- |
 | Messages, their transitions, interchanges, documents and outputs (`api.*`) | Their retention, from when they were received: production 6 years, 10 for invoices; test 90 days ([policy](../contracts/retention/README.md)). Longer while on legal hold, or while a later duplicate of them stays | The [retention](#retention) sweep of the worker, every hour, once `LIBREDI_RETENTION_APPLY=on`; until then it only reports them |
 | The audit log (`api.audit_log`) | For ever | Nothing, by design: no service may change or remove an entry. It says what each retention sweep removed |
-| Archive files | As long as a message refers to them | The retention sweep, an hour after the last message that referred to them went |
+| Archive files | As long as a message refers to them; a month when none ever did, except those of before the first sweep | The retention sweep, an hour after the last message that referred to them went |
 | Jobs of the queues (`pgmq.q_*`) | Until they are done: a job done is deleted, not archived (the `pgmq.a_*` tables stay empty) | The service that does the job |
-| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue) |
+| Dead letters (`<queue>_dlq`) | Until a person sends them again or removes them | [A person](#the-dead-letter-queue), with `scripts/dead-letters.sh` |
 | Alerts sent (`worker.alert_sends`, #447) | 90 days after they were sent | The alert sweep of the worker |
 | Files left in the SFTP gateway (`in/.processed` of each partner) | The days given to `scripts/sftp-gateway.sh rules --keep-processed`, from their upload; without it, for ever | A rule of the gateway, every night: they are copies of what the archive holds ([the gateway's disk](sftp-gateway.md#the-gateways-disk)) |
 | Logs of the containers | 100 MB per container: 5 files of 20 MB (of 10 MB for the proxies) | Docker, the oldest file first (`logging` in `compose.yaml`) |
@@ -1024,6 +1224,37 @@ What a sweep that applies does:
   file is there: the worker and the api store again the bytes they hold, and a file of the
   connectors that went makes the intake answer 503, for the connectors to write it again. A file
   that cannot be removed (a permission, a disk error) is tried again an hour later.
+- **Files that nothing ever referred to** go too, a month after they were last stored: what the
+  connectors took and the intake refused, the texts of alerts, what a job stored and did not
+  record; not while a delivery or its dead letter names one. Each hour, the sweep looks at the next
+  of 720 parts of the archive, so that a month goes through all of it, and plans their removal
+  (`files that nothing refers to: their removal is planned`, and `retention.orphans` in the audit
+  log); they go an hour later, unless they are stored again by then. A dry run only counts them
+  ([the check of the archive](#the-check-of-the-archive) lists them).
+
+  Some never go, because nobody can say what they are. After a restore, the files received since the
+  backup are of no message either: the database sees that it missed sweeps or that it is in another
+  place, and leaves what was stored in the time between. It leaves what was there before its first
+  sweep too.
+
+  **One archive has one database.** The worker leaves the id of its database in the archive when it
+  starts, and at each sweep (an empty file, `databases/<id>`). While two databases have left theirs,
+  no file goes from the archive, whichever lets it go: the log of each worker says so at every sweep
+  (`no file is removed from the archive, which 2 databases use`), with both ids. Messages go from
+  each database all the same.
+
+  - **This database is alone**, and took the place of another by other means than
+    `scripts/restore.sh --archive`, which forgets the ids there: remove the file of the other id,
+    `rm data/archive/databases/<other id>`. Nothing that is there is at risk: a database answers
+    for nothing that was stored before its first sweep. Do not give it a new folder: the archive
+    holds the files of all its messages.
+  - **There are two**: stop the services of one, copy the **whole** folder of the archive for it,
+    point its `LIBREDI_ARCHIVE_PATH` at the copy, and remove from each folder the id of the other.
+
+  A copy of a database has its id, and is not told apart: give the folder of the archive to one
+  only. Nor is a snapshot of the whole volume of PostgreSQL put back within an hour and a half of
+  when it was taken: after one, leave `LIBREDI_RETENTION_APPLY` off for a month, for what was
+  received in between to be found by [the check of the archive](#the-check-of-the-archive).
 - An original that a partner sent again stays as long as the duplicate that refers to it, and goes
   with it (`keptForDuplicates`).
 - A message on **legal hold** stays, with its files, whatever its age. Setting or lifting a hold
@@ -1054,9 +1285,9 @@ accident. None is needed to run Libredi.
 | --- | --- |
 | `docker compose down --volumes`, `docker volume rm`, `docker system prune --volumes` | The database, and the SFTP gateway's host keys and folders: partners refuse a server whose host key changed, and cannot log in without their folder. Restore them from a backup ([backup](backup.md#restore)) |
 | Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
-| `scripts/restore.sh` while the services run | The writes of the services during the restore, and their jobs: stop `api worker connectors sftp-gateway` first |
+| `scripts/restore.sh` with an old backup | Nothing for good: what came in since is in the database that it sets aside (`libredi_before_<time>`), until you drop it. The services go on from the backup, though: messages delivered since are delivered again |
 | Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
-| Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
+| Two stacks on one database or one archive folder | On one database, each takes the other's jobs; on one archive, retention no longer removes any file ([retention](#retention)): one stack, one database, one archive |
 
 A partner that sends the same file again (the same bytes) gets a message in the state `duplicate`,
 recorded and not processed: replay the original if it must go through again
@@ -1117,6 +1348,25 @@ So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5,
 
 ```bash
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT usename, state, count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' GROUP BY 1, 2 ORDER BY 3 DESC;"
+```
+
+No service can take them all: the login of the api, of the worker and of the connectors may open
+three quarters of them each, and the SFTP gateway's a tenth (147 and 19 of 197). `migrate` sets
+these shares at each start, from the budget of that moment. A service past its share is refused
+(`53300`, `too many connections for role`) while the others go on: raise
+`LIBREDI_POSTGRES_MAX_CONNECTIONS`, then run `docker compose up --detach`. Two installations on one
+server share these roles, and so their connections. On a server whose owner may not change the
+gateway's role, `migrate` says so and its share is yours to set:
+
+```sql
+ALTER ROLE sftpgo CONNECTION LIMIT 19;
+ALTER ROLE sftpgo SET idle_in_transaction_session_timeout = '10min';
+```
+
+The shares as they are:
+
+```bash
+docker compose exec postgres psql -U libredi -d libredi -c "SELECT rolname, rolconnlimit, rolconfig FROM pg_roles WHERE rolname LIKE 'libredi%login' OR rolname = 'sftpgo';"
 ```
 
 More connections cost memory, 3.4 MB each in use, in the 1 GiB of the container, which 190 of them fill
@@ -1180,7 +1430,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

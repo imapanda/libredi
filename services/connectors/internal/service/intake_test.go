@@ -37,7 +37,7 @@ func TestReceiveRecordsTheFileAndClassifiesTheAnswer(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"msg-1"}`))
 		}))
 		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-			func(string) string { return "tok" }, nil)
+			func(string) string { return "tok" }, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -82,7 +82,7 @@ func TestReceiveWithoutPartnerSendsNone(t *testing.T) {
 	}))
 	defer srv.Close()
 	in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-		func(string) string { return "tok" }, nil)
+		func(string) string { return "tok" }, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestReceiveHonoursRetryAfterAndRefusesFor413(t *testing.T) {
 			w.WriteHeader(c.status)
 		}))
 		in, err := newIntake(&IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
-			func(string) string { return "tok" }, nil)
+			func(string) string { return "tok" }, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=../csv.schema.json
+formatVersion: 1
+format: csv
+name: ERP orders with control records, CSV
+description: >-
+  Canonical orders in the file of a fictitious ERP that checks what it receives: one A record
+  starts the file, each order is an H record, its L records and a T record with its number of
+  lines, and one Z record ends the file with the number of orders and of records. French
+  conventions: dd/MM/yyyy, a decimal comma, a space between thousands, a minus sign at the end,
+  and a separator after the last value of every line.
+encoding: iso-8859-15
+lineEnding: crlf
+separator: ";"
+decimalMark: ","
+thousandsSeparator: " "
+sign: trailing
+datePattern: dd/MM/yyyy
+trailingSeparator: true
+trimValues: true
+blankLines: skip
+files:
+  - name: orders.csv
+    records:
+      - name: start
+        placement: file-start
+        columns:
+          - { name: RECORD, value: A }
+          - { name: KIND, field: documentType, required: true }
+          - { name: VERSION, field: schemaVersion, type: integer, required: true }
+      - name: header
+        columns:
+          - { name: RECORD, value: H }
+          - { name: ORDER_NO, field: documentNumber, required: true }
+          - { name: ORDER_DATE, field: issueDate, type: date, required: true }
+          - { name: DELIVERY_DATE, field: requestedDeliveryDate, type: date, emptyAs: 00/00/0000 }
+          - { name: CURRENCY, field: currency }
+          - { name: BUYER_GLN, field: parties.buyer.gln, required: true }
+      - name: line
+        source: lines
+        columns:
+          - { name: RECORD, value: L }
+          - { name: LINE, field: lineNumber, type: integer, required: true }
+          - { name: GTIN, field: product.gtin }
+          - { name: DESCRIPTION, field: product.description }
+          - { name: QUANTITY, field: quantity.value, type: decimal, required: true }
+          - { name: UNIT_PRICE, field: unitPrice.amount, type: decimal, scale: 2 }
+      - name: total
+        placement: document-end
+        columns:
+          - { name: RECORD, value: T }
+          - { name: LINES, count: [line] }
+      - name: end
+        placement: file-end
+        columns:
+          - { name: RECORD, value: Z }
+          - { name: ORDERS, count: [header] }
+          - { name: RECORDS, count: [start, header, line, total, end] }

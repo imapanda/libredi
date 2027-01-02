@@ -1,27 +1,37 @@
-import type { Components } from "@libredi/contracts/api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useId, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import {
   type EnvironmentKey,
   EnvironmentSelect,
   useStartEnvironment,
 } from "../EnvironmentSelect.tsx";
-import { messageTypeName, NAMED_MESSAGE_TYPES } from "../features/message-types/names.ts";
+import { FlowForm, FlowNeeds } from "../features/flows/FlowForm.tsx";
+import { type Flow, needsOf } from "../features/flows/flow.ts";
+import { useFlowsText } from "../features/flows/messages.ts";
+import { messageTypeName } from "../features/message-types/names.ts";
+import { BusyButton, useFocusNext } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
+import { useListFilter } from "../ListFilter.tsx";
 import { PageHeading } from "../PageHeading.tsx";
-import { ProblemMessage } from "../ProblemMessage.tsx";
+import { ProblemMessage, StaleNotice } from "../ProblemMessage.tsx";
 import { roleAllows, useMe, useSession } from "../session.tsx";
 
-type NewFlow = Components["schemas"]["NewFlow"];
+const namesOf = (items: readonly { readonly id: string; readonly name: string }[] | undefined) =>
+  new Map(items?.map(({ id, name }) => [id, name]));
 
 export function FlowsPage() {
   const { t } = useI18n();
+  const ft = useFlowsText();
   const { api } = useSession();
   const admin = roleAllows(useMe().role, "admin");
   const start = useStartEnvironment("test");
   const [environment, setEnvironment] = useState<EnvironmentKey>(start);
-  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<Flow | "new" | undefined>();
+  const [saved, setSaved] = useState<string | undefined>();
+  const [toggled, setToggled] = useState<string | undefined>();
+  const id = useId();
+  const focusNext = useFocusNext();
   const flows = useQuery({
     queryKey: ["flows", environment],
     queryFn: () => api.listFlows({ params: { environment } }),
@@ -31,83 +41,185 @@ export function FlowsPage() {
     queryFn: () => api.listPartners({ params: { environment } }),
   });
   const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
+  const endpoints = useQuery({
+    queryKey: ["endpoints", environment],
+    queryFn: () => api.listEndpoints({ params: { environment } }),
+  });
+  // By id: a list of hundreds of flows looks each of them up in each of these.
+  const partnerNames = useMemo(() => namesOf(partners.data?.items), [partners.data]);
+  const mappingNames = useMemo(() => namesOf(mappings.data?.items), [mappings.data]);
+  const endpointNames = useMemo(() => namesOf(endpoints.data?.items), [endpoints.data]);
+  const textOf = useCallback(
+    (flow: Flow) =>
+      [
+        flow.name,
+        partnerNames.get(flow.partnerId) ?? flow.partnerId,
+        flow.messageType,
+        flow.messageVersion,
+        flow.associationCode,
+      ].join(" "),
+    [partnerNames],
+  );
+  const { lines, filter, more, countId } = useListFilter(flows.data?.items, textOf);
   const editable = admin && environment !== "production";
+  const queryClient = useQueryClient();
+  const toggle = useMutation({
+    mutationFn: ({ id: flowId, enabled }: Flow) =>
+      api.updateFlow({ params: { environment, id: flowId }, body: { enabled: !enabled } }),
+    onSuccess: (flow) => {
+      // Said without moving the focus: the button stays, with its other name.
+      setToggled(t(flow.enabled ? "flows.isEnabled" : "flows.isDisabled", { name: flow.name }));
+      return queryClient.invalidateQueries({ queryKey: ["flows", environment] });
+    },
+  });
 
   return (
     <section>
       <PageHeading title="flows.title" />
-      <EnvironmentSelect value={environment} onChange={setEnvironment} />
+      <EnvironmentSelect
+        value={environment}
+        onChange={(value) => {
+          setEditing(undefined);
+          setSaved(undefined);
+          setToggled(undefined);
+          toggle.reset();
+          setEnvironment(value);
+        }}
+      />
       {environment === "production" && <p className="hint">{t("flows.productionHint")}</p>}
-      {editable && !creating && (
-        <button type="button" onClick={() => setCreating(true)}>
+      {editable && editing === undefined && (
+        <button
+          type="button"
+          id={`${id}-new`}
+          onClick={() => {
+            setSaved(undefined);
+            setEditing("new");
+          }}
+        >
           {t("flows.new")}
         </button>
       )}
-      {editable && creating && (
-        <FlowForm environment={environment} onDone={() => setCreating(false)} />
+      {editable && editing !== undefined && (
+        <FlowForm
+          key={editing === "new" ? "new" : editing.id}
+          environment={environment}
+          flow={editing === "new" ? undefined : editing}
+          onSaved={(name) => {
+            setEditing(undefined);
+            setSaved(t("form.saved", { name }));
+            focusNext(`${id}-saved`);
+          }}
+          onCancel={() => {
+            setEditing(undefined);
+            // A line the filter no longer shows has no button: then what it found.
+            focusNext(editing === "new" ? `${id}-new` : `${id}-${editing.id}`, countId);
+          }}
+        />
       )}
+      {saved !== undefined && (
+        <p id={`${id}-saved`} tabIndex={-1}>
+          {saved}
+        </p>
+      )}
+      <div role="status">{toggled !== undefined && <p>{toggled}</p>}</div>
+      {toggle.isError && <ProblemMessage error={toggle.error} message="flows.statusError" />}
+      <StaleNotice query={flows} />
       {flows.isPending ? (
         <p role="status">{t("flows.loading")}</p>
-      ) : flows.isError ? (
+      ) : flows.data === undefined ? (
         <ProblemMessage error={flows.error} message="flows.error" />
       ) : flows.data.items.length === 0 ? (
         <p>{t("flows.empty")}</p>
       ) : (
-        <table>
-          <caption className="visually-hidden">{t("flows.title")}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{t("flows.column.name")}</th>
-              <th scope="col">{t("flows.column.partner")}</th>
-              <th scope="col">{t("flows.column.message")}</th>
-              <th scope="col">{t("flows.column.mappings")}</th>
-              <th scope="col">{t("flows.column.rules")}</th>
-              {editable && <th scope="col">{t("flows.column.actions")}</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {flows.data.items.map((flow) => (
-              <tr key={flow.id}>
-                <th scope="row">{flow.name}</th>
-                <td>
-                  {partners.data?.items.find((p) => p.id === flow.partnerId)?.name ??
-                    flow.partnerId}
-                </td>
-                <td>
-                  {t(`flows.direction.${flow.direction}`)} {flow.messageType} {flow.messageVersion}
-                  {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
-                  <MessageTypeName type={flow.messageType} />
-                </td>
-                <td>
-                  <ol className="plain">
-                    {flow.mappings.map((step) => (
-                      <li key={`${step.mappingId}-${step.version}`}>
-                        {t("flows.mappingStep", {
-                          name:
-                            mappings.data?.items.find((m) => m.id === step.mappingId)?.name ??
-                            step.mappingId,
-                          version: String(step.version),
-                        })}
-                      </li>
-                    ))}
-                  </ol>
-                </td>
-                <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
-                {editable && (
-                  <td>
-                    <Link
-                      to="/flows/$id/promotion"
-                      params={{ id: flow.id }}
-                      aria-label={t("flows.reviewLabel", { name: flow.name })}
-                    >
-                      {t("flows.review")}
-                    </Link>
-                  </td>
-                )}
+        <>
+          {filter}
+          <table>
+            <caption className="visually-hidden">{t("flows.title")}</caption>
+            <thead>
+              <tr>
+                <th scope="col">{t("flows.column.name")}</th>
+                <th scope="col">{t("flows.column.partner")}</th>
+                <th scope="col">{t("flows.column.message")}</th>
+                <th scope="col">{t("flows.column.mappings")}</th>
+                <th scope="col">{t("flows.column.rules")}</th>
+                <th scope="col">{t("flows.column.status")}</th>
+                {editable && <th scope="col">{t("flows.column.actions")}</th>}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {lines.map((flow) => (
+                <tr key={flow.id}>
+                  <th scope="row">{flow.name}</th>
+                  <td>{partnerNames.get(flow.partnerId) ?? flow.partnerId}</td>
+                  <td>
+                    {t(`flows.direction.${flow.direction}`)} {flow.messageType}{" "}
+                    {flow.messageVersion}
+                    {flow.associationCode === "" ? "" : ` ${flow.associationCode}`}
+                    <MessageTypeName type={flow.messageType} />
+                  </td>
+                  <td>
+                    <ol className="plain">
+                      {flow.mappings.map((step) => (
+                        <li key={`${step.mappingId}-${step.version}`}>
+                          {t("flows.mappingStep", {
+                            name: mappingNames.get(step.mappingId) ?? step.mappingId,
+                            version: String(step.version),
+                          })}
+                        </li>
+                      ))}
+                    </ol>
+                  </td>
+                  <td>{t(`flows.acknowledgement.${flow.acknowledgement}`)}</td>
+                  <td>
+                    {t(flow.enabled ? "flows.enabled" : "flows.disabled")}
+                    <FlowNeeds needs={needsOf(flow, (of) => endpointNames.get(of))} />
+                  </td>
+                  {editable && (
+                    <td>
+                      <div className="cell-actions">
+                        <button
+                          type="button"
+                          id={`${id}-${flow.id}`}
+                          aria-label={ft("flowForm.edit", { name: flow.name })}
+                          // A form being filled is not thrown away by a click in the list.
+                          disabled={editing !== undefined}
+                          onClick={() => {
+                            setSaved(undefined);
+                            setEditing(flow);
+                          }}
+                        >
+                          {ft("flowForm.change")}
+                        </button>{" "}
+                        <BusyButton
+                          busy={toggle.isPending}
+                          aria-label={t(flow.enabled ? "flows.disableLabel" : "flows.enableLabel", {
+                            name: flow.name,
+                          })}
+                          onClick={() => {
+                            const question = t("flows.disableConfirm", { name: flow.name });
+                            if (flow.enabled && !globalThis.confirm(question)) return;
+                            setSaved(undefined);
+                            toggle.mutate(flow);
+                          }}
+                        >
+                          {t(flow.enabled ? "flows.disable" : "flows.enable")}
+                        </BusyButton>{" "}
+                        <Link
+                          to="/flows/$id/promotion"
+                          params={{ id: flow.id }}
+                          aria-label={t("flows.reviewLabel", { name: flow.name })}
+                        >
+                          {t("flows.review")}
+                        </Link>
+                      </div>
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {more}
+        </>
       )}
     </section>
   );
@@ -118,175 +230,4 @@ function MessageTypeName({ type }: { type: string }) {
   const { language } = useI18n();
   const name = messageTypeName(type, language);
   return name === undefined ? null : <span className="hint"> ({name})</span>;
-}
-
-function FlowForm({ environment, onDone }: { environment: EnvironmentKey; onDone: () => void }) {
-  const { t, language } = useI18n();
-  const { api } = useSession();
-  const queryClient = useQueryClient();
-  const id = useId();
-  const partners = useQuery({
-    queryKey: ["partners", environment],
-    queryFn: () => api.listPartners({ params: { environment } }),
-  });
-  const mappings = useQuery({ queryKey: ["mappings"], queryFn: () => api.listMappings() });
-  const endpoints = useQuery({
-    queryKey: ["endpoints", environment],
-    queryFn: () => api.listEndpoints({ params: { environment } }),
-  });
-  const [flow, setFlow] = useState({
-    partnerId: "",
-    name: "",
-    direction: "inbound" as NewFlow["direction"],
-    messageType: "ORDERS",
-    messageVersion: "D96A",
-    associationCode: "",
-    acknowledgement: "none" as NonNullable<NewFlow["acknowledgement"]>,
-    sourceEndpointId: "",
-    destinationEndpointId: "",
-    mappingId: "",
-    version: "",
-  });
-  const set = (key: keyof typeof flow) => ({
-    id: `${id}-${key}`,
-    value: flow[key],
-    onChange: (event: { target: { value: string } }) =>
-      setFlow((current) => ({ ...current, [key]: event.target.value })),
-  });
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.createFlow({
-        params: { environment },
-        body: {
-          partnerId: flow.partnerId,
-          name: flow.name.trim(),
-          direction: flow.direction,
-          messageType: flow.messageType.trim(),
-          messageVersion: flow.messageVersion.trim(),
-          associationCode: flow.associationCode.trim(),
-          acknowledgement: flow.acknowledgement,
-          sourceEndpointId: flow.sourceEndpointId === "" ? null : flow.sourceEndpointId,
-          destinationEndpointId:
-            flow.destinationEndpointId === "" ? null : flow.destinationEndpointId,
-          mappings:
-            flow.mappingId === ""
-              ? []
-              : [{ mappingId: flow.mappingId, version: Number(flow.version) }],
-        },
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["flows", environment] });
-      onDone();
-    },
-  });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    save.mutate();
-  };
-  const endpointOptions = (
-    <>
-      <option value="">{t("flows.noEndpoint")}</option>
-      {endpoints.data?.items.map((endpoint) => (
-        <option key={endpoint.id} value={endpoint.id}>
-          {endpoint.name}
-        </option>
-      ))}
-    </>
-  );
-  const selectedMapping = mappings.data?.items.find((m) => m.id === flow.mappingId);
-
-  return (
-    <form onSubmit={submit} aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t("flows.new")}</h2>
-      <label htmlFor={`${id}-name`}>{t("flows.column.name")}</label>
-      <input {...set("name")} required maxLength={200} />
-      <label htmlFor={`${id}-partnerId`}>{t("flows.column.partner")}</label>
-      <select {...set("partnerId")} required>
-        <option value="">{t("flows.choosePartner")}</option>
-        {partners.data?.items.map((partner) => (
-          <option key={partner.id} value={partner.id}>
-            {partner.name}
-          </option>
-        ))}
-      </select>
-      <label htmlFor={`${id}-direction`}>{t("flows.field.direction")}</label>
-      <select {...set("direction")}>
-        <option value="inbound">{t("flows.direction.inbound")}</option>
-        <option value="outbound">{t("flows.direction.outbound")}</option>
-      </select>
-      <label htmlFor={`${id}-messageType`}>{t("flows.field.messageType")}</label>
-      <input
-        {...set("messageType")}
-        required
-        pattern="[A-Z0-9]{1,6}"
-        list={`${id}-types`}
-        aria-describedby={`${id}-type-hint`}
-      />
-      <datalist id={`${id}-types`}>
-        {NAMED_MESSAGE_TYPES.filter((type) => type !== "CONTRL").map((type) => (
-          <option key={type} value={type}>
-            {messageTypeName(type, language)}
-          </option>
-        ))}
-      </datalist>
-      <p id={`${id}-type-hint`} className="hint">
-        {t("flows.field.messageTypeHint")}
-      </p>
-      <label htmlFor={`${id}-messageVersion`}>{t("flows.field.messageVersion")}</label>
-      <input {...set("messageVersion")} required maxLength={17} />
-      <label htmlFor={`${id}-associationCode`}>{t("flows.field.associationCode")}</label>
-      <input {...set("associationCode")} maxLength={35} />
-      <label htmlFor={`${id}-acknowledgement`}>{t("flows.field.acknowledgement")}</label>
-      <select {...set("acknowledgement")}>
-        <option value="none">{t("flows.acknowledgement.none")}</option>
-        <option value="contrl">{t("flows.acknowledgement.contrl")}</option>
-      </select>
-      <label htmlFor={`${id}-sourceEndpointId`}>{t("flows.field.source")}</label>
-      <select {...set("sourceEndpointId")}>{endpointOptions}</select>
-      <label htmlFor={`${id}-destinationEndpointId`}>{t("flows.field.destination")}</label>
-      <select {...set("destinationEndpointId")}>{endpointOptions}</select>
-      <label htmlFor={`${id}-mappingId`}>{t("flows.field.mapping")}</label>
-      <select
-        {...set("mappingId")}
-        onChange={(event) => {
-          const chosen = mappings.data?.items.find((m) => m.id === event.target.value);
-          setFlow((current) => ({
-            ...current,
-            mappingId: event.target.value,
-            version:
-              chosen?.latestVersion === null || chosen === undefined
-                ? ""
-                : String(chosen.latestVersion),
-          }));
-        }}
-      >
-        <option value="">{t("flows.noMapping")}</option>
-        {mappings.data?.items.map((mapping) => (
-          <option key={mapping.id} value={mapping.id} disabled={mapping.latestVersion === null}>
-            {mapping.name}
-          </option>
-        ))}
-      </select>
-      <label htmlFor={`${id}-version`}>{t("flows.field.version")}</label>
-      <input
-        {...set("version")}
-        type="number"
-        min={1}
-        max={selectedMapping?.latestVersion ?? undefined}
-        required={flow.mappingId !== ""}
-        disabled={flow.mappingId === ""}
-      />
-      {save.isError && <ProblemMessage error={save.error} message="flows.saveError" />}
-      <div className="row">
-        <button type="submit" disabled={save.isPending}>
-          {t("form.save")}
-        </button>
-        <button type="button" onClick={onDone}>
-          {t("form.cancel")}
-        </button>
-      </div>
-    </form>
-  );
 }

@@ -18,12 +18,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/circuit"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
@@ -37,10 +41,18 @@ type Options struct {
 	URL         string       // the api, for example "http://api:8080"
 	Token       string       // API token of an operator, sent as a bearer token
 	Environment string       // environment of the messages, unless a File names its own
-	HTTPClient  *http.Client // nil means a client with a 60 s timeout
+	HTTPClient  *http.Client // nil means a client of its own
+	// Timeout is how long a call may take, all the times it is made together; DefaultTimeout when zero.
+	Timeout time.Duration
+	// Retry is how often a call is made in all, and the waits between; DefaultRetry when zero.
+	Retry retry.Policy
+	// Circuit leaves the api alone while it keeps failing; nil means one of its own.
+	Circuit *circuit.Circuit
 	// Answered, when set, is told of each answer of the api to Record: a nil error, or the error.
 	Answered func(f File, err error)
 	Now      func() time.Time // nil means time.Now
+	// Sleep waits between two times; nil means for real. For the tests.
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // File is a file already in the archive, as the intake records it.
@@ -64,11 +76,16 @@ var ErrNoMessageID = errors.New("intake: answer without a message id")
 type StatusError struct {
 	StatusCode int
 	RetryAfter time.Duration
-	// Problem is the code of the problem document, for programs ("" when it has none).
+	// Problem is the stable code of the problem document, for programs ("" when it has none).
 	Problem string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", e.StatusCode) }
+func (e *StatusError) Error() string {
+	if e.Problem == "" {
+		return fmt.Sprintf("intake answered %d", e.StatusCode)
+	}
+	return fmt.Sprintf("intake answered %d (%s)", e.StatusCode, e.Problem)
+}
 
 // RefusesTheFile reports whether the api refuses the file itself, so that sending it again cannot
 // help: 413, over what its partner may send.
@@ -119,12 +136,16 @@ const maxRemoteName = 1024
 //   - permanent (retry.Permanent): the file itself is refused, and is to be set aside;
 //   - later (retry.After): it is not the file's failure, and the next file would get the same. The
 //     source stops there and keeps the file, until the time the api gave (429, a partner's quota,
-//     #480: a minute when it gave none), or its next poll.
+//     #480: a minute when it gave none), or its next poll. So it does while the api is left alone
+//     (circuit.OpenError).
 func Classify(err error) error {
 	var status *StatusError
+	var open *circuit.OpenError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &open):
+		return retry.After(err, open.After)
 	case errors.Is(err, ErrEmptyFile), errors.Is(err, ErrFileName):
 		return retry.Permanent(err)
 	case !errors.As(err, &status):
@@ -152,15 +173,31 @@ func New(o Options) (*Client, error) {
 	}
 	hc := o.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 60 * time.Second}
+		hc = &http.Client{}
 	}
 	now := o.Now
 	if now == nil {
 		now = time.Now
 	}
+	made := &calls{client: hc, timeout: o.Timeout, policy: o.Retry, circuit: o.Circuit, now: now, sleep: o.Sleep}
+	if made.timeout <= 0 {
+		made.timeout = DefaultTimeout
+	}
+	if made.policy == (retry.Policy{}) {
+		made.policy = DefaultRetry
+	}
+	if err := made.policy.Validate(); err != nil {
+		return nil, fmt.Errorf("intake: %w", err)
+	}
+	if made.circuit == nil {
+		made.circuit = circuit.New(circuit.Options{Dependency: "api"})
+	}
+	if made.sleep == nil {
+		made.sleep = pause
+	}
 	header := "Bearer " + o.Token
 	generated, err := api.NewClient(o.URL,
-		api.WithHTTPClient(boundedAnswers{hc}),
+		api.WithHTTPClient(made),
 		api.WithRequestEditorFn(func(ctx context.Context, req *http.Request) error {
 			req.Header.Set("Authorization", header)
 			if trace, ok := obs.TraceFrom(ctx); ok {
@@ -181,14 +218,17 @@ func New(o Options) (*Client, error) {
 // Recorded is the message a file has.
 type Recorded struct {
 	MessageID string
-	// Earlier is true when the idempotency key had its message already: nothing new was recorded.
+	// Earlier is true when the idempotency key had its message before this call: nothing new was
+	// recorded. A call made again may have recorded it itself the first time, its answer lost: that
+	// is taken as new.
 	Earlier bool
 }
 
 // Record asks the api to record f as a message and returns the message. Recording
 // a file again with the same idempotency key returns the same message. An error is a
-// *StatusError (the api refused), ErrEmptyFile, ErrFileName, ErrNoMessageID, or a transport
-// error: see Classify.
+// *StatusError (the api refused), ErrEmptyFile, ErrFileName, ErrNoMessageID, a transport error, or
+// a *circuit.OpenError (the api keeps failing and was not asked): see Classify. What can pass in a
+// moment was tried again already (calls.go).
 func (c *Client) Record(ctx context.Context, f File) (Recorded, error) {
 	if f.Environment == "" {
 		f.Environment = c.environment
@@ -217,22 +257,48 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	if f.PartnerID != "" {
 		file.PartnerId = &f.PartnerID
 	}
-	resp, err := c.api.ReceiveArchivedMessage(ctx, file)
+	doubt := false // an earlier time of this very call may have recorded it
+	resp, err := c.api.ReceiveArchivedMessage(context.WithValue(ctx, doubtKey{}, &doubt), file)
 	if err != nil {
 		return Recorded{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		var problem struct{ Code string }
-		_ = json.Unmarshal(answer, &problem) // an answer that is no problem document has no code
-		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, Problem: problem.Code, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
+		return Recorded{}, c.refused(resp, answer)
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
 		return Recorded{}, ErrNoMessageID
 	}
-	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK}, nil
+	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK && !doubt}, nil
+}
+
+// refused is the error of an answer that is not the one asked for.
+func (c *Client) refused(resp *http.Response, answer []byte) *StatusError {
+	code, _ := problemOf(resp.StatusCode, answer)
+	return &StatusError{StatusCode: resp.StatusCode, Problem: code,
+		RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
+}
+
+// FileName makes a name that the contract takes of one that a sender chose, which may be a path, hold
+// control characters, or be missing: fallback then.
+func FileName(name, fallback string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(path.Base(strings.ReplaceAll(name, `\`, "/")))
+	for utf16Length(name) > maxRemoteName {
+		_, size := utf8.DecodeRuneInString(name) // the end stays, with the extension
+		name = name[size:]
+	}
+	if strings.Trim(name, "./ ") == "" {
+		return fallback
+	}
+	return name
 }
 
 // storedName is a name as the api keeps it. An old FTP server sends bytes that are not UTF-8, which
@@ -288,11 +354,12 @@ func (c *Client) Find(ctx context.Context, f File, since time.Time, not func(id 
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retry.AfterHeader(resp.Header.Get("Retry-After"), c.now())}
+		return "", c.refused(resp, answer)
 	}
 	var page api.MessageList
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+	if err := json.Unmarshal(answer, &page); err != nil {
 		return "", fmt.Errorf("intake: the list of messages: %w", err)
 	}
 	for _, m := range page.Items {
@@ -312,20 +379,4 @@ func searchable(name string) string {
 		return name
 	}
 	return string(runes[len(runes)-100:])
-}
-
-// boundedAnswers sends requests with its client and lets no more than maxAnswer bytes of an
-// answer be read: the generated client reads the whole body.
-type boundedAnswers struct{ client *http.Client }
-
-func (b boundedAnswers) Do(req *http.Request) (*http.Response, error) {
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	resp.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(resp.Body, maxAnswer), resp.Body}
-	return resp, nil
 }

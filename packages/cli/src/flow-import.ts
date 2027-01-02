@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client";
+import { ApiError, createApiClient, isTemporary, type LibrediApi } from "@libredi/api-client";
 import { documentSha256 } from "@libredi/mapping/digest";
 import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
 import { mappingVersions } from "./mapping-versions.ts";
-import { reason } from "./plain.ts";
+import { plain, reason } from "./plain.ts";
 
 /*
  * `libredi flow import`: a flow file (contracts/flow, as examples/flows has them) into the
@@ -59,6 +59,8 @@ export interface FlowImport {
     readonly name: string;
     readonly document: Readonly<Record<string, unknown>>;
   }[];
+  /** What the flow file has that is probably a mistake: see Flow. */
+  readonly warnings: readonly string[];
 }
 
 /**
@@ -106,6 +108,7 @@ export async function readFlowImport(path: string): Promise<FlowImport> {
         : { overrides: flow.overrides.map(({ overrides }) => overrides) }),
     },
     mappings,
+    warnings: flow.warnings,
   };
 }
 
@@ -343,6 +346,9 @@ export async function flowCommand(
     context.stderr(`libredi flow import: ${reason(error)}\n`);
     return EXIT.unreadable;
   }
+  for (const warning of flow.warnings) {
+    context.stderr(`libredi flow import: warning: ${plain(warning)}\n`);
+  }
   const baseUrl = (values["api"] as string).replace(/\/+$/, "");
   try {
     const result = await importFlow(client({ baseUrl, token }), flow, {
@@ -373,7 +379,15 @@ export async function flowCommand(
       context.stderr(`libredi flow import: ${error.message}\n`);
       return EXIT.invalid;
     }
-    if (error instanceof ApiError && error.status !== 0) {
+    if (isTemporary(error)) {
+      // Nothing is wrong with the flow: what was written stays, and the same import goes on from
+      // there (a mapping version that is there already is used again).
+      context.stderr(
+        `libredi flow import: the api cannot take it now: ${reason(error)}\nRun the same command again once it can: what is already imported is not imported twice.\n`,
+      );
+      return EXIT.failed;
+    }
+    if (error instanceof ApiError) {
       context.stderr(`libredi flow import: the api refused it: ${error.message}\n`);
       return EXIT.invalid;
     }

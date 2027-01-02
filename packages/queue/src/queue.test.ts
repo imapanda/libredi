@@ -10,13 +10,15 @@ import {
   DEFAULT_RETRY,
   type DeadLetter,
   deadLetterQueue,
+  HAND_BACK_GRACE_MS,
+  JobTimeoutError,
   PermanentError,
   processJobs,
-  redrive,
   retryDelaySeconds,
   type SqlClient,
   sendJob,
 } from "./queue.ts";
+import { redrive } from "./redrive.ts";
 import { databaseWithPgmq } from "./testing.ts";
 
 const PARSE = {
@@ -454,6 +456,77 @@ describe("queues on pgmq", () => {
       ).toMatchObject([{ result: "dead" }]);
       expect(await given()).toEqual([]);
       expect(await count(deadLetterQueue(QUEUE))).toBe(1);
+    });
+  });
+
+  describe("a worker that stops with a job in hand", () => {
+    const stopping = async (
+      handler: (signal: AbortSignal, stop: () => void) => Promise<void>,
+      heartbeat?: boolean,
+    ) => {
+      await sendJob(db, types, QUEUE, job());
+      const handBack = new AbortController();
+      const signals: AbortSignal[] = [];
+      const processed = processJobs(
+        db,
+        types,
+        QUEUE,
+        async (_job, client, delivery) => {
+          signals.push(delivery.signal);
+          await client.query("CREATE TABLE IF NOT EXISTS public.half_done (n int)");
+          await handler(delivery.signal, () => handBack.abort());
+        },
+        { handBack: handBack.signal, ...(heartbeat === true ? { heartbeat: db } : {}) },
+      );
+      const outcome = await processed.then(
+        (outcomes) => outcomes,
+        (error: unknown) => error,
+      );
+      return { outcome, signal: signals[0] };
+    };
+    const waiting = async () =>
+      (
+        await db.query<{ read_ct: number; ready: boolean }>(
+          `SELECT read_ct, vt <= clock_timestamp() AS ready FROM pgmq.q_${QUEUE}`,
+        )
+      ).rows;
+
+    it("tells its handler to stop, undoes what it did, and hands it back with no attempt spent", async () => {
+      const { outcome, signal } = await stopping(async (told, stop) => {
+        setTimeout(stop, 5);
+        await new Promise((_, reject) => told.addEventListener("abort", () => reject(told.reason)));
+      });
+      expect(outcome).toMatchObject([{ result: "released" }]);
+      expect(signal?.aborted).toBe(true);
+      expect(await waiting()).toEqual([{ read_ct: 0, ready: true }]);
+      const { rows } = await db.query("SELECT to_regclass('public.half_done') AS found");
+      expect(rows).toEqual([{ found: null }]);
+      // Another worker, or this one started again, does it.
+      expect(await processJobs(db, types, QUEUE, async () => {})).toMatchObject([
+        { result: "done" },
+      ]);
+    });
+
+    it("keeps what a handler that ends all the same has done", async () => {
+      const { outcome } = await stopping(async (_told, stop) => stop());
+      expect(outcome).toMatchObject([{ result: "done" }]);
+      expect(await waiting()).toEqual([]);
+      await db.query("DROP TABLE public.half_done");
+    });
+
+    it("gives up a handler that does not stop", async () => {
+      const started = Date.now();
+      let end = () => {};
+      const { outcome } = await stopping(async (_told, stop) => {
+        stop();
+        await new Promise<void>((resolve) => {
+          end = resolve;
+        });
+      });
+      expect(outcome).toBeInstanceOf(JobTimeoutError);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(HAND_BACK_GRACE_MS);
+      end();
+      await db.query("ROLLBACK");
     });
   });
 

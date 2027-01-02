@@ -46,6 +46,31 @@ const move = (from: Message["state"], to: Message["state"], at: string) => ({
 });
 
 describe("the timeline of a message", () => {
+  it("puts an output after the moves that led to it, which the worker records just after it", () => {
+    const at = (ms: number) => new Date(Date.parse("2030-10-15T08:00:00.000Z") + ms).toISOString();
+    const output = (version: number, ms: number) => ({
+      version,
+      createdAt: at(ms),
+      mappings: [],
+      files: [],
+    });
+    const events = timelineOf(message, {
+      ...empty,
+      transitions: [
+        move("received", "parsed", at(100)),
+        move("parsed", "validated", at(110)),
+        move("validated", "mapped", at(120)),
+      ],
+      // The second has no move after it: it stays where it is.
+      outputs: [output(1, 90), output(2, 500)],
+    });
+    expect(
+      events.map((event) =>
+        event.kind === "move" ? event.to : event.kind === "output" ? event.version : event.kind,
+      ),
+    ).toEqual(["received", "parsed", "validated", "mapped", 1, 2]);
+  });
+
   it("puts the reception, the moves, the outputs, the deliveries and the replays in the order they happened", () => {
     const events = timelineOf(message, {
       ...empty,
@@ -67,8 +92,15 @@ describe("the timeline of a message", () => {
               sha256: "1".repeat(64),
               size: 3,
               deliveredAt: "2030-10-15T08:00:05.000Z",
+              receipt: null,
             },
-            { fileName: "lines.csv", sha256: "2".repeat(64), size: 3, deliveredAt: null },
+            {
+              fileName: "lines.csv",
+              sha256: "2".repeat(64),
+              size: 3,
+              deliveredAt: null,
+              receipt: null,
+            },
           ],
         },
       ],

@@ -79,6 +79,8 @@ describe("the static server of the console", () => {
       "object-src 'none'",
       "base-uri 'none'",
       "frame-ancestors 'none'",
+      "require-trusted-types-for 'script'",
+      "trusted-types default",
     ]) {
       expect(directives).toContain(directive);
     }

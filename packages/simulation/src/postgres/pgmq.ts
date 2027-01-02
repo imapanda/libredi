@@ -68,6 +68,17 @@ export function read(tx: Transaction, queue: string, seconds: number, most: numb
   return taken;
 }
 
+/** A job once locked: undefined, and no lock, when another transaction removed it meanwhile. */
+async function locked(tx: Transaction, queue: string, id: string): Promise<JobRow | undefined> {
+  const table = jobsOf(queue);
+  if (tx.get(table, id) === undefined) return undefined;
+  const before = tx.locks.length;
+  await tx.lock(table, id, "update");
+  const job = tx.get(table, id);
+  if (job === undefined) tx.database.release(tx, before);
+  return job;
+}
+
 /** The header that names the group of a job, as a partner or an endpoint. */
 const groupOf = (job: JobRow): string => String(job.headers?.["x-pgmq-group"] ?? "");
 
@@ -82,6 +93,8 @@ export interface Claim {
   readonly after: { readonly read: string; readonly fresh: string };
   readonly above: { readonly read: number; readonly fresh: number };
   readonly readFirst: boolean;
+  /** A job taken again has a lease of its own length, so that those that died together part (#903). */
+  readonly parted: boolean;
 }
 
 /** The index the claims walk orders the groups by their bytes (COLLATE "C"). */
@@ -121,7 +134,8 @@ export function claim(
   const found = ready(first);
   return (found.length > 0 ? found : ready(second)).map((job) => {
     const at = tx.database.clock();
-    const visibleAt = at + asked.leaseSeconds * 1000;
+    const longer = asked.parted && wasRead(job) ? 1 + Math.random() : 1;
+    const visibleAt = at + asked.leaseSeconds * longer * 1000;
     const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: at };
     tx.put(table, String(job.id), leased);
     return { ...leased, again: wasRead(job) };
@@ -135,10 +149,8 @@ async function held(
   id: string,
   readCount: number,
 ): Promise<JobRow | undefined> {
-  const table = jobsOf(queue);
-  if (tx.get(table, id)?.readCount !== readCount) return undefined;
-  await tx.lock(table, id, "update");
-  const job = tx.get(table, id);
+  if (tx.get(jobsOf(queue), id)?.readCount !== readCount) return undefined;
+  const job = await locked(tx, queue, id);
   return job?.readCount === readCount ? job : undefined;
 }
 
@@ -177,16 +189,36 @@ export const delay = (
   seconds: number,
   uncount = false,
 ): Promise<boolean> =>
-  change(tx, queue, id, readCount, (job, now) => ({
-    visibleAt: now + seconds * 1000,
-    readCount: uncount ? job.readCount - 1 : job.readCount,
-  }));
+  uncount && readCount < 1
+    ? Promise.resolve(false)
+    : change(tx, queue, id, readCount, (job, now) => ({
+        visibleAt: now + seconds * 1000,
+        readCount: uncount ? job.readCount - 1 : job.readCount,
+      }));
 
-const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+const READ = /^SELECT (.*) FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
+/** What a reading may ask of a job, as it is asked. */
+const COLUMNS: Readonly<Record<string, (job: JobRow, now: number) => Record<string, unknown>>> = {
+  "msg_id::text AS msg_id": (job) => ({ msg_id: String(job.id) }),
+  read_ct: (job) => ({ read_ct: job.readCount }),
+  message: (job) => ({ message: structuredClone(job.message) }),
+  "extract(epoch FROM clock_timestamp() - enqueued_at)::float8 AS age": (job, now) => ({
+    age: (now - job.enqueuedAt) / 1000,
+  }),
+  "coalesce(headers->>'x-pgmq-group', '') AS job_group": (job) => ({
+    job_group: job.headers?.["x-pgmq-group"] ?? "",
+  }),
+};
 const SEND =
   /^SELECT pgmq\.send\(\$1, \$2::jsonb(, \$3::jsonb)?(?:, \$[34]::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
   /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+/** With the reading given back, or not: a job put off because what it needs is down (#807). */
+const FENCED_DELAY =
+  /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\)(, read_ct = read_ct - 1)? WHERE msg_id = \$1::bigint AND read_ct = \$2(?: AND read_ct > 0)? RETURNING msg_id$/;
+
+const DELETE = /^SELECT pgmq\.delete\(\$1, \$2::bigint\)(?: AS done)?$/;
+const PUT_BACK = /^SELECT pgmq\.set_vt\(\$1, \$2::bigint, clock_timestamp\(\)\)$/;
 const CLAIM = /^WITH read_next AS .* UPDATE pgmq\."q_(\w+)" AS job SET vt = /;
 const BOUNDS = /^SELECT \(WITH RECURSIVE heads AS .* FROM pgmq\."q_(\w+)" .* AS fresh$/;
 /** The changes of a job, by what they set: $3 is what each asks more. */
@@ -210,6 +242,13 @@ const CHANGES: Readonly<
 };
 const FENCED_CHANGE =
   /^UPDATE pgmq\."q_(\w+)" SET (.+) WHERE msg_id = \$1::bigint AND read_ct = \$2( RETURNING msg_id)?$/;
+/** What sends dead letters back, by pages (packages/queue/src/redrive.ts). */
+const LAST_LETTER = /^SELECT coalesce\(max\(msg_id\), 0\)::text AS last FROM pgmq\."q_(\w+)"$/;
+const LETTERS =
+  /^SELECT letter\.msg_id::text AS msg_id, letter\.message FROM pgmq\."q_(\w+)" AS letter WHERE .* LIMIT (\d+) FOR UPDATE SKIP LOCKED$/;
+const SEND_LETTERS =
+  /^WITH letters AS \( DELETE FROM pgmq\."q_(\w+)" WHERE .* INSERT INTO pgmq\."q_(\w+)" \(vt, headers, message\) /;
+
 /** A moment as the bounds of a claim are given: text, which the claim is given back. */
 const moment = (value: unknown): number =>
   value === "-infinity" ? Number.NEGATIVE_INFINITY : Number(value);
@@ -223,18 +262,15 @@ export async function pgmqStatement(
   const text = statement.trim().replaceAll(/\s+/g, " ");
   const reading = READ.exec(text);
   if (reading !== null) {
+    // The commas between the columns, not those of a function's arguments.
+    const asked = (reading[1] as string).split(/, (?![^(]*\))/).map((column) => COLUMNS[column]);
+    if (asked.includes(undefined)) return undefined;
     const given = (word: string | undefined, value: unknown) =>
       Number(word?.startsWith("$") ? value : word);
-    const seconds = given(reading[1], values[1]);
-    const jobs = read(tx, String(values[0]), seconds, given(reading[2], values[2]));
-    return rows(
-      jobs.map((job) => ({
-        msg_id: String(job.id),
-        read_ct: job.readCount,
-        message: structuredClone(job.message),
-        ...(text.includes("AS job_group") ? { job_group: groupOf(job) } : {}),
-      })),
-    );
+    const seconds = given(reading[2], values[1]);
+    const jobs = read(tx, String(values[0]), seconds, given(reading[3], values[2]));
+    const now = tx.database.clock();
+    return rows(jobs.map((job) => Object.assign({}, ...asked.map((column) => column?.(job, now)))));
   }
   const sending = SEND.exec(text);
   if (sending !== null) {
@@ -253,6 +289,25 @@ export async function pgmqStatement(
   if (deleting !== null) {
     const job = await remove(tx, deleting[1] as string, String(values[0]), Number(values[1]));
     return rows(job === undefined ? [] : [{ msg_id: String(job.id) }]);
+  }
+  // What sends dead letters back: by their id alone, as pgmq does.
+  if (DELETE.test(text) || PUT_BACK.test(text)) {
+    const queue = String(values[0]);
+    const table = jobsOf(queue);
+    const id = String(values[1]);
+    const job = await locked(tx, queue, id);
+    if (job === undefined) return rows([{ done: false }]);
+    if (DELETE.test(text)) tx.remove(table, id);
+    else tx.put(table, id, { ...job, visibleAt: tx.database.clock() });
+    return rows([{ done: true }]);
+  }
+  const delaying = FENCED_DELAY.exec(text);
+  if (delaying !== null) {
+    const queue = delaying[1] as string;
+    const id = String(values[0]);
+    const uncount = delaying[2] !== undefined;
+    const done = await delay(tx, queue, id, Number(values[1]), Number(values[2]), uncount);
+    return rows(done ? [{ msg_id: id }] : []);
   }
   const changing = FENCED_CHANGE.exec(text);
   const changed = CHANGES[changing?.[2] ?? ""];
@@ -273,6 +328,7 @@ export async function pgmqStatement(
       after: { read: String(values[2]), fresh: String(values[3]) },
       above: { read: moment(values[4]), fresh: moment(values[5]) },
       readFirst: values[6] === true,
+      parted: text.includes("random()"),
     });
     return rows(
       jobs.map((job, i) => ({
@@ -286,6 +342,38 @@ export async function pgmqStatement(
         place: i + 1,
       })),
     );
+  }
+  const lastOf = LAST_LETTER.exec(text);
+  if (lastOf !== null) {
+    const ids = tx.all(jobsOf(lastOf[1] as string)).map((job) => job.id);
+    return rows([{ last: String(Math.max(0, ...ids)) }]);
+  }
+  const looking = LETTERS.exec(text);
+  if (looking !== null) {
+    const table = jobsOf(looking[1] as string);
+    const now = tx.database.clock();
+    const due = tx
+      .all(table)
+      .filter((job) => job.id > Number(values[0]) && job.id <= Number(values[1]))
+      .filter((job) => job.visibleAt <= now && "message" in (job.message as object))
+      .sort((a, b) => a.id - b.id)
+      .filter((job) => tx.tryLock(table, String(job.id), "update"))
+      .slice(0, Number(looking[2]));
+    return rows(
+      due.map((job) => ({ msg_id: String(job.id), message: structuredClone(job.message) })),
+    );
+  }
+  const moving = SEND_LETTERS.exec(text);
+  if (moving !== null) {
+    const [, from, to] = moving as unknown as [string, string, string];
+    const [ids, moved, apart] = values as [string[], number, number];
+    const letters = ids.flatMap((id) => tx.get(jobsOf(from), id) ?? []).sort((a, b) => a.id - b.id);
+    for (const [place, letter] of letters.entries()) {
+      tx.remove(jobsOf(from), String(letter.id));
+      const { message } = letter.message as { message: unknown };
+      await send(tx, to, message, (Number(moved) + place) * Number(apart), letter.headers);
+    }
+    return { rows: [], rowCount: letters.length };
   }
   const bounding = BOUNDS.exec(text);
   if (bounding !== null) {

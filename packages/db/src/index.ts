@@ -6,6 +6,7 @@ export {
   connectionStillWorks,
   type DatabaseFault,
   databaseFault,
+  databaseMayPass,
   inTransaction,
 } from "./connection.ts";
 export {
@@ -18,6 +19,7 @@ export {
   LOGINS_LOCK,
   type Login,
   LoginError,
+  type LoginLimits,
   loginsFromEnv,
   SERVICE_LOGINS,
   scramVerifier,

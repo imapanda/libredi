@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../../contracts/erp-formats/v1/json.schema.json
+formatVersion: 1
+format: json
+name: ERP orders, JSON
+description: >-
+  The order file of a fictitious ERP with an import in JSON: the orders in an array, in an object
+  that says which import it is for. It is written from the canonical order, whose kind and schema
+  version the file says once for all its orders. Quantities and prices are JSON numbers, written
+  digit by digit: 2.50 stays 2.50.
+layout: array
+wrapper: orders
+indent: 2
+file:
+  - { path: import, value: purchase-orders }
+  - { path: version, value: 1 }
+  - { path: source/kind, field: documentType, required: true }
+  - { path: source/schema, field: schemaVersion, type: integer, required: true }
+fields:
+  - { path: number, field: documentNumber, required: true }
+  - { path: orderedOn, field: issueDate, type: date, required: true }
+  - { path: deliverOn, field: requestedDeliveryDate, type: date }
+  - { path: currency, field: currency }
+  - { path: customer/gln, field: parties.buyer.gln, required: true }
+  - { path: customer/name, field: parties.buyer.name }
+  - { path: shipTo/gln, field: parties.shipTo.gln }
+records:
+  - path: lines
+    source: lines
+    fields:
+      - { path: line, field: lineNumber, type: integer, required: true }
+      - { path: item/gtin, field: product.gtin }
+      - { path: item/code, field: product.supplierItemId }
+      - { path: item/label, field: product.description }
+      - { path: quantity, field: quantity.value, type: decimal, required: true }
+      - { path: unit, field: quantity.unit }
+      - { path: unitPrice, field: unitPrice.amount, type: decimal, scale: 2 }
