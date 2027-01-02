@@ -32,15 +32,21 @@ interface CompiledNode {
   readonly fields?: readonly CompiledNode[];
 }
 
+export interface JsonOptions {
+  /** The time of this document, in milliseconds, when it is not that of the limits. */
+  readonly timeoutMs?: number;
+  /** Sees the output before it is text, and throws to refuse it. */
+  readonly inspect?: (output: unknown) => void;
+}
+
 /** A mapping whose expressions are parsed once, to run on any number of documents. */
 export interface CompiledMapping {
   /** The output for one input document, as JSON data. Throws a {@link MappingError}. */
   run(input: unknown): Promise<Record<string, unknown>>;
   /**
-   * The same output as JSON text, for a caller that writes it to a file. `timeoutMs`: the time of
-   * this document, when it is not that of the limits.
+   * The same output as JSON text, for a caller that writes it to a file.
    */
-  runToJson(input: unknown, timeoutMs?: number): Promise<string>;
+  runToJson(input: unknown, options?: JsonOptions): Promise<string>;
   /** How many expressions it holds, which is what it weighs. */
   readonly expressions: number;
 }
@@ -217,7 +223,7 @@ export function compileMapping(
       return JSON.parse(await this.runToJson(input)) as Record<string, unknown>;
     },
 
-    async runToJson(input, timeoutMs = limits.timeoutMs) {
+    async runToJson(input, { timeoutMs = limits.timeoutMs, inspect } = {}) {
       const run: Run = {
         time: new Allowance(timeoutMs, spent),
         scale: new Scale(limits),
@@ -287,7 +293,9 @@ export function compileMapping(
         return objects.length > 0 ? objects : undefined;
       };
 
-      const text = JSON.stringify((await build(root, "", input, 0)) ?? {});
+      const output = (await build(root, "", input, 0)) ?? {};
+      inspect?.(output);
+      const text = JSON.stringify(output);
       // `measure` counts characters as they are: written as JSON, a quote takes two and a control
       // character six.
       if (text.length > limits.maxOutputSize) throw overLimit("maxOutputSize", limits);

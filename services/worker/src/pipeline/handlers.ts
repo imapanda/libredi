@@ -36,6 +36,7 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
+import { documentsOfErpFile, whichDocument } from "./canonical.ts";
 import {
   DELIVER_QUEUE,
   deliverJobs,
@@ -556,9 +557,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       flow.format.files.length === 1
         ? (flow.format.files[0]?.name as string)
         : (message.fileName ?? flow.format.files[0]?.name ?? "file");
-    let documents: unknown[];
+    let read: unknown[];
     try {
-      documents =
+      read =
         flow.format.format === "csv"
           ? readCsv(flow.format, { [name]: bytes })
           : readFixedWidth(flow.format, { [name]: bytes });
@@ -574,13 +575,14 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, message.id, "received", "parsed", { component });
-    if (documents.length === 0) {
+    if (read.length === 0) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
       });
       return;
     }
+    const { documents, error } = documentsOfErpFile(flow, read);
     const archived: string[] = [];
     const records: DocumentRecord[] = [];
     for (const document of documents) {
@@ -589,7 +591,12 @@ export function createPipeline(dependencies: PipelineDependencies) {
       archived.push(sha256);
       records.push({ sha256, size: canonical.length });
     }
+    // Recorded whatever the check says: the console shows the document at fault.
     await store.setDocuments(client, message.id, "canonical", records);
+    if (error !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error });
+      return;
+    }
     await moved(client, message.id, "parsed", "validated", { component });
     await next(client, job, "message.map", { documents: archived });
   }
@@ -1021,7 +1028,8 @@ export function createPipeline(dependencies: PipelineDependencies) {
     const flow = await flowOf(client, message);
     if (flow === undefined) return;
     const outputs: string[] = [];
-    for (const document of job.payload["documents"] as string[]) {
+    const documents = job.payload["documents"] as string[];
+    for (const [index, document] of documents.entries()) {
       let current = document;
       for (const mapping of flow.mappings) {
         try {
@@ -1033,10 +1041,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
             component,
             error: {
               code: error.code,
-              message: `The mapping "${mapping.name}" failed${field}: ${error.message}`.slice(
-                0,
-                2000,
-              ),
+              message:
+                `The mapping "${mapping.name}" failed${whichDocument(index, documents.length)}${field}: ${error.message}`.slice(
+                  0,
+                  2000,
+                ),
             },
           });
           return;
