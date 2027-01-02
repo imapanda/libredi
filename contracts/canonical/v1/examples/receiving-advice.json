@@ -1,0 +1,38 @@
+{
+  "documentType": "receivingAdvice",
+  "schemaVersion": 1,
+  "documentNumber": "REC-0001",
+  "issueDate": "2030-10-21T15:30:00+02:00",
+  "receivedDate": "2030-10-21",
+  "parties": {
+    "buyer": { "gln": "9520000000011" },
+    "supplier": { "gln": "9520000000035" },
+    "shipTo": { "gln": "9520000000028" }
+  },
+  "references": [
+    { "type": "despatchAdvice", "value": "DES-0001" },
+    { "type": "order", "value": "PO-0001" }
+  ],
+  "lines": [
+    {
+      "lineNumber": 1,
+      "product": { "gtin": "9520000010010" },
+      "despatchedQuantity": { "value": "60", "unit": "PCE" },
+      "receivedQuantity": { "value": "60", "unit": "PCE" },
+      "acceptedQuantity": { "value": "54", "unit": "PCE" },
+      "discrepancies": [{ "reason": "damaged", "quantity": { "value": "6", "unit": "PCE" } }],
+      "sscc": ["395200000000000029"],
+      "batchNumber": "LOT-0001",
+      "notes": ["One carton crushed."]
+    },
+    {
+      "lineNumber": 2,
+      "product": { "gtin": "9520000010027" },
+      "despatchedQuantity": { "value": "30", "unit": "PCE" },
+      "receivedQuantity": { "value": "24", "unit": "PCE" },
+      "discrepancies": [{ "reason": "missing", "quantity": { "value": "6", "unit": "PCE" } }],
+      "sscc": ["395200000000000036"],
+      "batchNumber": "LOT-0002"
+    }
+  ]
+}
