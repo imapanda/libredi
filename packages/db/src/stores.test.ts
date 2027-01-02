@@ -742,12 +742,48 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await of("test", other, ["IC000952"])).toEqual([theirs]);
       expect(await of("test", partner, ["IC000952"])).not.toContain(theirs);
       expect(await of("test", other, ["IC000951"])).toEqual([]);
-      // Of another environment, or not delivered any more: not found.
+      // Of another environment: not found.
       expect(await of("production", partner, ["IC000951"])).toEqual([]);
+      // Whatever its state, with the code of a failed one (#607): the partner may answer before the
+      // result of the delivery is known, or though it is said to have failed.
+      const states = async () =>
+        (
+          await as("libredi_worker", (client) =>
+            store.sentTo(client, "test", String(partner), ["IC000951", "IC000957"]),
+          )
+        ).map((m) => [m.id, m.state, m.errorCode]);
       await as("libredi_worker", (client) =>
         store.record(client, named, move("delivered", "acknowledged")),
       );
-      expect(await of("test", partner, ["IC000951"])).toEqual([]);
+      const waiting = await message("outbound");
+      await as("libredi_worker", async (client) => {
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+        ] as const) {
+          await store.record(client, waiting, move(from, to));
+        }
+        await store.setSent(client, waiting, {
+          reference: "IC000957",
+          sender: "9520000000035",
+          recipient: "9520000000011",
+        });
+      });
+      expect(await states()).toEqual([
+        [named, "acknowledged", undefined],
+        [waiting, "mapped", undefined],
+      ]);
+      await as("libredi_worker", (client) =>
+        store.record(client, waiting, {
+          ...move("mapped", "failed"),
+          error: { code: "UNREACHABLE", message: "no answer" },
+        }),
+      );
+      expect(await states()).toEqual([
+        [named, "acknowledged", undefined],
+        [waiting, "failed", "UNREACHABLE"],
+      ]);
     });
 
     it("counts the partners a sender could be in its environment, and names none (#sender)", async () => {

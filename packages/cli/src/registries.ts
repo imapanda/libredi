@@ -134,30 +134,51 @@ const REGISTRY_SECTIONS = [
 
 /**
  * Reads the documents of overrides that `--overrides` names (files, relative to `cwd`), in the
- * order given, and checks each against the schema of contracts/overrides and against the registry
- * of its directory, which must be one of the registries given: a rule that would silently apply to
- * nothing is refused. A document is checked against the registry the documents before it were
- * applied to, as the validator will see it, so that one can build on another. A document of
- * severities alone needs no registry. A file named twice is read once and applied twice.
+ * order given, and checks that they fit the registries ({@link fitOverrides}). A file named twice
+ * is read once and applied twice.
  */
 export async function loadOverrides(
   paths: readonly string[],
   cwd: string,
   registries: readonly Registry[],
 ): Promise<LoadedOverrides[]> {
+  const loaded = await readOverridesFiles(paths, cwd);
+  fitOverrides(loaded, registries);
+  return loaded;
+}
+
+/** Reads documents of overrides, each checked against the schema of contracts/overrides. */
+export async function readOverridesFiles(
+  paths: readonly string[],
+  cwd: string,
+): Promise<LoadedOverrides[]> {
   const loaded: LoadedOverrides[] = [];
   const read = new Map<string, Overrides>();
+  for (const path of paths) {
+    const file = resolve(cwd, path);
+    const overrides = read.get(file) ?? (await readOverrides(path, file));
+    read.set(file, overrides);
+    loaded.push({ path, name: overrides.name ?? null, overrides });
+  }
+  return loaded;
+}
+
+/**
+ * Checks documents of overrides against the registry of their directory, which must be one of the
+ * registries given: a rule that would silently apply to nothing is refused. A document is checked
+ * against the registry the documents before it were applied to, as the validator will see it, so
+ * that one can build on another. A document of severities alone needs no registry.
+ */
+export function fitOverrides(
+  loaded: readonly LoadedOverrides[],
+  registries: readonly Registry[],
+): void {
   // The registry of each directory as the documents so far leave it.
   const current = new Map<string, Registry>(
     registries.map((registry) => [key(registry), registry]),
   );
-  for (const path of paths) {
-    const file = resolve(cwd, path);
-    let overrides = read.get(file);
-    if (overrides === undefined) {
-      overrides = await readOverrides(path, file);
-      read.set(file, overrides);
-    }
+  for (const { path, overrides: view } of loaded) {
+    const overrides = view as Overrides;
     try {
       const { agency, version, release } = overrides.directory;
       const registry = current.get(key(overrides));
@@ -182,9 +203,7 @@ export async function loadOverrides(
       }
       throw error;
     }
-    loaded.push({ path, name: overrides.name ?? null, overrides });
   }
-  return loaded;
 }
 
 const key = ({ directory }: { directory: { agency: string; version: string; release: string } }) =>
