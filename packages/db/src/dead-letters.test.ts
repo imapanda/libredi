@@ -54,7 +54,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     await owner.query(
       `INSERT INTO api.messages (id, environment_id, direction, state, duplicate_of, replay_of, replay,
           error)
-        SELECT $1, e.id, 'outbound', $2, $3, $4, $4 IS NOT NULL, $5
+        SELECT $1, e.id, 'outbound', $2, $3, $4::uuid, $4::uuid IS NOT NULL, $5
           FROM api.environments e WHERE e.key = 'test'`,
       [
         id,
