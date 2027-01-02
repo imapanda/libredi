@@ -44,6 +44,14 @@ export interface RunningService {
   close(): Promise<void>;
 }
 
+/**
+ * Requests a client sends on one connection before the server closes it. A client keeps its
+ * connections for as long as it is busy, and looks the service's name up, which the DNS of
+ * Compose answers with every replica in turn, only when it opens one: without a limit, a replica
+ * added under load never gets a request, and four connections may all stay with one of two.
+ */
+export const REQUESTS_PER_CONNECTION = 100;
+
 // Both stay below the 20 s stop grace period of compose.yaml, so a replica always gets to exit.
 const FORCE_CLOSE_AFTER_MS = 8_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -60,6 +68,8 @@ export async function startService(options: ServiceOptions): Promise<RunningServ
   const server =
     (await options.createServer?.()) ?? createHealthServer({ service: options.service });
   instrumentServer(server, { routes: options.routes ?? [] });
+  // A server that sets its own limit keeps it.
+  server.maxRequestsPerSocket ||= REQUESTS_PER_CONNECTION;
   const port = options.port ?? readPort();
   const host = options.host ?? "0.0.0.0";
 

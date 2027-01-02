@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 
 /*
@@ -59,16 +58,15 @@ export async function freshDatabase(): Promise<TestDatabase> {
       const dropper = new pg.Client(maintenanceUrl());
       await dropper.connect();
       try {
-        // `pool.end()` resolves once every connection has said goodbye, which the server may not have
-        // read yet. FORCE would end that session itself (57P01), on a socket whose errors nobody
-        // listens to any more: every test passes, and the run fails. So they get a second to leave.
-        for (let tries = 0; tries < 50; tries += 1) {
-          const sessions = await dropper.query(
+        // A pool that has ended closes its sessions without waiting for PostgreSQL to see it: one
+        // that FORCE ends first fails the test run with an error no test awaits (57P01).
+        for (let i = 0; i < 40; i++) {
+          const { rowCount } = await dropper.query(
             "SELECT FROM pg_stat_activity WHERE datname = $1 LIMIT 1",
             [name],
           );
-          if (sessions.rowCount === 0) break;
-          await sleep(20);
+          if (rowCount === 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
         }
         await dropper.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
       } finally {

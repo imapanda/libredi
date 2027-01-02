@@ -74,8 +74,8 @@ flowchart LR
   another open pull request, draft or not, gives the same number to another file
   ([`check-migration-numbers.sh`](../.github/scripts/check-migration-numbers.sh)): one of the two
   takes the next free one.
-- **Fuzzing** (EDIFACT engine): property-based fuzzing of the tokenizer, parser, serializer,
-  validator and CONTRL, 20,000 seeded runs of each property, when the engine changes. A manual run
+- **Fuzzing** (EDIFACT and X12 engines): property-based fuzzing of the tokenizer, parser, serializer,
+  validator and CONTRL, 20,000 seeded runs of each property, when an engine changes. A manual run
   takes a `fuzz-seed` and `fuzz-runs`. See [Performance](performance.md#fuzzing).
 - **Performance** (engine against main): on a pull request that changes the engine, measures the
   engine of the base and of the pull request alternately on one runner (six times each) and fails when
