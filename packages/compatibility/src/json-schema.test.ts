@@ -179,7 +179,15 @@ describe("what users write (accepts)", () => {
       { type: "object" },
       // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
       { type: "object", if: { required: ["a"] }, then: { required: ["b"] } },
-      ['a: if, then, else change: {"if":{"required":["a"]},"then":{"required":["b"]}}'],
+      ['a: if, then, else change: [{"required":["a"]},{"required":["b"]},null]'],
+    ],
+    [
+      "what a condition asks for",
+      // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
+      { type: "object", if: { required: ["a"] }, then: { required: ["b"] } },
+      // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
+      { type: "object", if: { required: ["a"] }, then: { required: ["b", "c"] } },
+      ["a: [then].c: is now required"],
     ],
     [
       "a bound that leaves its number out",
@@ -232,6 +240,17 @@ describe("what users write (accepts)", () => {
       "a name moved to a definition",
       closed({ a: text }),
       { ...closed({ a: { $ref: "#/$defs/t" } }), $defs: { t: text } },
+    ],
+    [
+      "a new property that a condition refuses",
+      // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
+      { ...closed({ a: text }), if: { required: ["a"] }, then: { properties: { a: true } } },
+      {
+        ...closed({ a: text, b: text }),
+        if: { required: ["a"] },
+        // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
+        then: { properties: { a: true, b: false } },
+      },
     ],
     [
       "a bound further away, whichever keyword says it",
@@ -448,6 +467,13 @@ describe("when nothing is listed, every document accepted before is accepted aft
       fc.array(tie("schema"), { minLength: 1, maxLength: 2 }).map((list) => ({ anyOf: list })),
       fc.array(tie("schema"), { minLength: 1, maxLength: 2 }).map((list) => ({ oneOf: list })),
       fc.array(tie("schema"), { minLength: 1, maxLength: 2 }).map((list) => ({ allOf: list })),
+      fc
+        .record(
+          // biome-ignore lint/suspicious/noThenProperty: a keyword of JSON Schema
+          { if: tie("schema"), then: tie("schema"), else: tie("schema") },
+          { requiredKeys: ["if"] },
+        )
+        .map((one) => one as Schema),
       tie("schema").map((inner) => ({ not: inner })),
     ),
   }));
@@ -510,7 +536,7 @@ describe("when nothing is listed, every document accepted before is accepted aft
             )
           ) {
             b[changed] = typeof value === "number" ? value : 1;
-          } else if (["items", "additionalProperties", "not"].includes(changed)) {
+          } else if (["items", "additionalProperties", "not", "then", "else"].includes(changed)) {
             b[changed] = typeof value === "number" ? false : value;
           } else if (["anyOf", "oneOf", "allOf"].includes(changed)) {
             (b[changed] as unknown[]).push(typeof value === "number" ? {} : value);

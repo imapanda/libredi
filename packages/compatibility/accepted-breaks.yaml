@@ -67,13 +67,6 @@ accepted:
     note: docs/upgrades.md#contracts-changed-since-100-rc1
 
   - breaks:
-      - "metric libredi_acknowledgements_overdue: is removed"
-    why: >-
-      The shipped alert read it and no service ever wrote it. The api now writes
-      libredi_acknowledgement_oldest_wait_seconds, which the alert reads (#474).
-    note: docs/upgrades.md#contracts-changed-since-100-rc1
-
-  - breaks:
       - 'examples/flows/csv-to-desadv/desadv.mapping.yaml: fixture "a despatch without packages puts every line in one level": is not valid'
       - 'examples/flows/csv-to-desadv/despatch.mapping.yaml: fixture "a line spread over two pallets": is not valid'
       - "examples/flows/csv-to-desadv/flow.yaml: cannot be promoted"

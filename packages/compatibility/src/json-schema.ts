@@ -531,15 +531,7 @@ class Comparison {
           found.push(`${at(place)}: now refuses ${shown(schema["not"])}`);
         }
       }
-      if (schema["if"] !== undefined) {
-        const only = (one: Keywords): Keywords =>
-          Object.fromEntries(
-            ["if", "then", "else"].flatMap((k) => (k in one ? [[k, one[k]]] : [])),
-          );
-        if (!this.#kept(a, file, (one) => ("if" in one ? only(one) : undefined), only(schema))) {
-          found.push(`${at(place)}: if, then, else change: ${shown(only(schema))}`);
-        }
-      }
+      if (schema["if"] !== undefined) found.push(...this.#conditions(a, { schema, file }, place));
       for (const keyword of AS_A_WHOLE) {
         if (schema[keyword] === undefined) continue;
         const pick = (one: Keywords) =>
@@ -563,6 +555,31 @@ class Comparison {
     return [
       `${at(place)}: may now match two alternatives (${match + 1} and ${second + 1}), which is refused`,
     ];
+  }
+
+  /** Under the same condition, `then` and `else` each on its own; another condition is listed. */
+  #conditions(a: Facts, b: { schema: Keywords; file: string }, place: Place): string[] {
+    const part = (one: { schema: Keywords; file: string }, keyword: string): Located => ({
+      schema: (one.schema[keyword] ?? true) as Schema,
+      file: one.file,
+    });
+    const before = a.parts.find(
+      (one) =>
+        one.schema["if"] !== undefined &&
+        this.#same(part(one, "if"), part(b, "if"), this.#sub, this.#sup),
+    );
+    if (before === undefined) {
+      const { if: when, then, else: otherwise } = b.schema as Record<string, unknown>;
+      return [`${at(place)}: if, then, else change: ${shown([when, then, otherwise])}`];
+    }
+    return (["then", "else"] as const).flatMap((keyword) =>
+      this.compare(
+        [part(before, keyword)],
+        [part(b, keyword)],
+        beside(place, ` [${keyword}]`),
+        false,
+      ),
+    );
   }
 
   /** Whether one of the schemas of `a` has the same part. */

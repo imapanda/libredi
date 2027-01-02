@@ -71,6 +71,24 @@ function metricsRead(tree: Tree): Set<string> {
   return names;
 }
 
+/**
+ * Whether a script writes a metric for the textfile collector of node_exporter: by its whole name, or
+ * by a prefix that it completes (`libredi_storage_$1`).
+ */
+function writtenByScripts(tree: Tree): (name: string) => boolean {
+  const names = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const path of tree.paths.filter((one) => /^scripts\/[a-z0-9-]+\.sh$/.test(one))) {
+    // Not the comments: a metric only named there is not written.
+    const text = tree.text(path).replace(/^\s*#.*$/gm, "");
+    for (const [name] of text.matchAll(/\blibredi_[a-z0-9_]+\b/g)) names.add(name);
+    for (const [, prefix] of text.matchAll(/\b(libredi_[a-z0-9]+_)(?=\$|\/)/g)) {
+      prefixes.add(prefix as string);
+    }
+  }
+  return (name) => names.has(name) || [...prefixes].some((prefix) => name.startsWith(prefix));
+}
+
 /** The names of the shipped alerts, which the routes and silences of Alertmanager match. */
 function alerts(tree: Tree): Set<string> {
   const path = "infra/observability/prometheus/alerts.yml";
@@ -167,12 +185,15 @@ function constants(tree: Tree): Set<string> {
 
 /**
  * The codes that the services write (`FLOW_NOT_CONFIGURED`): the constants of their sources that the
- * documentation names. The others (a variable, a constant of the code) mean nothing to a user.
+ * documentation of a user names. The others (a variable, a constant of a package) mean nothing to
+ * one.
  */
 export function codes(tree: Tree): Set<string> {
   const constant = /(?<![A-Z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Z0-9_])/g;
   const documented = new Set<string>();
-  for (const path of tree.paths.filter((one) => /^(docs|packages|contracts)\/.*\.md$/.test(one))) {
+  for (const path of tree.paths.filter((one) =>
+    /^(docs|contracts|packages\/(cli|alerts))\/.*\.md$/.test(one),
+  )) {
     for (const [name] of tree.text(path).matchAll(constant)) documented.add(name);
   }
   const variables = settings(tree);
@@ -209,11 +230,12 @@ export function compareSurfaces(before: Tree, after: Tree): string[] {
       if (!now.labels.includes(label)) found.push(`metric ${name}: label ${label} is removed`);
     }
   }
-  const readAfter = metricsRead(after);
-  const exported = { has: (name: string) => metricsAfter.has(name) || readAfter.has(name) };
+  // Those of the scripts, as the shipped alerts and dashboards name them. One that they read and that
+  // nothing wrote was never there to rely on.
+  const [writtenBefore, writtenAfter] = [writtenByScripts(before), writtenByScripts(after)];
   for (const name of metricsRead(before)) {
-    if (metricsBefore.has(name) || exported.has(name)) continue; // the first ones are said above
-    found.push(`metric ${name}: is removed`);
+    if (metricsBefore.has(name) || !writtenBefore(name)) continue;
+    if (!metricsAfter.has(name) && !writtenAfter(name)) found.push(`metric ${name}: is removed`);
   }
   gone(alerts(before), alerts(after), "alert");
 

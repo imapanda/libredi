@@ -161,6 +161,16 @@ describe("a change of what people rely on", () => {
     }
   });
 
+  it("lets through a metric that a dashboard read and that nothing ever wrote", () => {
+    const path = "infra/observability/prometheus/alerts.yml";
+    const proposed = {
+      ...release,
+      text: (one: string) =>
+        `${release.text(one)}${one === path ? "\n# libredi_proposed_total" : ""}`,
+    };
+    expect(compareSurfaces(proposed, release)).toEqual([]);
+  });
+
   it("lets through a setting that only a new Compose file needs", () => {
     const path = "compose.region.yaml";
     const tree = {
@@ -176,9 +186,13 @@ describe("a change of what people rely on", () => {
     expect(compareSurfaces(release, tree)).toEqual([]);
   });
 
-  it("a script that is gone", () => {
+  it("a script that is gone, and what it alone wrote", () => {
     const has = (path: string) => path !== "scripts/backup.sh" && release.has(path);
     const tree = { ...release, has, paths: release.paths.filter(has) };
-    expect(compareSurfaces(release, tree)).toEqual(["scripts/backup.sh: is removed"]);
+    expect(compareSurfaces(release, tree)).toEqual([
+      "metric libredi_backup_last_success_timestamp_seconds: is removed",
+      "metric libredi_backup_last_size_bytes: is removed",
+      "scripts/backup.sh: is removed",
+    ]);
   });
 });
