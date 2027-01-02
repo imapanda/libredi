@@ -155,16 +155,17 @@ environment takes every file, marked or not.
 
 Message: Interchange 1 of the file is marked as a test (UNB 0035), and this is production: the file
 is not processed. Ask the partner to send its tests to the test environment. If it leaves the
-indicator on by mistake, ask it to send the file again without it; or set acceptTests in the
-settings of the flow and replay the message, unless a new copy came. Never both: the order would be
-processed twice.
+indicator on by mistake, ask it to send the file again without it, or set acceptTests in the
+settings of the flow and replay the message. Not both: a new copy under another control reference
+is a second order.
 
 What to do: Ask the partner whether it is a test. If it is, nothing else is needed, but to send the
 next ones to the test environment. If the partner leaves the indicator on, which happens after a
 go-live, ask for it to be taken off, and for the file again: its CONTRL already asked for that.
 Meanwhile, \`acceptTests: true\` in the settings of the flow takes its files as real ones: set it in
-test, and promote the flow. Replay the message only if no new copy of it came, and tell the partner
-not to send one: a replay and a copy are two orders for the ERP.
+test, and promote the flow. Before you replay the message, look for a new copy of it. One with the
+same control reference is a duplicate of the replay, or the replay a duplicate of it. One with
+another reference is a second order: nothing links the two, and the ERP would receive both.
 
 **A CONTRL marked as a test** fails the same way in production, and changes nothing. Production
 sends no test, so it answers an interchange of the test environment, whose control reference one of

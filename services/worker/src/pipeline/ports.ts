@@ -46,7 +46,7 @@ export interface StoredMessage {
    * api.mapping_versions, which run instead of those of the flow.
    */
   readonly mappingVersionIds?: readonly string[];
-  /** A replay: the message it repeats. Its interchanges are not claimed. */
+  /** A replay: the message it repeats. It claims its interchanges when no message of its file did. */
   readonly replayOf?: string;
 }
 
@@ -122,7 +122,8 @@ export interface MessageStore {
   /**
    * Claims the interchanges of an inbound message, all or none, so that the same interchange is
    * processed once whatever file it comes in: empty when it claimed them (or had already), else
-   * the interchanges an original claimed already, and then it claimed none. A replay claims none.
+   * the interchanges an original claimed already, and then it claimed none. A replay claims none
+   * when a message of its file holds them, or when it repeats a duplicate: it processes them again.
    */
   claimInterchanges(
     client: SqlClient,

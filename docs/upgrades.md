@@ -103,6 +103,10 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   upgrade were not recorded, so a copy of one is still processed. A partner that starts its
   references again had its new orders processed until now: they become duplicates. Ask it for
   references of its own for each interchange, and for those orders again under new ones.
+- **Replays** (migration 0049): the replay of a file that failed its checks now claims its
+  interchanges. It ends as a `duplicate`, or fails with `INTERCHANGE_RECEIVED_ALREADY`, when the
+  partner sent the same ones again meanwhile and they were processed. It processed them a second
+  time before.
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or

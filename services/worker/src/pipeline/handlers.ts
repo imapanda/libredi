@@ -722,8 +722,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     message: StoredMessage,
     flow: InboundFlow,
   ): Promise<boolean> {
-    if (message.replayOf === undefined || flow.acknowledgements === undefined) return false;
+    if (message.replayOf === undefined) return false;
+    // Whether the flow answers or not: a replay claims what no message of its file did, and two of
+    // them read at the same moment wait for each other here, before either is moved.
     const earlier = await store.earlierReadings(client, message.id);
+    if (flow.acknowledgements === undefined) return false;
     return !(
       earlier.length > 0 &&
       earlier.every(({ errorCode }) => errorCode !== undefined && UNANSWERED.has(errorCode))
@@ -737,7 +740,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
    * every interchange of it is rejected, with the messages at fault.
    *
    * An interchange is answered once (#606): a replay reads the file again for the ERP, and the
-   * partner, which sent it once, had its CONTRL ({@link answeredBefore}).
+   * partner, which sent it once, had its CONTRL ({@link answeredBefore}). Nor does a replay answer
+   * an interchange that another message of the partner holds: that message answered it, and a CONTRL
+   * that rejects the same reference as a duplicate would seem to take the first back.
    */
   async function answer(
     job: Job,
@@ -757,9 +762,11 @@ export function createPipeline(dependencies: PipelineDependencies) {
     // An interchange received already is refused with 26, duplicate detected.
     const refusedInterchange = (interchange: InterchangeSummary) =>
       repeated?.has(interchange.index + 1) === true ? "26" : null;
+    const unanswered = (interchange: InterchangeSummary) =>
+      isAcknowledgement(interchange) ||
+      (message.replayOf !== undefined && repeated?.has(interchange.index + 1) === true);
     // First without numbers: only the interchanges that will be answered take one.
-    const answers = (given: Acknowledged) =>
-      given.contrl !== null && !isAcknowledgement(given.summary);
+    const answers = (given: Acknowledged) => given.contrl !== null && !unanswered(given.summary);
     const asked = acknowledge(bytes, {
       reference: "PROVISIONAL",
       validate: validation,
@@ -777,7 +784,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
     let given = 0;
     const answered = acknowledge(bytes, {
       reference: (interchange) =>
-        isAcknowledgement(interchange) ? "PROVISIONAL" : (references[given++] as string),
+        unanswered(interchange) ? "PROVISIONAL" : (references[given++] as string),
       validate: validation,
       now: dependencies.now?.() ?? new Date(),
       test: isTest(message),
@@ -947,7 +954,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         component,
         error: {
           code: "TEST_IN_PRODUCTION",
-          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it; or set acceptTests in the settings of the flow and replay the message, unless a new copy came. Never both: the order would be processed twice.`,
+          message: `Interchange ${test.index + 1} of the file is marked as a test (UNB 0035), and this is production: the file is not processed. Ask the partner to send its tests to the test environment. If it leaves the indicator on by mistake, ask it to send the file again without it, or set acceptTests in the settings of the flow and replay the message. Not both: a new copy under another control reference is a second order.`,
         },
       });
       return "failed";

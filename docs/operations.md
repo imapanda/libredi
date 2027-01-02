@@ -640,11 +640,18 @@ them for the last hour (`libredi_postgres_duplicate_interchanges_last_hour`), wh
 - **A partner whose control references start again** (a new system, a counter reset): its new
   orders are refused as duplicates of old ones. In the console (*Messages*, state `duplicate`),
   compare each with its original; replay those that are new, and ask the partner to number its
-  interchanges on from where it was. A replay claims nothing: replay each such message once.
-- **A replay of a file that failed its checks** claims nothing, as the file did not: if the partner
-  has also sent it again, corrected, both reach the ERP. Before replaying such a message, look for a
-  later message of the partner with the same interchange. A replay of a duplicate claims nothing
-  either: a later copy from the partner is a duplicate of the first original, still.
+  interchanges on from where it was. The replay of a duplicate claims nothing: replay each such
+  message once. A later copy from the partner is a duplicate of the first original, still.
+- **A replay of a file that failed its checks** claims its interchanges, which the file itself did
+  not do. If the partner also sent it again, corrected, **under the same control reference**, the
+  worker processes the one it reads first, and the other is its `duplicate`: one order for the ERP.
+  Under another reference, as when its system exports the file again, nothing links the two: **the
+  ERP receives the order twice**. So look for the partner's copy before you replay: if there is one,
+  it also holds the correction, and there is nothing to replay. Once a replay is processed, tell the
+  partner not to send the file again: a copy would be answered as a duplicate (26), or be a second
+  order.
+- **A replay of a file that was processed**, by itself or by another replay, claims nothing and is
+  processed again, as asked: the ERP receives its orders each time.
 - **An interchange its partner did not send**: a claim is only as sure as the endpoint the file
   came through. The sender of an interchange must be an identifier of the endpoint's partner, so
   only a file that reached that endpoint can claim that partner's references, and no other partner
