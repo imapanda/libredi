@@ -76,6 +76,8 @@ func classify(err error) *resultError {
 		return &resultError{"INVALID_JOB", "The delivery job is not a valid transport.deliver v1 job."}
 	case errors.Is(err, archive.ErrNotFound), errors.Is(err, archive.ErrCorrupted):
 		return &resultError{"FILE_UNAVAILABLE", "The file is missing from the archive or damaged."}
+	case errors.Is(err, archive.ErrUnavailable):
+		return &resultError{"ARCHIVE_UNAVAILABLE", "The archive did not answer after several attempts."}
 	case as2Error(err) != nil:
 		return as2Error(err)
 	case errors.Is(err, egress.ErrForbidden):

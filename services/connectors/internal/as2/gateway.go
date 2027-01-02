@@ -33,6 +33,8 @@ type Gateway struct {
 	Log       *slog.Logger
 	Metrics   *Metrics
 	Now       func() time.Time
+	// Serving is told of each active endpoint when the configuration is loaded: the service counts its files.
+	Serving func(Endpoint)
 
 	// ConfigEvery is how often a change is looked for (10 s), InboxEvery how often received files are
 	// (3 s).
@@ -59,15 +61,19 @@ type Metrics struct {
 	ConfigFail *obs.Metric
 }
 
+// MostEndpoints is how many AS2 endpoints the metrics tell apart: a thousand partners in each of the two
+// environments, as many as have certificates (services/api, MAX_AS2_CERTIFICATES).
+const MostEndpoints = 2000
+
 // NewMetrics declares them.
 func NewMetrics(r *obs.Registry) *Metrics {
 	if r == nil {
 		return nil
 	}
 	return &Metrics{
-		Ready:      r.Gauge("libredi_as2_endpoint_ready", "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)", "endpoint", "environment"),
+		Ready:      r.Gauge("libredi_as2_endpoint_ready", "1 for an AS2 endpoint the gateway serves, 0 for one it cannot (the log says why)", "endpoint", "environment").AtMost(MostEndpoints),
 		Oldest:     r.Gauge("libredi_as2_oldest_file_age_seconds", "Age of the oldest file waiting in the folders of the AS2 gateway: to_send (the gateway has not taken it) or received (not recorded yet)", "direction"),
-		DaysLeft:   r.Gauge("libredi_as2_certificate_days_left", "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after", "as2_id", "environment"),
+		DaysLeft:   r.Gauge("libredi_as2_certificate_days_left", "Days before the current certificate of an AS2 identifier in use expires, from 90 days on, negative after", "as2_id", "environment").AtMost(2 * MostEndpoints),
 		ConfigFail: r.Counter("libredi_as2_configuration_errors_total", "Times the configuration of the AS2 gateway could not be read or written"),
 	}
 }
@@ -267,6 +273,9 @@ func (g *Gateway) load(ctx context.Context, token string) error {
 			}
 		}
 		for _, e := range byName {
+			if g.Serving != nil {
+				g.Serving(e)
+			}
 			ready := 0.0
 			if rendered.Ready[e.ID] {
 				ready = 1

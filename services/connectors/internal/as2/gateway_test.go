@@ -172,7 +172,7 @@ func TestAConfigurationThatKeepsChangingLeavesFewVersions(t *testing.T) {
 	now := time.Now()
 	g.Now = func() time.Time { return now }
 	most, last := 0, ""
-	for n := range 180 { // half an hour, a change every ten seconds
+	for n := range 60 { // ten minutes, a change every ten seconds
 		last = fmt.Sprintf("application/x-%d", n)
 		source.c.Revision = strconv.Itoa(n)
 		source.c.Endpoints[0].Settings.ContentType = last

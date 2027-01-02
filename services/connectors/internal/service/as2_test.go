@@ -25,6 +25,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/as2"
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -126,11 +127,19 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 	source := &as2Source{c: as2.Configuration{Revision: "1", Certificates: []as2.Certificate{as2Certificate(t, "LIBREDI", true), as2Certificate(t, "ACME", false)},
 		Endpoints: []as2.Endpoint{{ID: "12", Environment: "test", Name: "acme-as2", Partner: "7", Active: true,
 			Settings: as2.Settings{URL: "https://as2.acme.example/", AS2From: "LIBREDI", AS2To: "ACME"}}}}}
-	queue := &jobs.Memory{}
+	queue, registry := &jobs.Memory{}, obs.NewRegistry()
+	counted := func(metric, labels string) float64 {
+		t.Helper()
+		v, there := value(t, registry, `libredi_connector_`+metric+`{endpoint="acme-as2",environment="test"`+labels+`}`)
+		if !there {
+			t.Errorf("no series of %s", metric)
+		}
+		return v
+	}
 	svc, err := New(t.Context(), &Config{ArchiveDir: filepath.Join(root, "archive"), Deliver: &DeliverConfig{},
 		Intake: &IntakeConfig{URL: api.URL, Token: secret.Ref{Env: "T"}, Environment: "test"}},
 		func(string) string { return "tok" }, slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Options{Queue: queue, AS2: &AS2Options{Folders: as2.Folders{Exchange: exchange, Config: filepath.Join(root, "config")},
+		Options{Queue: queue, Metrics: registry, AS2: &AS2Options{Folders: as2.Folders{Exchange: exchange, Config: filepath.Join(root, "config")},
 			Addresses: as2.Addresses{Public: "https://edi.example.org/as2", Relay: "http://connectors:8090"}, Source: source, Every: 50 * time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +175,13 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(outbox, handed)); err != nil || string(b) != "UNB+DESADV'" || name != "desadv.edi" {
 		t.Fatalf("%s holds %q, %v", handed, b, err)
 	}
+	// At zero from the start, so that an alert sees the first error.
+	for _, metric := range []string{"files_received_total", "files_delivered_total", "poll_errors_total"} {
+		if v := counted(metric, ""); v != 0 {
+			t.Errorf("%s is %v", metric, v)
+		}
+	}
+	counted("files_quarantined_total", `,code="DAMAGED"`)
 	// The gateway takes it, sends it, and has its receipt, in which the partner wrote what it wanted.
 	if err := os.Remove(filepath.Join(outbox, handed)); err != nil {
 		t.Fatal(err)
@@ -198,6 +214,11 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 		Disposition: "automatic-action/MDN-sent-automatically; processed/warning: dj vu"}
 	if r := result.Payload; r.Outcome != "delivered" || r.Attempt != 1 || r.Receipt == nil || *r.Receipt != want {
 		t.Errorf("result %+v, receipt %+v", r, r.Receipt)
+	}
+
+	// Waiting for the gateway is no error: the alert of an endpoint nothing reaches counts them.
+	if sent, failed := counted("files_delivered_total", ""), counted("delivery_errors_total", ""); sent != 1 || failed != 0 {
+		t.Errorf("%v delivered, %v errors", sent, failed)
 	}
 
 	// A file the gateway received: the same content in two messages is two records, for the intake to

@@ -225,7 +225,8 @@ func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, i
 		Source: source, Folders: opt.AS2.Folders, Addresses: opt.AS2.Addresses,
 		ConfigEvery: opt.AS2.Every, InboxEvery: opt.AS2.Every,
 		Leases: leaser, Owner: owner, Log: log, Metrics: as2.NewMetrics(opt.Metrics),
-		Outbox: as2.Outbox{Folders: opt.AS2.Folders},
+		Outbox:  as2.Outbox{Folders: opt.AS2.Folders},
+		Serving: func(e as2.Endpoint) { s.endpoint(e.Environment, e.Name).as2() },
 	}
 	g.Inbox = &as2.Inbox{
 		Folders: opt.AS2.Folders, Archive: s.archive,
@@ -233,13 +234,13 @@ func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, i
 			return s.recordAS2(ctx, in, e, m, ref, size)
 		},
 		SetAside: func(e as2.Endpoint, m as2.Message, code string) {
-			s.metrics.incPair(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, e.Name, code)
+			s.endpoint(e.Environment, e.Name).inc(func(m *serviceMetrics) *obs.Metric { return m.quarantined }, code)
 			log.Error("a file received over AS2 is set aside: the partner has its receipt, and a person must look",
 				"endpoint", e.Name, "environment", e.Environment, "code", code, "size", m.Size)
 			log.Debug("a file received over AS2 is set aside", "endpoint", e.Name, "as2MessageId", m.MessageID, "fileName", m.FileName)
 		},
 		Failed: func(e as2.Endpoint, err error) {
-			s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.pollErrors }, e.Name)
+			s.endpoint(e.Environment, e.Name).failed()
 			obs.LogError(context.Background(), log, "the files received over AS2 wait", err, "endpoint", e.Name, "environment", e.Environment)
 		},
 	}
@@ -296,7 +297,7 @@ func (s *Service) recordAS2(ctx context.Context, in *intake.Client, e as2.Endpoi
 		obs.LogWarn(ctx, log, intakeFailure(err), err)
 		return err
 	}
-	s.metrics.inc(func(m *serviceMetrics) *obs.Metric { return m.received }, e.Name)
+	s.endpoint(e.Environment, e.Name).inc(func(m *serviceMetrics) *obs.Metric { return m.received })
 	log.Info("file received", "size", size, "encrypted", m.Encrypted)
 	log.Debug("file received", "fileName", m.FileName, "archiveSha256", string(ref), "as2MessageId", m.MessageID)
 	return nil
