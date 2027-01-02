@@ -65,9 +65,6 @@ const fields = {
   destinationEndpointId: endpointId(
     "The id of the endpoint the worker delivers to, which every flow needs: the ERP's for an inbound flow, the partner's for an outbound one.",
   ),
-  validation: z
-    .enum(["strict", "lenient"])
-    .describe("Recorded with the flow; today a file with an error is refused with either."),
   acknowledgement: z
     .enum(["none", "contrl"])
     .describe("`contrl`: answer the partner; then name settings.acknowledgements.endpoint."),
@@ -86,7 +83,7 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "list_flows",
     title: "List flows",
     description:
-      "Lists the flows of one environment, a page at a time: partner, direction, message type and version, endpoints, validation, acknowledgement, and the mapping versions they run; not their settings, which get_flow gives. Use it to find a flow's id, or which mapping versions run. Flows reach production by promotion from test only.",
+      "Lists the flows of one environment, a page at a time: partner, direction, message type and version, endpoints, acknowledgement, and the mapping versions they run; not their settings, which get_flow gives. Use it to find a flow's id, or which mapping versions run. Flows reach production by promotion from test only.",
     input: {
       environment,
       text: searched("Only those with this in their name or message type.", "ORDERS"),
@@ -151,7 +148,6 @@ export function registerFlowTools(tools: Toolbox): void {
       name: fields.name,
       sourceEndpointId: fields.sourceEndpointId.default(null),
       destinationEndpointId: fields.destinationEndpointId.default(null),
-      validation: fields.validation.default("strict"),
       acknowledgement: fields.acknowledgement.default("none"),
       settings: fields.settings.default({}),
       enabled: fields.enabled.default(true),
@@ -229,14 +225,13 @@ export function registerFlowTools(tools: Toolbox): void {
     name: "update_flow",
     title: "Change a flow in test",
     description:
-      "Changes a flow of a test environment: the mapping versions it runs, its endpoints, validation, acknowledgement, settings, name, whether it is enabled. Use it to run a new mapping version, from the next message on: a version of the mapping it runs, not of another, when that one has fields of low confidence, which a person alone leaves behind. What is not given stays as it is; `settings` and `mappings`, when given, replace all of theirs: read them with get_flow first. Production is not changed: a person promotes the flow.",
+      "Changes a flow of a test environment: the mapping versions it runs, its endpoints, acknowledgement, settings, name, whether it is enabled. Use it to run a new mapping version, from the next message on: a version of the mapping it runs, not of another, when that one has fields of low confidence, which a person alone leaves behind. What is not given stays as it is; `settings` and `mappings`, when given, replace all of theirs: read them with get_flow first. Production is not changed: a person promotes the flow.",
     input: {
       environment: testEnvironment,
       id: itemId("The id of the flow, from list_flows."),
       name: fields.name.optional(),
       sourceEndpointId: fields.sourceEndpointId.optional(),
       destinationEndpointId: fields.destinationEndpointId.optional(),
-      validation: fields.validation.optional(),
       acknowledgement: fields.acknowledgement.optional(),
       settings: sameSettings
         .optional()
