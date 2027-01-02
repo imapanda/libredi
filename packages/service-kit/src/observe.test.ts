@@ -72,7 +72,7 @@ describe("nameRoute", () => {
     expect(registry.render()).toContain(
       'libredi_http_requests_total{method="GET",route="/messages/:id",status="200"} 1',
     );
-    expect(registry.render()).not.toContain("42\"");
+    expect(registry.render()).not.toContain('42"');
     await tracer.flush();
     expect(exporter.spans.map((span) => span.attributes["http.route"])).toEqual([
       "/messages/:id",

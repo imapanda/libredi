@@ -38,7 +38,7 @@ export const loadMetrics = (): MetricsCatalogue =>
 
 /** The sections of the page: the first whose test passes takes the metric. */
 const SECTIONS: readonly (readonly [string, (metric: CataloguedMetric) => boolean])[] = [
-  ["Messages", ({ from }) => from.length === 1 && from[0] === "api"],
+  ["Messages, and the tokens of the api", ({ from }) => from.length === 1 && from[0] === "api"],
   ["Jobs and queues", ({ name }) => /^libredi_(jobs?|queue)_/.test(name)],
   ["Endpoints", ({ name }) => name.startsWith("libredi_connector_")],
   ["The SFTP gateway", ({ name }) => name.startsWith("libredi_sftp_gateway_")],
@@ -50,7 +50,8 @@ const SECTIONS: readonly (readonly [string, (metric: CataloguedMetric) => boolea
 ];
 
 const cell = (text: string) => text.replaceAll("|", "\\|");
-const code = (names: readonly string[]) => names.map((name) => `\`${name}\``).join(", ");
+const code = (names: readonly string[]) =>
+  names.length === 0 ? "none" : names.map((name) => `\`${name}\``).join(", ");
 
 const bound = (label: LabelBound) =>
   "values" in label
