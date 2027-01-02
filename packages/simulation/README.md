@@ -44,7 +44,7 @@ minutes: one is some tens of milliseconds for hours of simulated time.
 | The worker | Its code: the pipeline and its handlers, the results of deliveries, the handler of dead letters, the stored flows and the news of a promotion, the wake-ups; `consume` of `@libredi/queue` with its leases, heartbeats and retries; the stores of `@libredi/db`; the EDIFACT engine, the mappings and the ERP formats, on the reference flows `orders-to-csv` and `csv-to-ordrsp` |
 | The api | Its intake (`IntakeService`) and its PostgreSQL adapters for the messages and their jobs, for `POST /messages/archived` and `POST /messages/{id}/replay` |
 | PostgreSQL and pgmq | A model (`src/postgres`): READ COMMITTED, row locks and who waits for them, unique indexes, savepoints, deadlocks, aborted transactions, and the functions of the migrations that the pipeline calls. `conformance.test.ts` compares it with PostgreSQL, statement by statement |
-| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, the push of a file, the watcher of a drop folder, and the SFTP gateway: its rule on uploads (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
+| The connectors | A model written from their Go code (`src/world/connectors.ts`): the consumer of deliveries, which puts off those of an endpoint that has all it may take, the push of a file to a server or into a folder, the leases that replicas share, the watcher of a drop folder, and the SFTP gateway: its rule on uploads (`infra/sftpgo/upload-rule.json`), the hook and the sweeper. A bug of the Go code is not found here; a bug of the protocol between the services is |
 | The archive, the translator | In memory, behind calls that can fail. The translator runs the real evaluator |
 | The partners and the ERP | Two partners and one ERP, which send files, some damaged, some that the translator fails on each time or that end the worker each time, some under the name of another partner, some again (the same file, its bytes under another name, its interchange in other bytes), some partners all of them under one name; they take what they receive, and acknowledge it |
 | The people | One who replays messages, sometimes too early or with two clicks, with the versions of today or the first ones, and who sends a delivery that was given up again (`redrive` of `@libredi/queue`); one who promotes a second version of a mapping |
@@ -105,9 +105,9 @@ that name.
   second: a sweep takes the message of the first for that of the second. Nothing is lost but the
   trace of a duplicate.
 - **Of the connectors,** neither e-mail, webhooks, AS2, FTP servers that replace a file on a rename
-  and polled servers, nor the time limit of a delivery, the places of an endpoint, the marker files
-  of a drop folder, or a file read while it is being written; of the gateway, neither the rule on
-  renames nor the temporary names it leaves out.
+  and polled servers, nor the time limit of a delivery, the marker files of a drop folder, or a file
+  read while it is being written; of the gateway, neither the rule on renames nor the temporary
+  names it leaves out.
 - **Short outages of the archive.** A delivery is given up within half a minute
   ([#664](https://github.com/imapanda/libredi/issues/664)). A partner's server or the folder of the
   ERP may be down for longer, as a person then sends the delivery again; the archive is never out
