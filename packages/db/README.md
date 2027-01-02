@@ -119,7 +119,7 @@ another. [`0001`](migrations/0001_roles_and_schemas.sql) creates:
 | Role | Schema | May |
 | --- | --- | --- |
 | `libredi_owner` | owns `api`, `worker`, `connectors` | Everything: migrations run as it. Not a service |
-| `libredi_api` | `api` | Read and write configuration and messages, set up counters, add to the audit log |
+| `libredi_api` | `api` | Read and write configuration, record messages, read the counters, add to the audit log ([the whole list](#the-rights-the-api-uses-0040)) |
 | `libredi_worker` | `worker` | Its own tables; in `api`, only the `worker_*` functions, `try_transition` and `allocate_flow_reference`, which run as their owner (#558) |
 | `libredi_connectors` | `connectors` | Its own tables: the failures in a row of the files of its sources, and those set aside (`file_failures`, #275), how the SFTP gateway takes each of its users (#646), and when each of its sources is due next (`turns`) |
 
@@ -170,7 +170,8 @@ queue was last notified, nor how often it may be.
   gate: it inserts a message only as `received` (or `duplicate` of an original, checked by a
   trigger) through column privileges, cannot update `state` or `error`, and cannot write
   `transitions`, which only the function writes. The audit log can only be added to. Counters
-  can be set up, but their next number never moved back.
+  are read only for it: the worker moves them through a function, and an operator sets their
+  prefix, width or next number as the owner.
 
 ## Tables
 
@@ -332,8 +333,7 @@ the schema is checked by code that uses it:
 | --- | --- | --- |
 | `PgMessageStore` | the worker's `MessageStore` (services/worker, `src/pipeline/ports.ts`) | Only through functions of 0009, as `libredi_worker`, which reads and writes no table of `api`: `worker_message` (with, for a replay, the message it repeats and the mapping versions chosen), `worker_output_files`, `try_transition` (a move that answers false instead of failing, so the job's transaction goes on), `worker_record_output` (the output of a message, once; a replay is a message with outputs of its own), `worker_mark_delivered` (per file: unknown, already, some, all), `worker_record_sent` and `worker_awaiting_acknowledgement` (the interchange sent, for its CONTRL) |
 | `PgReferences` | the worker's `References` | `allocate_flow_reference`: `api.allocate_reference` for the partner and environment of the flow, locked until the transaction ends and given back if it rolls back |
-| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke (the date of the first revocation stays), nothing else |
-| `PgDuplicateStore`, `recordIntake` | the api's intake and `DuplicateStore` (#249) | The claim is the insertion: `messages_same_content` and `interchanges_same_reference` admit one original; two copies at the same moment, the second waits, violates the index, and is recorded again, under a savepoint, as the duplicate it is |
+| `PgTokenRepository` | the api's `TokenRepository` (#264) | `api.tokens`: only the SHA-256 of a secret, the api may insert and revoke, nothing else; `revoke` keeps the date of the first revocation |
 
 Every call takes the connection it is given: the one of the job's or the request's transaction.
 
@@ -439,6 +439,24 @@ From the production review of `0021`:
   its database role.
 - A policy without a default is compared on the types it names only.
 
+### The lists of the api at volume ([`0039`](migrations/0039_lists_at_volume.sql))
+
+What `GET /messages` and `GET /audit` need to read a few pages of tables of millions of rows, whatever
+they look for ([the measures](../../docs/performance.md#the-database-at-a-year-of-production-2027-01-01)).
+
+- `api.messages`: an index in the order of the list (`received_at`, then `id`) for an environment,
+  for a partner, for the failed messages and for the duplicates; and one of the groups of three
+  letters of the file names (`pg_trgm`, in the schema `extensions` unless the database had it
+  already), for a search of any part of them.
+- `api.messages_in_progress` has the messages between their reception and the end of their processing
+  (`received`, `parsed`, `validated`, `mapped`): a few rows, for a list, a gauge or a sweep that looks
+  for them without reading `api.messages`. Triggers of `api.messages` write it, whoever makes the move.
+- A failed message has an error, and only a failed one (`messages_failed_error`): the index of the
+  failed messages relies on it, since none may have `state` (below). A move to `failed` that gives no
+  error gets the code `UNKNOWN`. That move writes to every index, as does one to `duplicate`: two
+  messages in a hundred.
+- `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
+
 ### Inbound interchanges received again ([`0031`](migrations/0031_inbound_interchanges.sql))
 
 The second duplicate key of ADR 5, for inbound files (#556): the same interchange (environment,
@@ -481,6 +499,27 @@ polled every five minutes is, whatever the number of replicas
 turn on half-empty pages (HOT). Who works now is not in the table: it is an advisory lock, which
 PostgreSQL frees with the connection of a replica that dies.
 
+### The rights the api uses ([`0040`](migrations/0040_rights_in_use.sql))
+
+The api's role keeps what its code writes, and no other right. What it no longer may:
+
+- change a message once recorded (its file, its flow, its partner), as the worker reads them at each
+  step;
+- add interchanges, documents or files of a message, which are the worker's;
+- change the id, the environment or the creation date of a partner or of a mapping;
+- create a counter of references, or change its prefix or its width: an operator does it as the
+  owner ([disaster recovery](../../docs/disaster-recovery.md));
+- change an identifier of a partner or a mapping of a flow in place: it replaces them whole;
+- choose the id or the time of an entry of the audit log, or write one in the name of a service. A
+  row-level policy refuses `actor_kind = 'service'` from the api's role, and a constraint refuses it
+  for a replay, whose author `api.replay_message` takes from its caller. The triggers and functions
+  that record the entries of the services run as the owner of the table, which the policy does not
+  bind. Who the user or the token is stays the api's word.
+
+`src/schema.test.ts` holds the whole list of what the api's role may write in the three schemas,
+with the code that needs each right, and of the functions that run as their owner for it. A grant
+that no code uses fails it, so a later migration adds its own line there.
+
 ### The queues at volume ([`0043`](migrations/0043_queue_claims.sql))
 
 - **`api.prepare_queue(queue)`** makes a queue ready for the claims of its consumer
@@ -516,7 +555,7 @@ schema with the same write pattern. Its findings shaped these choices:
 
 | Finding | In this schema |
 | --- | --- |
-| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: three steps, three HOT updates. Failed and stuck messages are found from `transitions` (BRIN on time) |
+| `messages` updates were 98 % HOT, because no index is on `state` (finding 6, question 8) | No index has `state` or `updated_at`, even as a predicate (a partial index on `state = 'failed'` made every update non-HOT, as the review measured), and `fillfactor` is 80 so that each page has room. A test measures it: four steps, four HOT updates. Failed messages are found by their error, and those in progress in a table of their own (0039) |
 | Commits, not CPU, are the cost: 7 write commits per message (finding 3, questions 1 to 3) | One `record_transition` call per step makes the update, the history row and the check one statement, sent with the job in the caller's transaction. How many steps are durable jobs is the worker's design |
 | The content-hash unique index is probably the costliest of `messages` (question 5) | Kept: ADR 5 asks for it and #77 for constraints. It is partial (originals only) and the hash is stored once in `archive_objects` as `bytea` (32 bytes, not 64 characters of hex). Measuring it is listed below |
 | Foreign keys cost a row lock per child insert, about 0.25 KB of WAL per message (question 6) | Kept: correctness first, at a measured small cost. `transitions` has one foreign key to `messages` and one to the moves table |
@@ -611,7 +650,7 @@ works in a database of its own, copied from a template.
   duplicates recorded, the same bytes from two partners, a message without a partner, an interchange
   that claims another environment; a partner, its name and identifiers per environment, and an
   identifier, endpoint, flow, counter or message that points to the partner of another environment;
-  a message that would enter beyond `received`; the HOT updates of three steps, measured; the whole
+  a message that would enter beyond `received`; the HOT updates of four steps, measured; the whole
   lifecycle through `record_transition` (as its owner), a move the lifecycle does not have, a message
   no longer in the expected state, the error kept and cleared by a late delivery; the worker cannot
   read the tables of the api, the api cannot change a state directly, write a transition, move a
