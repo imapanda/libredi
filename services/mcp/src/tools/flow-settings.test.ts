@@ -53,7 +53,7 @@ describe("the settings of a flow, as its contracts have them", () => {
     const party = { id: "9520000000011", qualifier: "14" };
     const unb = { syntax: { identifier: "UNOC", version: 3 }, sender: party, recipient: party };
     expect(wrong(envelope, unb)).toEqual([]);
-    expect(wrong(envelope, { ...unb, sender: undefined, recepient: party })).toEqual([
+    expect(wrong(envelope, { ...unb, sender: undefined, receiver: party })).toEqual([
       "sender: invalid_type",
       ": unrecognized_keys",
     ]);
