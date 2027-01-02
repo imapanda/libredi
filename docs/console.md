@@ -371,8 +371,8 @@ nothing is recorded, sent or processed. The result lists each problem with its l
 segment, in plain words ([validation errors](validation-errors.md)), and says what was checked
 (the envelopes only when no directory is installed). The directories are the registries of
 `config/registries` ([install](install.md#first-partner-over-sftp), step 6), which the api reads when
-it starts. Compose gives it no overrides yet
-([#711](https://github.com/imapanda/libredi/issues/711)): the list of them is empty.
+it starts. Compose gives it no overrides, so the list of them is empty: try a file with the
+partner's rules with `libredi convert`, which reads those that the flow names.
 
 ## Usage
 

@@ -106,8 +106,8 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
 - **Partner overrides** (#711): the worker now applies those in the settings of a flow
   (`settings.overrides`), which nothing read in 1.0.0-rc.1. If a flow of yours has some, try it in
   test first. A document can no longer change the severity of `MISSING_ENVELOPE_SEGMENT` or
-  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. The
-  api does not start with such a document in `LIBREDI_OVERRIDES_DIR`, and says which one.
+  `UNEXPECTED_SEGMENT`, which would hide a part of a file that no one reads: remove these lines. With
+  such a document in `LIBREDI_OVERRIDES_DIR`, the api checks no sample, and says which one.
 - **What goes to partners** (#604, #608, migration 0036): the test environment marks every
   interchange and CONTRL as a test (UNB 0035) and names it `<reference>.test.edi`, and production
   marks none, whatever `envelope.test` says in a flow's settings. The api now answers 400 to a flow
