@@ -963,6 +963,9 @@ importers:
       '@libredi/queue':
         specifier: workspace:*
         version: link:../../packages/queue
+      '@libredi/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       '@libredi/service-kit':
         specifier: workspace:*
         version: link:../../packages/service-kit
@@ -976,6 +979,9 @@ importers:
       '@electric-sql/pglite':
         specifier: 'catalog:'
         version: 0.6.4
+      '@libredi/translator':
+        specifier: workspace:*
+        version: link:../translator
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12

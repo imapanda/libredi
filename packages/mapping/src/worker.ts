@@ -5,6 +5,8 @@ import { createHandler, isStatsRequest, type Job, type StatsRequest } from "./se
 
 export type { Job, Reply, StatsReply, StatsRequest } from "./serve.ts";
 
+// By the clock, as the pool sees a thread from outside: with the two apart, the pool would stop a
+// worker that was about to say which field it was at.
 const handler = createHandler(workerData as Limits);
 
 parentPort?.on("message", async (message: Job | StatsRequest) => {
