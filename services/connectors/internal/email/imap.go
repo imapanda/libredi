@@ -195,6 +195,14 @@ type Poller struct {
 	// TooLarge, when set, is told of a message or an attachment over its limit: the message
 	// goes to the error mailbox, where a person sees it, instead of being tried again.
 	TooLarge func(what string, size int64)
+	// SetAside, when set, is told of each message of an allowed sender that holds no file to take (none,
+	// too many, or not a mail that can be read) or a file refused for good, once it is in the error
+	// mailbox.
+	SetAside func()
+	// Polled, when set, is told of each poll that went through every unseen message, or that started on
+	// messages for as long as it may, clean when none failed. Not of one that stopped on the way: the
+	// server or the intake no longer answered.
+	Polled   func(clean bool)
 	Leases   lease.Leaser
 	Owner    string
 	password string
@@ -354,6 +362,9 @@ func (p *Poller) poll(ctx context.Context, h *lease.Held) ([]Received, error) {
 	for reconnects := 0; ; reconnects++ {
 		again, err := p.session(ctx, run)
 		if !again || reconnects >= maxReconnects || ctx.Err() != nil {
+			if p.Polled != nil && run.through {
+				p.Polled(len(run.problems.errs) == 0)
+			}
 			return run.got, run.problems.joined(err)
 		}
 		run.problems.add(err)
@@ -369,6 +380,7 @@ type pollRun struct {
 	problems problems
 	left     int  // messages in a row left in the mailbox
 	loggedIn bool // the server took the password in this poll
+	through  bool // nothing stopped the poll on its way
 }
 
 // session processes, through one connection, the unseen messages not tried yet. again is true when
@@ -425,7 +437,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 			continue // a message cut in this poll is tried again: to be moved
 		}
 		if time.Now().After(run.until) {
-			return false, nil // the others at the next poll
+			break // the others at the next poll
 		}
 		run.tried[uid] = true
 		left, err := p.process(ctx, run, client, conn, uid)
@@ -460,6 +472,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		}
 		run.problems.add(err)
 	}
+	run.through = true
 	return false, nil
 }
 
@@ -504,11 +517,16 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	}
 	uids := imap.UIDSetNum(uid)
 	// The message goes to the error mailbox, or stays when the server does not move it.
-	refuse := func(why error) (bool, error) {
-		conn.Allow(replies.Reply)
-		err := moved(p.failed(client, uids), p.Config.ErrorMailbox)
-		return err != nil, errors.Join(why, err)
+	refuseBy := func(move func(*imapclient.Client, imap.UIDSet) error) func(error) (bool, error) {
+		return func(why error) (bool, error) {
+			conn.Allow(replies.Reply)
+			err := moved(move(client, uids), p.Config.ErrorMailbox)
+			return err != nil, errors.Join(why, err)
+		}
 	}
+	refuse := refuseBy(p.failed)
+	// The same for a message that may be a stranger's: no file of a partner is set aside.
+	refuseSender := refuseBy(p.toErrorMailbox)
 	// The same for a message that is done with.
 	finish := func() (bool, error) {
 		conn.Allow(replies.Reply)
@@ -561,12 +579,14 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		}
 		p.theirs[uid] = true
 		return false, nil
-	case headerErr != nil && (from == "" || Allowed(from, p.Config.AllowedSenders)):
+	case headerErr != nil && from == "":
+		return refuseSender(headerErr)
+	case headerErr != nil && Allowed(from, p.Config.AllowedSenders):
 		return refuse(headerErr)
 	case from == "":
 		// Not as one from someone else, which is done with: a person looks at who sent it.
 		p.rejected(Refusal{Code: RefusedSender, Reason: ReasonNoSender, MessageID: messageID})
-		return refuse(nil)
+		return refuseSender(nil)
 	case !Allowed(from, p.Config.AllowedSenders):
 		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: messageID})
 		return finish()
@@ -577,7 +597,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// Before the body, which may be large, is asked for.
 	if ok, why := p.authenticated(header, from, single); !ok {
 		p.rejected(Refusal{Code: RefusedAuthentication, Reason: why, From: from, MessageID: messageID})
-		return refuse(nil)
+		return refuseSender(nil)
 	}
 	mailID := messageID
 	if mailID == "" {
@@ -963,9 +983,18 @@ func messageIDOf(h mail.Header) string {
 	return id
 }
 
-// failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
-// or marks it as seen when there is none.
+// failed sets aside a message Libredi cannot take (toErrorMailbox), and says so.
 func (p *Poller) failed(client *imapclient.Client, uids imap.UIDSet) error {
+	err := p.toErrorMailbox(client, uids)
+	if err == nil && p.SetAside != nil {
+		p.SetAside()
+	}
+	return err
+}
+
+// toErrorMailbox moves a message to the error mailbox, where a person sees it, or marks it as seen
+// when there is none.
+func (p *Poller) toErrorMailbox(client *imapclient.Client, uids imap.UIDSet) error {
 	if p.Config.ErrorMailbox != "" {
 		_, err := client.Move(uids, p.Config.ErrorMailbox).Wait()
 		return err

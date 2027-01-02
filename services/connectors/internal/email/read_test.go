@@ -362,8 +362,13 @@ func TestIMAPPollOfAMailboxWithManyMessages(t *testing.T) {
 	}
 	s.add(t, sequence(50)...)
 	p.pollFor = time.Nanosecond
+	var polled []bool
+	p.Polled = func(clean bool) { polled = append(polled, clean) }
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 0 {
 		t.Fatalf("out of time: %d files, %v; want none, and no error", len(got), err)
+	}
+	if !slices.Equal(polled, []bool{true}) {
+		t.Fatalf("polls told of: %v; want a clean one, as the mailbox is read", polled)
 	}
 	p.pollFor = 0
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 50 {
@@ -457,6 +462,7 @@ func TestIMAPPollStopsWhenNothingCanBeHandedOver(t *testing.T) {
 	p := s.poller(t, sequence(50)...)
 	offered := 0
 	p.Deliver = func(context.Context, Received) error { offered++; return errors.New("the token is refused") }
+	p.Polled = func(bool) { t.Error("told of a poll that stopped on its way") }
 	for poll := range 3 {
 		if _, err := p.PollOnce(t.Context()); err == nil || !strings.Contains(err.Error(), "3 messages in a row could not be read or handed over") {
 			t.Fatalf("poll %d: %v", poll, err)
@@ -473,6 +479,7 @@ func TestIMAPPollStopsWhenNothingCanBeHandedOver(t *testing.T) {
 		t.Fatalf("%v, %d commands; want one try", err, s.commands.Load()-commands)
 	}
 	p.Archive = memory
+	p.Polled = nil
 	p.Deliver = func(context.Context, Received) error { return nil }
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 50 {
 		t.Fatalf("once it works: %d files, %v; want 50", len(got), err)
@@ -757,6 +764,7 @@ func TestIMAPPollOfSendersWrittenAsProgramsDo(t *testing.T) {
 		p.Config.RequireAuthentication = mode
 		var refused []string
 		p.Rejected = func(r Refusal) { refused = append(refused, r.Code+" "+r.Reason) }
+		p.SetAside = func() { t.Error("a mail of a stranger counts as a file set aside") }
 		got, err := p.PollOnce(t.Context())
 		if err != nil || len(got) != 1 || got[0].From != "orders@partner.test" {
 			t.Fatalf("%s: %+v, %v", mode, got, err)
