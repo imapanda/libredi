@@ -173,6 +173,7 @@ The partner says it sent it, and *Messages* does not show it.
 | `a file set aside`, code `FAILED` | The file itself failed 5 times in a row: it cannot be read, or changes while it is read | Ask the partner for it again; or release it |
 | `a file set aside`, code `TOO_LARGE`, or `a file over the maximum of its endpoint` | Over `maxFileBytes` of the endpoint (50 MiB) | Raise it, or ask for smaller files |
 | `polling stopped: fix the endpoint's configuration and restart` | The server refused the login or the host key: the connectors stop rather than lock the account | Test the connection, correct it, `docker compose restart connectors` |
+| `poll failed`, code `ANSWER_TOO_LONG` | The folder of the server holds more than about 25,000 files, and none is taken | Move those that were processed elsewhere, and have it done for the next ones (`poll.moveTo`, [limits](connectors.md#endpoints)) |
 | `mail refused`, code `SENDER_NOT_ALLOWED` | The sender is not in `allowedSenders`. The mail is with the processed ones | Add it, restart the connectors, mark the mail as unread (or move it back) |
 | `mail refused`, code `SENDER_NOT_AUTHENTICATED` | Your mail server did not say that the mail passed DMARC (or DKIM), or `authServId` is not its name. The mail is in `errorMailbox`, or marked as read when the endpoint names none | Compare the mail's first `Authentication-Results` header with `authServId` ([email](connectors.md#files-in)) |
 | Code `MAIL_NESTED_TOO_DEEP` | The parts of a mail are nested deeper than the connectors read. It went to `errorMailbox` unread, or is marked as read | Ask for the file in a plain mail, as an attachment |
@@ -193,6 +194,7 @@ servers, drop folders, mailboxes and webhooks (to which it posts nothing), from 
 | Connection, `CONNECT_FAILED` | Nothing listens there, or a firewall refuses | The port; whether the partner has opened it to your address |
 | Connection, `DESTINATION_FORBIDDEN` | The address is inside your network | `egress.allow`, if it is meant |
 | Any step, `TIMEOUT` | No answer in time | Often a firewall that drops: the partner |
+| Any step, `ANSWER_TOO_LONG` | A folder with more than about 25,000 files, or not a server of this kind | Sort the folder out at its source; the host and the port |
 | TLS, `TLS_EXPIRED`, `TLS_UNTRUSTED` | The certificate has ended; or it has an unknown authority or another name | The partner; `caFile` for an authority of its own |
 | TLS, `TLS_FAILED` | No TLS there, or another kind | `tls` and the port: 993 and 990 speak TLS at once, 143 and 21 after a command |
 | SSH host key, `HOST_KEY_MISMATCH` | The server shows another key than the pinned one | Ask the partner, by another channel, before you change the pin ([a host key](operations.md#a-certificate-or-a-host-key)) |
