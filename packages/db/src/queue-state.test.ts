@@ -114,13 +114,18 @@ describe.skipIf(TEST_DATABASE_URL === "")("api.queue_state", () => {
   });
 
   it("costs as much with 100,000 more jobs that wait, and statistics made before them", async () => {
+    // The least of a few: PostgreSQL reads its catalogue again, hundreds of pages, each time the
+    // table was written or analyzed meanwhile.
     const pages = async (): Promise<number> => {
-      const { rows } = await owner.query(
-        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.queue_state('${QUEUE}', 100)`,
-      );
-      return rows[0]["QUERY PLAN"][0].Plan["Shared Hit Blocks"];
+      const read: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const { rows } = await owner.query(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT * FROM api.queue_state('${QUEUE}', 100)`,
+        );
+        read.push(rows[0]["QUERY PLAN"][0].Plan["Shared Hit Blocks"]);
+      }
+      return Math.min(...read);
     };
-    await pages(); // the catalogue, read once per session
     const before = await pages();
     await fill("test/c", 100_000, -60);
     // An index entry or two per group; the table and its index hold thousands of pages more.
