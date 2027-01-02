@@ -105,7 +105,18 @@ phase2 6.3.2 and mendelson opensource AS2 1.1 b69 as two more partners. It runs 
 Libredi would deploy ([`infra/as2-gateway`](../../infra/as2-gateway/README.md)), not on OpenAS2 as
 it ships. [The report](../../infra/as2-eval/results/matrix.md) lists every case.
 
-@TABLE@
+| Group | What | Cases | As expected |
+| --- | --- | --- | --- |
+| Partner to gateway | Each of the four stations, compressed or not, with both kinds of receipt | 16 | 16 |
+| Gateway to partner | The same, the other way | 13 | 13 |
+| 50 MB file | Each station, both ways (OpenSSL one way) | 7 | 7 |
+| Messages received | What must be refused, and what must be taken | 23 | 23 |
+| Receipts | What counts as a delivery, and what does not | 28 | 28 |
+| What OpenAS2 does not say | Deliveries nobody can make, and configurations | 5 | 5 |
+| Many at once | More than the gateway has memory for | 9 | 9 |
+| A replica that only receives | Next to the one that sends, and with a disk nearly full | 3 | 3 |
+| Stopped in the middle | SIGTERM and SIGKILL in a 50 MB transfer, both ways | 5 | 5 |
+| **All** | | **109** | **109** |
 
 **OpenAS2 speaks the protocol reliably; it is not ready as it ships.** Its defaults suit a station
 that an administrator watches, not a gateway that decides alone that an invoice was delivered, for
@@ -139,21 +150,25 @@ upper bounds. The heap is 768 MiB, in a container of 1,280 MiB.
 
 | Situation | Result |
 | --- | --- |
-| 500 partners, at rest | 330 MiB, 3 % of a vCPU |
-| 2,000 deliveries over 500 partners | all delivered in 37 s, 880 MiB |
+| 500 partners, at rest | 340 MiB, 3 % of a vCPU |
+| 2,000 deliveries over 500 partners | all delivered in 36 s, 940 MiB |
 | 10 files of 50 MB received at once, then 10 sent at once | all acknowledged, no restart |
 | 200 connections that stay open and send nothing | the other messages are taken |
-| The disk full for 25 s under 20 deliveries | 20 outcomes once there is room again: none lost, none said to be delivered |
+| The disk full for 25 s under 20 deliveries | they wait, and all are delivered once there is room again |
 
 Without the turns, ten files of 50 MB at once were more than the gateway could hold, and it stopped.
 
 #### What is left, and accepted
 
-- **Large messages go one at a time** in each direction: one of 70 MB takes the whole room. The
-  others wait on the disk, and small ones pass.
+- **Large messages go one at a time** in each direction, and the others wait on the disk. Received
+  messages are read in the order they came, one at a time from about 350 KB, as nobody knows what
+  one expands to before it is open; among those to send, small ones pass a large one.
 - **A message may expand 200 times at most**: an invoice of thousands of equal lines expands 130
   times. One that expands more is refused, with a negative receipt.
 - **Duplicates are not detected** (rule 4).
+- **The gateway cannot tell one sender from another** behind the proxy: it bounds all requests
+  together (256 at once), and the limit for each sender belongs to the proxy
+  ([#168](https://github.com/imapanda/libredi/issues/168)).
 - **One replica sends**; any number receive. A stopped sender delays the deliveries, it loses none.
 - **A receipt lost on its way** may end as a failure of a message the partner has. The gateway sends
   the same message again under the same Message-ID, as RFC 4130 (5.5) asks. A partner that answers
@@ -179,7 +194,7 @@ partners write them, their receipts, and two certificates at once on both sides 
 | Code to keep | 1,350 lines of Java, 33 lines of patches | the 1,180 lines of Go of the test partner, and what follows |
 | Still to write | nothing in the gateway itself | the same limits, turns, outcomes and restarts, the persistence of receipts, the rotation, a review of the cryptography: most of the 25 days estimated below |
 | Interoperability | four stations, without a failure of its own | each variant to come is ours to find |
-| Memory | 330 to 880 MiB | a few MiB at rest, and large files without holding them whole |
+| Memory | 340 to 940 MiB | a few MiB at rest, and large files without holding them whole |
 | Depends on | one maintainer, and two patches to carry | nobody |
 
 **The recommendation stands: OpenAS2, wrapped**, because the work is done and the matrix checks it.
