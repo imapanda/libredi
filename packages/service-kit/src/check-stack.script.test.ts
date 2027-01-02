@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -217,6 +217,28 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
     expect(run.out).toContain("still sends to example.com");
     expect(run.out).toMatch(/the heartbeat receiver of .*alertmanager\.yml is empty/);
     expect(run.status).toBe(1);
+  });
+
+  it("writes which services run, for the alerts on those that Prometheus does not ask", () => {
+    const written = join(folder, "written");
+    mkdirSync(written, { recursive: true });
+    const figures = () => readFileSync(join(written, "libredi_stack.prom"), "utf8");
+    const services = "postgres migrate api worker web proxy";
+    const states = `${HEALTHY["STUB_PS"]}\nweb|running|healthy|0\nproxy|exited||0\nsftp-gateway|running|unhealthy|0`;
+    const run = check(["--quiet", "--write-metrics", written], {
+      STUB_SERVICES: services,
+      STUB_PS: states,
+    });
+    expect(run.status).toBe(1);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="web"\} 1$/m);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="proxy"\} 0$/m);
+    expect(figures()).toMatch(/^libredi_stack_service_up\{service="sftp-gateway"\} 0$/m);
+    expect(figures()).not.toContain("migrate");
+    expect(figures()).toMatch(/^libredi_stack_check_timestamp_seconds \d{10}$/m);
+    // Docker does not answer: nothing was looked at, and the time of the last look grows old.
+    expect(check(["--write-metrics", written], { STUB_SERVICES: "", STUB_PS: "" }).status).toBe(1);
+    expect(figures()).not.toContain("check_timestamp");
+    expect(check(["--write-metrics", join(folder, "none")]).status).toBe(2);
   });
 
   it("says when the backup that is checked every week is always the same one", () => {

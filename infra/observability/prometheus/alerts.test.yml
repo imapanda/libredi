@@ -725,3 +725,39 @@ tests:
               summary: "Interchanges received already in test, files in the last hour: 2"
               description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediinterchangesreceivedagain"
+
+  - name: a stopped SFTP gateway, a restart of the proxy, and a check that stops
+    interval: 1m
+    input_series:
+      - series: 'libredi_stack_service_up{service="sftp-gateway", instance="host:9100"}'
+        values: '1x9 0x90'
+      - series: 'libredi_stack_service_up{service="proxy", instance="host:9100"}'
+        values: '1x9 0x9 1x80'
+      # Prometheus asks the api itself: LibrediServiceDown.
+      - series: 'libredi_stack_service_up{service="api", instance="host:9100"}'
+        values: '0x100'
+      - series: 'libredi_stack_check_timestamp_seconds{instance="host:9100"}'
+        values: '0+60x40 2400x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LibrediServiceNotRunning
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: LibrediServiceNotRunning
+        exp_alerts:
+          - exp_labels: { severity: critical, service: sftp-gateway }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicenotrunning"
+              summary: "sftp-gateway is stopped or not healthy"
+              description: "Partners cannot send files (sftp-gateway), or nobody reaches the API and the console (proxy, proxy-tls, web). See docs/operations.md#health-of-the-services-and-their-logs."
+      - eval_time: 70m
+        alertname: LibrediStackNotChecked
+        exp_alerts: []
+      - eval_time: 76m
+        alertname: LibrediStackNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistacknotchecked"
+              summary: "scripts/check-stack.sh has not looked at the services for more than 30 minutes"
+              description: "Its cron job stopped, Docker does not answer it, or it cannot write in the folder of the textfile collector: the SFTP gateway and the proxy are not watched."

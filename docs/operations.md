@@ -772,8 +772,9 @@ scripts/verify-backup.sh /backups/libredi-2030-10-15 --signer ~/backup-signing.k
 ## Storage
 
 On `main` (#402). `scripts/check-storage.sh`, from cron every 10 minutes, measures the volume of the
-database, the archive folder and the backup target, in space and in files (inodes), and says when
-one is past 80 % or 90 % ([backup alerts](backup.md#alerts)).
+database, the archive folder, the backup target and, when it is another one, the disk of the system,
+in space and in files (inodes), and says when one is past 80 % or 90 %
+([backup alerts](backup.md#alerts)).
 
 ```bash
 scripts/check-storage.sh --archive ./data/archive --backups /backups --verbose
@@ -788,6 +789,7 @@ docker system df
 | `database` | Messages and the audit log grow with traffic, and messages go only once [retention](#retention) is applied; a queue that does not drain; dead tuples after a large purge | Check what retention reports, and apply it; drain or [redrive](#the-dead-letter-queue) the queues; `VACUUM (ANALYZE)` the largest tables; grow the volume |
 | `archive` | Every file received or sent is kept as long as a message refers to it, so until [retention](#retention), once applied, removes the message | Check what retention reports, and apply it; grow the volume, or move the archive to S3. Never delete objects by hand: the database refers to them |
 | `backups` | Old generations are kept | Remove the oldest once they are copied off the machine; grow the target |
+| `system` | The logs of the machine, packages, a folder of `/home` | `journalctl --vacuum-size=500M`, `du -xsh /var /home` |
 | any, out of files | The archive is one file per object, small files | Move the archive to a file system made with more inodes (`mkfs.ext4 -N`), or to S3 |
 | any, filling fast | A partner sends far more than usual, or a loop | The messages of the last hour by partner in the console; [limits per partner](https://github.com/imapanda/libredi/issues/398) |
 
@@ -950,7 +952,7 @@ docker compose exec postgres psql -U libredi -d libredi -c "SELECT pid, usename,
 | `LibrediPostgresDeadlocks` | Deadlocks broken in the last hour | Each job is tried again; many of them are a bug: the PostgreSQL log has the statements |
 | `LibrediDeadLetters` | Jobs wait in a dead-letter queue | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediQueueStuck` | The oldest job of a queue waits for more than 10 minutes, now for every queue | [A queue that does not drain](#a-queue-that-does-not-drain) |
-| `LibrediHostDiskFilling` | A disk of the machine is more than 85 % full | [Storage](#storage): Docker's own files count too |
+| `LibrediHostDiskFilling` | A disk of the machine is more than 85 % full, when your own node_exporter measures them (the one of the overlay does not: `check-storage.sh` measures the system's disk there) | [Storage](#storage): Docker's own files count too |
 
 Without Prometheus, cron mails what the script prints: a line, and exit 1, for connections,
 transactions, transaction ids, replication slots, dead letters and queues not drained; exit 2 when

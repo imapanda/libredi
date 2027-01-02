@@ -357,6 +357,23 @@ needs someone now, even at night; `warning` the same day.
   it cannot write in), and its cron line ([backup](backup.md#schedule)).
 - **Resolved when**: it writes its figures every 10 minutes.
 
+### LibrediServiceNotRunning
+
+- **Means**: a container of the SFTP gateway, the proxy or the console is stopped or not healthy, for
+  two looks of `check-stack.sh --write-metrics` in a row. Partners cannot send files, or nobody reaches
+  the API and the console.
+- **Confirm**: `docker compose ps --all`; `docker compose logs --tail 50 <service>`.
+- **Do**: `docker compose up --detach --wait`. A gateway that came without its profile in `.env`
+  is not started by it ([running it with Compose](sftp-gateway.md#running-it-with-compose)).
+- **Resolved when**: the next look finds it healthy.
+
+### LibrediStackNotChecked
+
+- **Means**: `check-stack.sh --write-metrics` ran before, and has not looked at the services for 30
+  minutes: nobody would say that the SFTP gateway or the proxy is stopped.
+- **Do**: its cron line ([monitoring](monitoring.md#turning-it-on)); run it by hand.
+- **Resolved when**: it writes its figures again.
+
 ### LibrediHostDiskFilling
 
 - **Means**: a disk of the machine is more than 85 % full (Docker's own files count too).

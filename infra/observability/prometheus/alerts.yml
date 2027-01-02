@@ -489,3 +489,28 @@ groups:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredihostdiskfilling"
           summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is {{ $value | humanizePercentage }} full"
           description: "Docker's images, build cache and container logs share the disk with the volumes: docker system df, docker image prune. See docs/operations.md#storage."
+
+  # What Prometheus does not ask itself: scripts/check-stack.sh --write-metrics looks at the containers.
+  - name: libredi-stack
+    rules:
+      - alert: LibrediServiceNotRunning
+        expr: min by (service) (libredi_stack_service_up{service=~"sftp-gateway|proxy|proxy-tls|web"}) == 0
+        # Longer than a restart, and than the 10 minutes between two looks.
+        for: 12m
+        labels:
+          severity: critical
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediservicenotrunning"
+          summary: "{{ $labels.service }} is stopped or not healthy"
+          description: "Partners cannot send files (sftp-gateway), or nobody reaches the API and the console (proxy, proxy-tls, web). See docs/operations.md#health-of-the-services-and-their-logs."
+
+      # Only once it was set up: an installation without this cron line has its other alerts.
+      - alert: LibrediStackNotChecked
+        expr: time() - max(libredi_stack_check_timestamp_seconds) > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredistacknotchecked"
+          summary: "scripts/check-stack.sh has not looked at the services for more than 30 minutes"
+          description: "Its cron job stopped, Docker does not answer it, or it cannot write in the folder of the textfile collector: the SFTP gateway and the proxy are not watched."

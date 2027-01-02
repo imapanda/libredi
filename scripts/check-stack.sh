@@ -7,6 +7,7 @@
 # (its COMPOSE_FILE included). See docs/operations.md#is-my-install-healthy.
 #
 #   scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]
+#                          [--write-metrics <folder>]
 #
 # --quiet    print only what needs a person, and nothing when all is well: for cron, which mails
 #            what a job prints (*/10 * * * * cd /srv/libredi && scripts/check-stack.sh --quiet).
@@ -16,8 +17,11 @@
 # --backups  a folder of backups of scripts/backup.sh: the newest one's date is read there too.
 # --services the services to check, separated by spaces; default every service of the stack (its
 #            profiles included). For a stack that runs only some of them on purpose.
+# --write-metrics  a folder read by the textfile collector of node_exporter: whether each service
+#            runs is written there, for the alerts on those that Prometheus does not ask itself (the
+#            SFTP gateway, the proxy, the console).
 #
-# Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing, and
+# Exits 0 when nothing needs a person, 1 otherwise, 2 on a wrong option. It changes nothing else, and
 # prints counts, states and names of queues: never a document value.
 set -eu
 
@@ -26,9 +30,10 @@ quiet=""
 metrics=""
 backups=""
 only=""
+write=""
 
 usage() {
-  echo "Usage: scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>]" >&2
+  echo "Usage: scripts/check-stack.sh [--quiet] [--metrics <folder>] [--backups <folder>] [--services <list>] [--write-metrics <folder>]" >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -37,10 +42,16 @@ while [ $# -gt 0 ]; do
     --metrics) [ $# -ge 2 ] || usage; metrics=$2; shift 2 ;;
     --backups) [ $# -ge 2 ] || usage; backups=$2; shift 2 ;;
     --services) [ $# -ge 2 ] || usage; only=$2; shift 2 ;;
+    --write-metrics) [ $# -ge 2 ] || usage; write=$2; shift 2 ;;
     -h | --help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
     *) echo "check-stack: unknown argument $1" >&2; usage ;;
   esac
 done
+
+if [ -n "$write" ]; then
+  [ -d "$write" ] && [ -w "$write" ] || { echo "check-stack: cannot write in $write" >&2; exit 2; }
+  write=$(cd "$write" && pwd)
+fi
 
 cd "$repo"
 problems=0
@@ -111,6 +122,8 @@ $service"
 done
 checked=$services
 [ -z "$only" ] || checked=$only
+# `service 1` when all its containers run and are healthy, `service 0` otherwise.
+states_of_services=""
 for service in $checked; do
   line=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | head -n 1)
   replicas=$(printf '%s\n' "$states" | awk -F'|' -v s="$service" '$1 == s' | grep -c . || true)
@@ -128,6 +141,10 @@ for service in $checked; do
     awk -F'|' -v s="$service" '$1 == s && !($2 == "running" && ($3 == "healthy" || $3 == ""))')
   bad=$(printf '%s\n' "$unwell" | grep -c . || true)
   first=$(printf '%s\n' "$unwell" | head -n 1 | cut -d'|' -f2,3 | sed -e 's/|$//' -e 's/|/, /')
+  well=1
+  if [ "$replicas" -eq 0 ] || [ "$bad" -gt 0 ]; then well=0; fi
+  states_of_services="$states_of_services$service $well
+"
   if [ "$replicas" -eq 0 ]; then
     problem "$service: not started: docker compose up --detach --wait"
   elif [ "$bad" -gt 0 ]; then
@@ -316,6 +333,25 @@ fi
 checked_made=$(figure libredi_backup_last_verified_created_timestamp_seconds)
 if [ -n "$checked_made" ] && [ $((now - checked_made)) -gt $((9 * 24 * 3600)) ]; then
   problem "the last backup that was checked was made $(duration $((now - checked_made))) ago: do newer ones still arrive where it is checked? (docs/backup.md#verify)"
+fi
+
+if [ -n "$write" ]; then
+  temporary=$(mktemp "$write/.libredi_stack.prom.XXXXXX")
+  {
+    echo "# HELP libredi_stack_service_up 1 when every container of a service runs and is healthy, as scripts/check-stack.sh saw it."
+    echo "# TYPE libredi_stack_service_up gauge"
+    printf '%s' "$states_of_services" | while read -r service well; do
+      echo "libredi_stack_service_up{service=\"$service\"} $well"
+    done
+    # Without the services, nothing was looked at: the time says so by its age.
+    if [ -n "$states_of_services" ]; then
+      echo "# HELP libredi_stack_check_timestamp_seconds When scripts/check-stack.sh last looked at the services."
+      echo "# TYPE libredi_stack_check_timestamp_seconds gauge"
+      echo "libredi_stack_check_timestamp_seconds $now"
+    fi
+  } >"$temporary"
+  chmod 0644 "$temporary"
+  mv "$temporary" "$write/libredi_stack.prom"
 fi
 
 if [ "$problems" -gt 0 ]; then

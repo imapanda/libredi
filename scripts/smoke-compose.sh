@@ -94,6 +94,19 @@ for check in images settings networks migrations "role api" "role worker" "role 
     "$run/diagnosis.json" >/dev/null || fail "scripts/diagnose.sh did not pass the check $check"
 done
 
+# The support bundle, which the image of the api of this build redacts: it is made, it holds the logs of
+# each service, and no password of this run is in it.
+scripts/support-bundle.sh --out "$run" --skip-endpoints >/dev/null || fail "scripts/support-bundle.sh made no bundle"
+mkdir "$run/bundle"
+tar -xzf "$run"/libredi-support-*.tar.gz --strip-components=1 -C "$run/bundle"
+for file in diagnosis.txt config/connectors.json logs/api.log logs/postgres.log logs/sftp-gateway.log; do
+  [ -s "$run/bundle/$file" ] || fail "the support bundle has no $file"
+done
+printf '%s\n' "$POSTGRES_PASSWORD" "$SFTPGO_DB_PASSWORD" "$LIBREDI_API_DB_PASSWORD" \
+  "$LIBREDI_WORKER_DB_PASSWORD" "$LIBREDI_CONNECTORS_DB_PASSWORD" >"$run/passwords"
+held=$(grep -rlF -f "$run/passwords" "$run/bundle" || true)
+[ -z "$held" ] || fail "the support bundle holds a password, in $held"
+
 # It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
 # its next connection is refused before any login. Nothing below connects to it over SFTP, which
 # the ban would stop.

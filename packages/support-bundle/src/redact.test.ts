@@ -455,6 +455,12 @@ describe("a line of a log", () => {
     ).toBe("error renaming [path]: permission denied");
     expect(said("removed /in/ORDERS Dupont: 4711 and more")).toBe("removed [path]: 4711 and more");
     expect(said("upload of /in/facture Dupont SA.xml done")).toBe("upload of [path]");
+    expect(said("uploaded ORDERS_Dupont_4711.edi, then Dupont.2027.XML: refused")).toBe(
+      "uploaded [path], then [path]: refused",
+    );
+    expect(said("reading Caddyfile.tls of caddy v2.11.1")).toBe(
+      "reading Caddyfile.tls of caddy v2.11.1",
+    );
 
     // Only PostgreSQL names our schema: a word with an underscore is a user's anywhere else.
     expect(said('User "retail_shop" logged in')).toBe('User "[removed]" logged in');

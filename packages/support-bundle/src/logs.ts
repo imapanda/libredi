@@ -88,8 +88,13 @@ function foreign(known: Known, sentence: string, schema = false): string {
     .replace(/(?<![\w])'([^']*)'/g, (_, held: string) => quotedValue(known, held, "'", schema));
   // A path goes with what follows it, up to what went wrong (`: permission denied`): a partner chooses
   // the names of its files, which can hold spaces, and nothing says where such a name ends.
+  // The name of a partner's file without its folder: what ends as the files of EDI do.
+  const unnamed = quoted.replace(
+    /(?<![\w/\][.-])[^\s"',;:()[\]/]{1,200}\.(?:edi|edifact|x12|idoc|xml|csv|txt|dat|pdf|zip|gz|pgp|gpg|p7m)(?![\w-])/gi,
+    "[path]",
+  );
   // The slashes of an address that was replaced (`https://[host-1]/[path]`) begin no path.
-  return quoted.replace(
+  return unnamed.replace(
     /(?<![\w\]/:])\/+(?:(?!: )[^\r\n]){1,16384}|(?<=:)\/(?!\/)(?:(?!: )[^\r\n]){1,16384}/g,
     "[path]",
   );
