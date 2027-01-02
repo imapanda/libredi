@@ -66,6 +66,16 @@ run. So:
   until they are stored again ([operations](operations.md#the-sealing-keys-of-the-secrets)).
   Never `VALIDATE` that constraint while any is left: it would fail.
 
+**ERP files of more than 10,000 documents** (outbound flows) now fail with `TOO_MANY_DOCUMENTS`, as
+partners' files of more than 10,000 messages already do. There was no limit before, and such a file
+ended the time of its job. Have the ERP write them in several files.
+
+**Version 2 of `message.map`**: the worker maps a file of many messages in several jobs, and those
+after the first are of version 2, which workers from before it do not know: one that reads such a
+job gives it up, and the message fails with `PROCESSING_STOPPED`. Only a file of more than about a
+thousand messages is concerned, and only while replicas of both versions run. Replace every
+replica of the worker together, or replay such a message once they all are.
+
 **The `subject` of `transport.deliver`** (#472): the worker may put it in a delivery job, and
 connectors from before it refuse a job with a field they do not know. The other way round, the
 connectors since #486 refuse the file name that a worker from before gave its alert mails

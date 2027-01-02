@@ -1,0 +1,47 @@
+{
+  "documentType": "orderChange",
+  "schemaVersion": 1,
+  "changeKind": "change",
+  "documentNumber": "POC-0100",
+  "issueDate": "2030-10-17",
+  "requestedDeliveryDate": "2030-10-24",
+  "currency": "EUR",
+  "parties": {
+    "buyer": {
+      "gln": "9520000000011",
+      "name": "SAMPLE RETAIL SA",
+      "address": {
+        "street": "1 RUE FICTIVE",
+        "city": "EXEMPLEVILLE",
+        "postalCode": "00000",
+        "country": "FR"
+      }
+    },
+    "supplier": { "gln": "9520000000035", "name": "SAMPLE SUPPLIER SARL" },
+    "shipTo": { "gln": "9520000000028", "name": "SAMPLE DEPOT NORD" }
+  },
+  "references": [{ "type": "order", "value": "PO-0100", "date": "2030-10-15" }],
+  "lines": [
+    {
+      "lineNumber": 1,
+      "action": "changed",
+      "product": { "gtin": "9520000010010", "supplierItemId": "SUP-001" },
+      "quantity": { "value": "18", "unit": "PCE" },
+      "previousQuantity": { "value": "12", "unit": "PCE" },
+      "unitPrice": { "amount": "1.00" }
+    },
+    {
+      "lineNumber": 3,
+      "action": "cancelled",
+      "product": { "gtin": "9520000010034", "supplierItemId": "SUP-003" }
+    },
+    {
+      "lineNumber": 4,
+      "action": "added",
+      "product": { "gtin": "9520000010041", "description": "SAMPLE TEA 100G" },
+      "quantity": { "value": "10", "unit": "PCE" },
+      "unitPrice": { "amount": "3.00" },
+      "requestedDeliveryDate": "2030-10-28"
+    }
+  ]
+}
