@@ -1,0 +1,126 @@
+package remote
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/imapanda/libredi/services/connectors/internal/archive"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
+)
+
+// maxUses is how many deliveries share a session: some servers limit what one may do, and it holds a
+// little of each.
+const maxUses = 100
+
+// pushSession is a session that deliveries use one after the other.
+type pushSession struct {
+	Session
+	end    context.CancelFunc // of the context the session was dialled with
+	unbind func() bool        // from the delivery that uses it
+	expire *time.Timer        // while it is idle
+	uses   int
+}
+
+func (s *pushSession) close() {
+	_ = s.Session.Close()
+	s.end()
+}
+
+// look opens the session of a delivery and asks for the target in it (delivered). A session left by
+// another delivery may have been closed by the server since, which its first request tells: a new one
+// takes its place, and the delivery fails for its own reasons only. No session when none opens.
+func (p *Pusher) look(ctx context.Context, target string, ref archive.Ref) (*pushSession, int64, bool, error) {
+	if s := p.take(ctx); s != nil {
+		size, same, err := delivered(s, target, ref)
+		if err == nil || retry.IsPermanent(err) || answered(err) || ctx.Err() != nil {
+			return s, size, same, err
+		}
+		p.done(s, false)
+		p.forget() // closed by the same server, as likely as not
+	}
+	s, err := p.dial(ctx)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size, same, err := delivered(s, target, ref)
+	return s, size, same, err
+}
+
+// dial opens a session that outlives ctx, which the dial itself does not.
+func (p *Pusher) dial(ctx context.Context) (*pushSession, error) {
+	life, end := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, end)
+	session, err := p.Dial(life)
+	if err != nil {
+		end()
+		return nil, fmt.Errorf("connect: %w", classify(err))
+	}
+	s := &pushSession{Session: session, end: end}
+	if !stop() {
+		s.close()
+		return nil, fmt.Errorf("connect: %w", context.Cause(ctx))
+	}
+	s.bind(ctx)
+	return s, nil
+}
+
+// bind closes the session once the delivery that uses it is out of time.
+func (s *pushSession) bind(ctx context.Context) {
+	s.uses++
+	s.unbind = context.AfterFunc(ctx, func() { _ = s.Session.Close() })
+}
+
+// take gives the idle session used last, nil when there is none.
+func (p *Pusher) take(ctx context.Context) *pushSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for n := len(p.idle); n > 0; n = len(p.idle) {
+		s := p.idle[n-1]
+		p.idle = p.idle[:n-1]
+		if s.expire.Stop() { // or it is being closed
+			s.bind(ctx)
+			return s
+		}
+	}
+	return nil
+}
+
+// done ends the use of a session, which the next delivery takes over when this one went well.
+func (p *Pusher) done(s *pushSession, well bool) {
+	if !s.unbind() || !well || p.KeepOpen <= 0 || s.uses >= maxUses {
+		s.close()
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s.expire = time.AfterFunc(p.KeepOpen, func() {
+		p.remove(s)
+		s.close()
+	})
+	p.idle = append(p.idle, s)
+}
+
+func (p *Pusher) remove(s *pushSession) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, other := range p.idle {
+		if other == s {
+			p.idle = append(p.idle[:i:i], p.idle[i+1:]...)
+			return
+		}
+	}
+}
+
+// forget closes the idle sessions.
+func (p *Pusher) forget() {
+	p.mu.Lock()
+	idle := p.idle
+	p.idle = nil
+	p.mu.Unlock()
+	for _, s := range idle {
+		if s.expire.Stop() {
+			s.close()
+		}
+	}
+}

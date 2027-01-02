@@ -366,6 +366,10 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	return s, nil
 }
 
+// sessionKept is how long the session of a delivery waits for the next one. Short, as some partners
+// allow one session at a time, and a poll of the same server may need it.
+const sessionKept = 2 * time.Second
+
 // deliveryRetry is the tries of one run of a delivery: one more for a connection cut, as the job is
 // tried again too.
 var deliveryRetry = retry.Policy{MaxAttempts: 2, Initial: time.Second, Max: 5 * time.Second}
@@ -494,7 +498,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string
 		}
 		if e.Push != nil {
 			pusher := &remote.Pusher{Dial: dial, Dir: e.Push.Dir, Archive: deliveries{s.archive},
-				Retry: deliveryRetry}
+				Retry: deliveryRetry, KeepOpen: sessionKept}
 			s.senders[senderKey(env, e.Name)] = func(ctx context.Context, d Delivery) error {
 				_, err := pusher.Push(ctx, d.FileName, archive.Ref(d.Ref))
 				return err

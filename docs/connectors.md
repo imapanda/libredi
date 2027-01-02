@@ -456,6 +456,11 @@ id, the endpoint, the file name and the archive reference: the same on every ret
 delivery, and another for each file of a message, so that a receiver that drops a key it
 already had never drops the second file of a message.
 
+Deliveries to an SFTP or FTP server that follow each other share a connection, so that a backlog of
+thousands of files does not log in once for each. It is closed 2 seconds after the last file, when a
+delivery fails, and after a hundred files. At most `deliver.perEndpoint` of them are open at once in
+each replica, as before.
+
 A delivery is completed in the database once its file is sent. When that statement fails
 (PostgreSQL restarting, a dropped connection), the connectors try it again with the same
 claim, every 200 ms up to every 5 s, while they keep the job's lease: the job is not taken
