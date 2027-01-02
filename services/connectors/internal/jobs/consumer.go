@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
@@ -93,6 +94,7 @@ type Consumer struct {
 	// claims is the context of the claims, which Stop ends when one does not answer.
 	claims    context.Context
 	endClaims context.CancelFunc
+	claimed   atomic.Int64 // when the queue last answered a claim, in Unix nanoseconds
 }
 
 type run struct {
@@ -257,6 +259,12 @@ func (c *Consumer) Running() int {
 	return len(c.running)
 }
 
+// Taking reports whether the consumer takes jobs: it is not stopping, and the queue answered a claim
+// within d, or every worker has a job.
+func (c *Consumer) Taking(d time.Duration) bool {
+	return !c.stopping() && (time.Since(time.Unix(0, c.claimed.Load())) < d || c.Running() >= c.o.Concurrency)
+}
+
 func (c *Consumer) stopping() bool {
 	select {
 	case <-c.stop:
@@ -298,6 +306,7 @@ func (c *Consumer) takeJobs() {
 				obs.LogError(ctx, c.o.Logger, "could not claim jobs", err, "queue", q)
 				continue
 			}
+			c.claimed.Store(time.Now().UnixNano())
 			for _, job := range jobs {
 				claimed++
 				if c.stopping() {

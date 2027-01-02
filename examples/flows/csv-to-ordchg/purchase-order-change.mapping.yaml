@@ -1,0 +1,143 @@
+# yaml-language-server: $schema=../../../contracts/mapping/mapping.schema.json
+formatVersion: 1
+name: ERP order changes (CSV) to canonical order change
+description: >-
+  Reads one change of the ERP's order change file (its H row and its L rows) and builds the
+  canonical order change. The unit of a line is that of its quantity and of its previous quantity.
+  Refused: a cancellation that still has lines, a replacement without any, a change or a line that
+  changes nothing, a line of
+  a change without its action, an added line without a quantity and a line number given twice.
+version: 1
+flow:
+  direction: inbound
+  message:
+    syntax: csv
+    type: purchase-order-changes
+    version: "1"
+  canonical:
+    documentType: orderChange
+    schemaVersion: 1
+lookups:
+  kinds:
+    CHG: change
+    REP: replacement
+    CAN: cancellation
+  actions:
+    ADD: added
+    CHG: changed
+    DEL: cancelled
+    NOP: unchanged
+fields:
+  documentType:
+    expression: '"orderChange"'
+  schemaVersion:
+    expression: "1"
+  changeKind:
+    expression: >-
+      (header.kind = "CAN" and $exists(lines))
+        ? $error("the cancellation " & header.changeNumber & " has lines: cancel the order, or change its lines")
+        : (header.kind = "CHG" and $not($exists(lines) or $exists(header.deliveryDate) or $exists(header.note)))
+          ? $error("the change " & header.changeNumber & " changes nothing")
+          : (header.kind = "REP" and $not($exists(lines)))
+            ? $error("the replacement " & header.changeNumber & " has no line: cancel the order instead")
+            : $lookup($lookups.kinds, header.kind) ?? $error("unknown kind of change " & header.kind)
+  documentNumber:
+    expression: >-
+      $count($keys(lines{$string(line): true})) < $count(lines)
+        ? $error("the change " & header.changeNumber & " has two L rows with the same line number")
+        : header.changeNumber
+  issueDate:
+    expression: header.changeDate
+  requestedDeliveryDate:
+    expression: header.deliveryDate
+  currency:
+    expression: header.currency
+  parties:
+    fields:
+      buyer:
+        fields:
+          gln: { expression: header.buyerGln }
+      supplier:
+        fields:
+          gln: { expression: header.supplierGln }
+      shipTo:
+        fields:
+          gln: { expression: header.shipToGln }
+  references:
+    forEach: header
+    fields:
+      type: { expression: '"order"' }
+      value: { expression: orderNumber }
+      date: { expression: orderDate }
+  notes:
+    expression: header.note[]
+  lines:
+    forEach: lines
+    fields:
+      lineNumber: { expression: line }
+      action:
+        expression: >-
+          (action = "CHG" and $not($exists(quantity) or $exists(unitPrice) or $exists(deliveryDate) or $exists(note)))
+            ? $error("line " & line & " is changed, and nothing of it changes")
+            : $root.header.kind = "REP"
+              ? ($exists(action) ? $error("line " & line & " of a replacement has an action"))
+              : $lookup($lookups.actions, action) ?? $error("line " & line & " has no action, or an unknown one: " & action)
+      product:
+        fields:
+          gtin: { expression: gtin }
+          supplierItemId: { expression: supplierItem }
+          description: { expression: description }
+      quantity:
+        fields:
+          value:
+            expression: >-
+              quantity ?? ($not($exists(action)) or action = "ADD"
+                ? $error("line " & line & " is ordered without a quantity"))
+          unit: { expression: 'quantity ? unit' }
+      previousQuantity:
+        fields:
+          value: { expression: previousQuantity }
+          unit: { expression: 'previousQuantity ? unit' }
+      unitPrice:
+        fields:
+          amount: { expression: unitPrice }
+      requestedDeliveryDate: { expression: deliveryDate }
+      notes: { expression: "note[]" }
+fixtures:
+  - name: a line added, with a note
+    input:
+      header:
+        kind: CHG
+        changeNumber: POC-0200
+        changeDate: "2030-10-17"
+        orderNumber: PO-0100
+        buyerGln: "9520000000011"
+        supplierGln: "9520000000035"
+        currency: EUR
+      lines:
+        - action: ADD
+          line: 4
+          gtin: "9520000010041"
+          description: SAMPLE TEA 100G
+          quantity: "10"
+          unit: PCE
+          unitPrice: "3.00"
+          note: FIRST ORDER OF THIS ITEM
+    expected:
+      documentType: orderChange
+      schemaVersion: 1
+      changeKind: change
+      documentNumber: POC-0200
+      issueDate: "2030-10-17"
+      currency: EUR
+      parties:
+        buyer: { gln: "9520000000011" }
+        supplier: { gln: "9520000000035" }
+      references: [{ type: order, value: PO-0100 }]
+      lines:
+        - lineNumber: 4
+          action: added
+          product: { gtin: "9520000010041", description: SAMPLE TEA 100G }
+          quantity: { value: "10", unit: PCE }
+          unitPrice: { amount: "3.00" }
+          notes: [FIRST ORDER OF THIS ITEM]
