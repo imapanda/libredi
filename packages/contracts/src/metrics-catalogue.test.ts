@@ -123,9 +123,14 @@ describe("contracts/metrics/metrics.json", () => {
     const connectors = ["service/metrics.go", "email/auth.go"]
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
-    const refused = metrics.find(({ name }) => name === "libredi_connector_mails_refused_total");
-    for (const value of [...valuesOf("code"), ...(refused?.values?.["reason"] ?? [])])
+    const own = (metric: string, label: string) =>
+      metrics.find(({ name }) => name === metric)?.values?.[label] ?? [];
+    for (const value of [
+      ...own("libredi_connector_files_quarantined_total", "code"),
+      ...own("libredi_connector_mails_refused_total", "reason"),
+    ]) {
       expect(connectors).toContain(`"${value}"`);
+    }
     const limits = /DEFAULT_LIMITS: Limits = \{([^}]+)\}/.exec(
       read("packages/mapping/src/limits.ts"),
     );
@@ -237,7 +242,8 @@ describe("contracts/metrics/metrics.json", () => {
           [...metric.name.matchAll(/_/g)].some(({ index }) => {
             const [prefix, rest] = [metric.name.slice(0, index + 1), metric.name.slice(index + 1)];
             return (
-              new RegExp(`\\b${prefix}(?:\\$|/)`).test(text) && new RegExp(`\\b${rest}\\b`).test(text)
+              new RegExp(`\\b${prefix}(?:\\$|/)`).test(text) &&
+              new RegExp(`\\b${rest}\\b`).test(text)
             );
           });
         expect(written, `${metric.name} in ${from}`).toBe(true);
