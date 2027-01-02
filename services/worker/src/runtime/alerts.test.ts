@@ -869,7 +869,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the alert sweep on PostgreSQL", () =>
 describe("the incidents of a sweep", () => {
   it("come in the order of who knows: nobody first, then the one tried the longest ago", () => {
     const at = (minutes: number) => new Date(Date.UTC(2030, 9, 20, 10, minutes));
-    const sent = (minutes: number): AlertRecord => ({ status: "sent", attempts: 1, at: at(minutes) });
+    const sent = (minutes: number): AlertRecord => ({
+      status: "sent",
+      attempts: 1,
+      at: at(minutes),
+    });
     const failed = (minutes: number): AlertRecord => ({
       status: "failed",
       attempts: 3,
