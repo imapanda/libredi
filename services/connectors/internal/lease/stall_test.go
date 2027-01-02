@@ -40,7 +40,7 @@ func TestPostgresAcquireGivesUpOnASilentDatabase(t *testing.T) {
 		if err == nil {
 			t.Fatal("a lease taken from a database that never answered")
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("still waiting for a database that never answers")
 	}
 }

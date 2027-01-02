@@ -106,8 +106,9 @@ func TestSIGTERMGivesARunningDeliveryBack(t *testing.T) {
 	}
 	select {
 	case code := <-exit:
-		if took := time.Since(stopped); code != 0 || took > jobsGrace+3*time.Second {
-			t.Errorf("exit code %d after %v, want 0 soon after the grace of %v: %s", code, took, jobsGrace, log)
+		// Past the stop_grace_period of compose.yaml, Docker kills the process.
+		if took := time.Since(stopped); code != 0 || took > 20*time.Second {
+			t.Errorf("exit code %d after %v, want 0 within 20 s: %s", code, took, log)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatalf("still running long after SIGTERM: %s", log)

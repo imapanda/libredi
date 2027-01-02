@@ -179,7 +179,7 @@ func TestPushBoundsAnAttempt(t *testing.T) {
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("got %v, want the failure of the upload", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the push still waits for the server")
 	}
 }

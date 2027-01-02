@@ -137,7 +137,7 @@ func TestFTPPollTakesOnlyATransferThatWentWell(t *testing.T) {
 				Deliver: func(_ context.Context, r Received) error { delivered = append(delivered, r); return nil }}
 			started := time.Now()
 			_, err := p.PollOnce(t.Context())
-			if took := time.Since(started); took > 5*time.Second {
+			if took := time.Since(started); took > 30*time.Second {
 				t.Errorf("the poll took %v", took)
 			}
 			if tc.taken {

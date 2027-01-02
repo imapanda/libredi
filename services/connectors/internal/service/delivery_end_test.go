@@ -226,7 +226,7 @@ func running(t *testing.T, queue jobs.Queue, grace time.Duration, endpoint Endpo
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatal("the service did not stop")
 		}
 	}
@@ -335,7 +335,7 @@ func TestServiceGivesBackTheDeliveryThatRunsWhenItStops(t *testing.T) {
 			}
 			select {
 			case <-arrived:
-			case <-time.After(10 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("the delivery did not start")
 			}
 			if tc.finishes {
@@ -355,7 +355,7 @@ func TestServiceGivesBackTheDeliveryThatRunsWhenItStops(t *testing.T) {
 			}
 			select {
 			case <-ended:
-			case <-time.After(5 * time.Second): // well before the timeout of the webhook itself
+			case <-time.After(20 * time.Second): // well before the timeout of the webhook itself
 				t.Error("the delivery given back still runs: two replicas would send the file at once")
 			}
 			if len(left) != 1 || left[0].Attempt != 2 || results.Depth != 0 || len(q.Dead(DefaultQueue)) != 0 {

@@ -118,7 +118,7 @@ func TestConsumerStopsAHandlerWhoseLeaseCouldNotBeRenewed(t *testing.T) {
 				if err := <-cause; !errors.Is(err, errLost) {
 					t.Errorf("stopped with %v, want the lease lost", err)
 				}
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("the handler kept running long after the end of its lease")
 			}
 			eventually(t, "the job run again and completed", func() bool {

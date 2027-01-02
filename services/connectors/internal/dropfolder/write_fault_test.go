@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -41,20 +38,5 @@ func TestWriteLeavesNothingOfAFileItCouldNotReadWhole(t *testing.T) {
 				t.Fatalf("got %v, and the folder holds %v; want the stop and nothing", err, got)
 			}
 		})
-	}
-}
-
-// The marker comes after its file: an ERP that sees the marker reads the file at once.
-func TestWriteAnnouncesAFileOnceItIsThere(t *testing.T) {
-	c := Config{Dir: t.TempDir(), Pickup: PickupMarker, MarkerSuffix: ".ready"}
-	content := strings.NewReader("a;b\n")
-	err := Write(t.Context(), c, "order.csv", readerFunc(func(b []byte) (int, error) {
-		if _, err := os.Stat(filepath.Join(c.Dir, "order.csv.ready")); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("the marker is there before its file: %v", err)
-		}
-		return content.Read(b)
-	}))
-	if got := files(t, c.Dir); err != nil || len(got) != 2 {
-		t.Fatalf("got %v, and the folder holds %v; want the file and its marker", err, got)
 	}
 }

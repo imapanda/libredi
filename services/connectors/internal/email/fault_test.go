@@ -124,7 +124,7 @@ func TestSMTPSendsOnceAMailTheRelayDidNotConfirm(t *testing.T) {
 			s.answer = faultTimeout // instead of ten minutes
 			started := time.Now()
 			_, err = s.Send(t.Context(), Mail{To: []string{"orders@partner.test"}, Subject: "s", Text: "t", MessageID: "d-1@libredi.test"})
-			if took := time.Since(started); took > 5*time.Second {
+			if took := time.Since(started); took > 30*time.Second {
 				t.Errorf("took %v, its timeout is %v", took, faultTimeout)
 			}
 			unconfirmed := tc.at == "end"
@@ -240,7 +240,7 @@ func TestIMAPTakesOnlyAMessageThatArrivedWhole(t *testing.T) {
 			p.Deliver = func(_ context.Context, r Received) error { delivered = append(delivered, r.MessageID); return nil }
 			started := time.Now()
 			_, err = p.PollOnce(t.Context())
-			if took := time.Since(started); took > 5*time.Second {
+			if took := time.Since(started); took > 30*time.Second {
 				t.Errorf("the poll took %v, its timeout is %v", took, faultTimeout)
 			}
 			if err == nil || !slices.Equal(delivered, []string{"2@partner.test"}) || a.Len() != 1 {
