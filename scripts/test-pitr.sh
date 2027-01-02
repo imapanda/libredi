@@ -434,13 +434,14 @@ if rehearse $signer $identity --to "$(clock)" --metrics "$work" >"$work/out" 2>&
 # On the server itself, with a file that is not signed yet, however old.
 close_log
 unsigned=$(find "$repository/$first_system/wal" -name '????????????????????????.zst.age' | sort | tail -n 1)
-touch -d '2 hours ago' "$unsigned"
+in_dir docker compose exec -T postgres touch -d "$(date -u -d '2 hours ago' '+%Y-%m-%d %H:%M:%S')" \
+  "/var/lib/libredi/pitr/$first_system/wal/${unsigned##*/}" </dev/null
 # shellcheck disable=SC2086
 (cd "$dir" && scripts/pitr-restore.sh --rehearse $signer $identity) >"$work/out" 2>&1 || { cat "$work/out" >&2; die "a rehearsal on the server"; }
 ok "a recovery is rehearsed from the bucket alone, and on the server; it fails with the wrong key"
 # Files that came a minute ago and that nobody signed: a recovery would refuse them.
 mv "$shm/fetched/lists" "$shm/lists"
-find "$shm/fetched" -type f -exec touch {} +
+docker run --rm --network none --user 0:0 --volume "$shm/fetched:/fetched" --entrypoint find "$image" /fetched -type f -exec touch {} +
 # shellcheck disable=SC2086
 if rehearse $signer $identity >"$work/out" 2>&1 || ! grep -q "no file of the log is in a list signed" "$work/out"; then
   cat "$work/out" >&2
