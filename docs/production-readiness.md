@@ -9,7 +9,7 @@ first production is then **one Linux machine** running Docker Compose, behind Ca
 
 | Area | In v1.0.0-rc.1 |
 | --- | --- |
-| Messages | EDIFACT read, validated against the directories you build on your machine ([registry generator](registry-generator.md)) and written back; partner rules ([overrides](partner-overrides.md)) apply when a file is checked by hand, not yet to real traffic ([#711](https://github.com/imapanda/libredi/issues/711)); errors explained in plain words ([validation errors](validation-errors.md)) |
+| Messages | EDIFACT read, validated against the directories you build on your machine ([registry generator](registry-generator.md)) and partner rules ([overrides](partner-overrides.md)), and written back; errors explained in plain words ([validation errors](validation-errors.md)) |
 | Flows | Declarative mappings with fixtures as tests, run in a sandbox ([mapping reference](mapping-reference.md)); ERP files in CSV, fixed width, JSON and XML; reference flows to start from ([examples](../examples/README.md)) |
 | Processing | Received, archived first, recorded once (duplicates detected), parsed, validated, mapped, delivered; CONTRL written for the interchanges that ask for one, and partners' CONTRL matched with what was sent; failed messages explained, and replayed as new linked messages ([architecture](architecture.md)) |
 | Transports | SFTP for partners through the SFTP gateway (SFTPGo; FTPS is off and not published by Compose); remote SFTP and FTP servers, polled and pushed to; drop folders of the ERP; email in (IMAP, with a DKIM or DMARC pass of the receiving server) and out (SMTP); signed webhooks out ([connectors](connectors.md)) |
