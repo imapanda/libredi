@@ -40,7 +40,7 @@ Commands:
     each choice it made and how sure it is, for its author to correct.
   format check <description> [<file>...]
     Check the description of an ERP file, and read files of the ERP with it: what each one holds,
-    what does not follow, and what no file had a value for.
+    what does not follow, and what has no value in any of them.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 

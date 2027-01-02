@@ -114,5 +114,8 @@ export function firstDifference(a: Uint8Array, b: Uint8Array): number | undefine
     if (a[index] !== b[index]) return line;
     if (a[index] === 0x0a) line++;
   }
-  return endOfA === endOfB ? undefined : line;
+  if (endOfA === endOfB) return undefined;
+  // One is the start of the other: what it lacks is on this line, or starts on the next one.
+  const next = (endOfA > endOfB ? a : b)[Math.min(endOfA, endOfB)];
+  return next === 0x0a || next === 0x0d ? line + 1 : line;
 }

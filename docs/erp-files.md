@@ -49,8 +49,9 @@ without the column that it leaves out).
    ```
 
    It reads each file, says where one does not follow the description, and lists the columns and
-   fields that no file had a value for: a name that is not quite the one of the files shows there.
-   With `--documents`, it writes the documents that your mapping will take.
+   fields without a value in any of them: with `unknown: ignore`, a name that is not quite the one
+   of the files shows there and nowhere else. With `--documents`, it writes the documents that your
+   mapping will take.
 6. **Write the flow** with your mapping ([starting flows](starting-flows.md)) and run
    `libredi convert`. It warns of a column whose path nothing fills. To check a file that Libredi
    writes against the one your ERP imports today, use `libredi compare`.

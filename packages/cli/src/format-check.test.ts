@@ -86,7 +86,7 @@ files:
       `${other}: 1 document; written again, another file from line 2`,
       expect.stringMatching(/2030-10-03\.csv: line 3, .*column DATE: "31\/02\/2030" is not a date/),
       "2 of 3 files read",
-      "No file had a value for:",
+      "No file that was read has a value for:",
       "  BATCH (lines[].batch)",
       "",
     ]);
@@ -99,10 +99,10 @@ files:
     const ran = await check(mistyped, XML);
     expect(ran.status).toBe(0);
     expect(ran.out).toContain(
-      "No file had a value for:\n  /Pallets/Pallet/Content/Bach (pallets[].contents[].batch)\n",
+      "No file that was read has a value for:\n  /Pallets/Pallet/Content/Bach (pallets[].contents[].batch)\n",
     );
     const right = await check(DESPATCHES, XML);
-    expect(right.out).not.toContain("No file had a value");
+    expect(right.out).not.toContain("has a value for");
   });
 
   it("writes the documents, as a mapping takes them, and the report apart", async () => {
@@ -119,7 +119,23 @@ files:
     expect(ran.err).toContain("2 documents; written again, the same file");
     const none = await check(description, await write("none.csv", HEADER), "--documents");
     expect([none.status, JSON.parse(none.out)]).toEqual([0, []]);
-    expect(none.err).not.toContain("No file had a value");
+    expect(none.err).toContain("none.csv: no document, and a flow refuses such a file");
+    expect(none.err).not.toContain("has a value for");
+  });
+
+  it("opens every file before it writes the documents of the first", async () => {
+    const file = await write("first.csv", `${HEADER}PO-1;15/10/2030;A;12,50;\n`);
+    for (const missing of [join(work, "no-such.csv"), work]) {
+      const ran = await check(description, file, missing, "--documents");
+      expect([ran.status, ran.out]).toEqual([3, ""]);
+      expect(ran.err).toContain(`cannot read ${missing}: E`);
+    }
+  });
+
+  it("names a file as it was given, whatever is in its name", async () => {
+    const file = await write("a, b.csv", `${HEADER}PO-5;31/02/2030;A;1;\n`);
+    const ran = await check(description, file);
+    expect(ran.out.split("\n")[1]).toMatch(/a, b\.csv: line 2, /);
   });
 
   it("writes the report as JSON", async () => {
@@ -176,6 +192,9 @@ files:
       0,
       "headers.csv, lines.csv: 1 document; written again, the same file",
     ]);
+    const alone = await check(both, headers);
+    expect(alone.status).toBe(1);
+    expect(alone.out).toContain("headers.csv: file lines.csv: is missing");
     const unknown = await check(both, headers, description);
     expect(unknown.status).toBe(2);
     expect(unknown.err).toContain("which has headers.csv, lines.csv");

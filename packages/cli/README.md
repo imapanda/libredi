@@ -1,6 +1,6 @@
 # @libredi/cli
 
-The `libredi` command line program. Today it has eight commands:
+The `libredi` command line program. Today it has nine commands:
 
 | Command | What it does |
 | --- | --- |
@@ -11,7 +11,7 @@ The `libredi` command line program. Today it has eight commands:
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
-| `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what no file had a value for |
+| `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what has no value in any of them |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -331,7 +331,7 @@ despatches.csv.yaml: a valid description of CSV files
 2030-10-02.csv: 3 documents; written again, another file from line 4
 2030-10-03.csv: line 3, character 8, byte 52, record line, column DATE: "31/02/2030" is not a date such as 15/10/2030
 2 of 3 files read
-No file had a value for:
+No file that was read has a value for:
   BATCH (lines[].batch)
 ```
 
@@ -340,7 +340,8 @@ It matters when Libredi writes that file. The list at the end is where a mistake
 field whose element or property has another name in the files is empty in every document, and no
 file is refused for it when the description says `unknown: ignore`.
 
-For a description of several files, give the files of one export, named as the description says.
+For a description of several files, give the files of one export, named as the description says, and
+one export at a time. All the files are opened before the first is read.
 `--documents` writes the documents to standard output, and the report to standard error: they are
 what a mapping takes, so a document is the start of a fixture.
 

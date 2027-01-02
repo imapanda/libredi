@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
@@ -26,13 +26,14 @@ the mapping.
 
 For each file it says how many documents the file holds, or the first thing in it that does not
 follow the description, with its place, and whether the documents written again give the same file.
-Then it lists what no file had a value for: a column that is always empty, or a field whose path is
-not the one of the files.
+Then it lists what has no value in any of them: a column that is always empty, or a field whose path
+is not the one of the files.
 
 Arguments:
   <description>         The description, in YAML or JSON.
   <file>                Files that the ERP wrote or reads; "-" is standard input. For a description
-                        of several files, the files of one export, named as the description says.
+                        of several files, the files of one export, named as the description says:
+                        one export at a time.
 
 Options:
   --documents           Write the documents to standard output, as JSON, and the report to standard
@@ -92,6 +93,8 @@ type Result =
 /** One export: the bytes of its files by the names that the format gives them. */
 interface Export {
   readonly label: string;
+  /** Whether the format has several files, which an error must then tell apart. */
+  readonly several: boolean;
   readonly files: Readonly<Record<string, string>>;
 }
 
@@ -100,7 +103,11 @@ function exportsOf(format: ErpFormat, files: readonly string[]): Export[] {
   const names = "files" in format ? format.files.map(({ name }) => name) : undefined;
   const [only, ...others] = names ?? [];
   if (names === undefined || others.length === 0) {
-    return files.map((file) => ({ label: file, files: { [only ?? basename(file)]: file } }));
+    return files.map((file) => ({
+      label: file,
+      several: false,
+      files: { [only ?? basename(file)]: file },
+    }));
   }
   if (files.length === 0) return [];
   const given: Record<string, string> = {};
@@ -114,12 +121,13 @@ function exportsOf(format: ErpFormat, files: readonly string[]): Export[] {
     if (Object.hasOwn(given, name)) throw new UsageError(`${name} is given twice`);
     given[name] = file;
   }
-  return [{ label: names.filter((name) => Object.hasOwn(given, name)).join(", "), files: given }];
+  const label = names.filter((name) => Object.hasOwn(given, name)).join(", ");
+  return [{ label, several: true, files: given }];
 }
 
 /** The message of an error, without the name that the format gives to a file called otherwise. */
-function problemOf(error: FormatError, label: string): string {
-  if (label.includes(", ")) return error.message;
+function problemOf(error: FormatError, several: boolean): string {
+  if (several) return error.message;
   const { file: _file, ...where } = error.position;
   return new FormatError(error.reason, where).message;
 }
@@ -127,7 +135,7 @@ function problemOf(error: FormatError, label: string): string {
 /** Reads an export and writes it again. */
 function tryExport(
   format: ErpFormat,
-  label: string,
+  { label, several }: Export,
   files: Readonly<Record<string, Uint8Array>>,
 ): { result: Result; documents: readonly JsonObject[] } {
   let documents: JsonObject[];
@@ -136,7 +144,7 @@ function tryExport(
   } catch (error) {
     if (!(error instanceof FormatError)) throw error;
     return {
-      result: { file: label, reads: false, problem: problemOf(error, label) },
+      result: { file: label, reads: false, problem: problemOf(error, several) },
       documents: [],
     };
   }
@@ -157,10 +165,21 @@ function tryExport(
   return { result: { ...read, same, ...(same ? {} : { differsAtLine }) }, documents };
 }
 
+/** Throws when a file cannot be read: a folder opens, and only fails once it is read. */
+async function openable(path: string): Promise<void> {
+  const file = await open(path);
+  try {
+    if ((await file.stat()).isDirectory()) throw new Error("EISDIR: it is a folder");
+  } finally {
+    await file.close();
+  }
+}
+
 const count = (n: number, one: string): string => `${n} ${n === 1 ? one : `${one}s`}`;
 
 function lineOf(result: Result): string {
   if (!result.reads) return `${result.file}: ${result.problem}`;
+  if (result.documents === 0) return `${result.file}: no document, and a flow refuses such a file`;
   const holds = `${result.file}: ${count(result.documents, "document")}`;
   if (result.same) return `${holds}; written again, the same file`;
   const where = result.differsAtLine === undefined ? "" : ` from line ${result.differsAtLine}`;
@@ -215,12 +234,21 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
     return usage(error);
   }
 
+  // All of them first: one that is not there must not cut the documents of the others.
+  for (const file of args.files) {
+    try {
+      if (file !== "-") await openable(at(file));
+    } catch (error) {
+      return fail(EXIT.unreadable, `cannot read ${file}: ${reason(error)}`);
+    }
+  }
+
   const results: Result[] = [];
   const unfilled = new Unfilled(format);
   let written = 0;
-  for (const { label, files } of exports) {
+  for (const one of exports) {
     const bytes: Record<string, Uint8Array> = {};
-    for (const [name, file] of Object.entries(files)) {
+    for (const [name, file] of Object.entries(one.files)) {
       try {
         const fromStdin = file === "-" && context.stdin !== undefined;
         bytes[name] = fromStdin ? await context.stdin() : await readFile(at(file));
@@ -228,12 +256,12 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
         return fail(EXIT.unreadable, `cannot read ${file}: ${reason(error)}`);
       }
     }
-    const { result, documents } = tryExport(format, label, bytes);
+    const { result, documents } = tryExport(format, one, bytes);
     results.push(result);
     for (const document of documents) {
       unfilled.add(document);
       if (!args.documents) continue;
-      // One at a time: the documents of a large file as one text would be several times its size.
+      // One at a time: no text holds them all.
       await context.stdout(`${written === 0 ? "[" : ","}\n${indented(document)}`);
       written++;
     }
@@ -252,7 +280,7 @@ export async function formatCheck(argv: readonly string[], context: CliContext):
       `${args.description}: a valid description of ${NAMES[format.format]}`,
       ...results.map(lineOf),
       ...(results.length > 1 ? [`${read} of ${count(results.length, "file")} read`] : []),
-      ...(empty.length === 0 ? [] : ["No file had a value for:"]),
+      ...(empty.length === 0 ? [] : ["No file that was read has a value for:"]),
       ...empty.map(({ place, field }) => `  ${place} (${field})`),
     ];
     const text = `${lines.map(plain).join("\n")}\n`;
