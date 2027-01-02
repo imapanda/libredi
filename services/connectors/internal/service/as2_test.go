@@ -221,17 +221,18 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 		t.Errorf("%v delivered, %v errors", sent, failed)
 	}
 
-	// A file the gateway received: the same content in two messages is two records, for the intake to
-	// call the second one a duplicate.
+	// A file the gateway received: the same content in three messages is three records, for the intake to
+	// call the others duplicates.
 	content := "UNB+ORDERS'"
 	sum := sha256.Sum256([]byte(content))
 	inbox := filepath.Join(exchange, "inbox", "12")
 	if err := os.MkdirAll(inbox, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for i, id := range []string{"<one@acme>", "<two@acme>"} {
+	names := []string{"orders.edi", "../or\x00ders.edi", ""} // the partner's word, or nothing
+	for i, id := range []string{"<one@acme>", "<two@acme>", "<three@acme>"} {
 		base := filepath.Join(inbox, fmt.Sprint("file-", i))
-		description := fmt.Sprintf(`{"messageId":%q,"fileName":"orders.edi","size":%d,"sha256":%q,"encrypted":true}`, id, len(content), hex.EncodeToString(sum[:]))
+		description := fmt.Sprintf(`{"messageId":%q,"fileName":%s,"size":%d,"sha256":%q,"encrypted":true}`, id, asJSON(names[i]), len(content), hex.EncodeToString(sum[:]))
 		if err := errors.Join(os.WriteFile(base+".data", []byte(content), 0o600), os.WriteFile(base+".tmp", []byte(description), 0o600), os.Rename(base+".tmp", base+".json")); err != nil {
 			t.Fatal(err)
 		}
@@ -242,10 +243,20 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	if len(recorded) != 2 || keys[0] == keys[1] || recorded[0]["endpointId"] != "acme-as2" || recorded[0]["environment"] != "test" ||
+	for i, want := range []string{"orders.edi", "orders.edi", "as2-" + hex.EncodeToString(sum[:])[:12]} {
+		if len(recorded) == len(names) && recorded[i]["remoteName"] != want {
+			t.Errorf("recorded as %q, want %q", recorded[i]["remoteName"], want)
+		}
+	}
+	if len(recorded) != 3 || keys[0] == keys[1] || recorded[0]["endpointId"] != "acme-as2" || recorded[0]["environment"] != "test" ||
 		recorded[0]["archiveSha256"] != hex.EncodeToString(sum[:]) {
 		t.Errorf("recorded %v", recorded)
 	}
+}
+
+func asJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 // An endpoint an admin just added is not known to every replica yet: its first delivery waits for it,
@@ -295,7 +306,7 @@ func TestAS2FailuresHaveACodeAndNoWordOfThePartner(t *testing.T) {
 		{as2.ErrNoReceipt, "AS2_NO_RECEIPT", ""},
 		{fmt.Errorf("%w: it stopped", as2.ErrInterrupted), "AS2_GATEWAY_STOPPED", ""},
 		{fmt.Errorf("%w (HTTP 503)", as2.ErrAnswer), "AS2_HTTP_ERROR", ""},
-		{as2.ErrUntrusted, "CERTIFICATE_UNTRUSTED", ""},
+		{as2.ErrUntrusted, "TLS_UNTRUSTED", ""},
 		{as2.ErrUnreachable, "UNREACHABLE", ""},
 	} {
 		if got := classify(c.err); got.Code != c.code || !strings.Contains(got.Message, c.text) {

@@ -203,7 +203,7 @@ func as2Error(err error) *resultError {
 	case errors.Is(err, as2.ErrAnswer):
 		return &resultError{"AS2_HTTP_ERROR", "The partner's AS2 server answered with an HTTP error."}
 	case errors.Is(err, as2.ErrUntrusted):
-		return &resultError{"CERTIFICATE_UNTRUSTED", "The certificate of the partner's server is not trusted or has expired."}
+		return &resultError{"TLS_UNTRUSTED", "The certificate of the partner's server is not trusted or has expired."}
 	}
 	return nil
 }
@@ -291,7 +291,7 @@ func (s *Service) recordAS2(ctx context.Context, in *intake.Client, e as2.Endpoi
 	log := s.log.With(obs.WorkFields(trace, "", "")...).With("endpoint", e.Name)
 	_, err := in.Record(obs.WithTrace(ctx, trace), intake.File{
 		Ref: ref, Size: size, IdempotencyKey: "connectors:" + e.Name + ":" + string(ref) + ":" + as2.MessageKey(m.MessageID),
-		EndpointID: e.Name, RemoteName: m.FileName, PartnerID: e.Partner, Environment: e.Environment,
+		EndpointID: e.Name, RemoteName: intake.FileName(m.FileName, "as2-"+string(ref[:min(12, len(ref))])), PartnerID: e.Partner, Environment: e.Environment,
 	})
 	if err = intake.Classify(err); err != nil {
 		obs.LogWarn(ctx, log, intakeFailure(err), err)

@@ -506,6 +506,7 @@ export class ConfigurationService {
       await this.#checkEndpointName(key, input.name, undefined);
       await this.#checkAs2Endpoint({
         id: undefined,
+        environment,
         kind: input.kind,
         name: input.name,
         partnerId,
@@ -568,6 +569,7 @@ export class ConfigurationService {
    */
   async #checkAs2Endpoint(endpoint: {
     readonly id: string | undefined;
+    readonly environment: string;
     readonly kind: EndpointKind;
     readonly name: string;
     readonly partnerId: string | null;
@@ -579,14 +581,25 @@ export class ConfigurationService {
     if (problem !== undefined) throw new ConfigurationError(400, problem);
     if (!endpoint.enabled) return;
     for (const { key } of this.environments()) {
-      const same = (await this.#repository.listEndpoints(key)).find(
-        (other) =>
-          other.kind === "as2" &&
-          other.enabled &&
-          other.id !== endpoint.id &&
-          samePair(other.settings, endpoint.settings),
+      const others = (await this.#repository.listEndpoints(key)).filter(
+        (other) => other.kind === "as2" && other.enabled && other.id !== endpoint.id,
       );
-      if (same !== undefined) throw new ConfigurationError(409, AS2_PAIR_TAKEN);
+      if (others.some((other) => samePair(other.settings, endpoint.settings))) {
+        throw new ConfigurationError(409, AS2_PAIR_TAKEN);
+      }
+      // The certificates are those of an identifier: whoever has one of them is that partner.
+      const taken = others.some(
+        (other) =>
+          other.environment === endpoint.environment &&
+          other.partnerId !== endpoint.partnerId &&
+          other.settings["as2To"] === endpoint.settings["as2To"],
+      );
+      if (taken) {
+        throw new ConfigurationError(
+          409,
+          "An endpoint of another partner has this AS2 identifier (as2To): an identifier belongs to one partner.",
+        );
+      }
     }
   }
 

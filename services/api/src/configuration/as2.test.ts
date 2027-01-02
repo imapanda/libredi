@@ -455,6 +455,31 @@ describe("the as2 endpoints", () => {
     ).rejects.toMatchObject({ statusCode: 400 });
   });
 
+  it("do not share the identifier of a partner with another one", async () => {
+    const { create, configuration } = await setup();
+    const first = await create();
+    const beta = await configuration.createPartner("test", { name: "Beta" });
+    const taking = configuration.createEndpoint("test", {
+      partnerId: beta.id,
+      name: "beta-as2",
+      kind: "as2",
+      settings: { ...settings, as2From: "LIBREDI-2" },
+    });
+    await expect(taking).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining("belongs to one partner"),
+    });
+    // The partner may have several endpoints, and another environment its own partners.
+    await configuration.createEndpoint("test", {
+      partnerId: first.partnerId,
+      name: "acme-invoices",
+      kind: "as2",
+      settings: { ...settings, as2From: "LIBREDI-2" },
+    });
+    const other = await configuration.createPartner("production", { name: "Other" });
+    await create({ as2From: "LIBREDI-PROD" }, "production", other.id);
+  });
+
   it("have a pair of identifiers of their own, in every environment", async () => {
     const { create, configuration } = await setup();
     const first = await create();

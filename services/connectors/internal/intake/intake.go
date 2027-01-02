@@ -18,10 +18,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
@@ -99,7 +102,7 @@ func (e *StatusError) Code() string {
 // api's 400 would not say that it is the file's.
 var (
 	ErrEmptyFile = errors.New("intake: the file is empty")
-	ErrFileName  = errors.New("intake: the name of the file is longer than 1024 characters")
+	ErrFileName  = errors.New("intake: the name of the file is longer than 1024 characters, or holds a null character")
 )
 
 // maxRemoteName is the longest name of a file in the contract.
@@ -192,13 +195,16 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 	switch {
 	case f.Size == 0:
 		return Recorded{}, ErrEmptyFile
-	case utf16Length(f.RemoteName) > maxRemoteName:
+	case strings.ContainsRune(f.RemoteName, 0) || utf16Length(f.RemoteName) > maxRemoteName:
 		return Recorded{}, ErrFileName
 	}
 	file := api.ArchivedFile{
 		Environment: f.Environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
-		EndpointId: &f.EndpointID, RemoteName: &f.RemoteName,
+		EndpointId: &f.EndpointID,
+	}
+	if f.RemoteName != "" { // the contract takes a file without a name, and refuses an empty one
+		file.RemoteName = &f.RemoteName
 	}
 	if f.PartnerID != "" {
 		file.PartnerId = &f.PartnerID
@@ -217,6 +223,26 @@ func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
 		return Recorded{}, ErrNoMessageID
 	}
 	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK}, nil
+}
+
+// FileName makes a name that the contract takes of one that a sender chose, which may be a path, hold
+// control characters, or be missing: fallback then.
+func FileName(name, fallback string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, name)
+	name = strings.TrimSpace(path.Base(strings.ReplaceAll(name, `\`, "/")))
+	for utf16Length(name) > maxRemoteName {
+		_, size := utf8.DecodeRuneInString(name) // the end stays, with the extension
+		name = name[size:]
+	}
+	if strings.Trim(name, "./ ") == "" {
+		return fallback
+	}
+	return name
 }
 
 // utf16Length is the length of a text as the api counts it, in UTF-16 units.
