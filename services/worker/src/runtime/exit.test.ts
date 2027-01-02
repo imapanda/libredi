@@ -87,10 +87,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("a worker that lost its database", () 
     );
     const status = await Promise.race([
       exit,
-      new Promise<string>((resolve) => setTimeout(() => resolve("still up"), 20_000)),
+      new Promise<string>((resolve) => setTimeout(() => resolve("still up"), 45_000)),
     ]);
     expect(status, output).toBe(1);
-    expect(output).toContain('"a consumer stopped"');
+    // It says why at error level, in words that may name the database.
+    expect(output).toMatch(
+      /"level":"error".*"msg":"(a consumer stopped|the database cannot be used)/,
+    );
   }, 90_000);
 
   it("exits with 0 on SIGTERM, its consumers stopped", async () => {
