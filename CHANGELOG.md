@@ -58,15 +58,13 @@ anything.
   backups: without it, the stored secrets cannot be opened
   ([operations](https://github.com/imapanda/libredi/blob/v1.0.0-rc.1/docs/operations.md#the-master-key-of-the-secrets)).
 
-**Correction (1 January 2027).** The changelog in the tag of this release also asked to name the mail
-server's authserv-id (`authServId`) on each mailbox endpoint. That change (#489) is not in
-1.0.0-rc.1: this release checks the sender of a mailbox's mail only where `requireAuthentication` is
-set. It comes with the next release, as does the sealing of the endpoints' secrets to a public key
-(#509), and [upgrades](https://github.com/imapanda/libredi/blob/main/docs/upgrades.md#running-an-upgrade)
-says what each asks for.
-
 ### Known limitations
 
+- **The sender of a mail is checked only where you ask for it** (corrected on 1 January 2027: these
+  notes first said that it is by default, which comes with the next release, #489). On each mailbox
+  endpoint (`"kind": "imap"`), set `"requireAuthentication": "dmarc"` and `"authServId": "<the
+  authserv-id your mail server writes at the start of its Authentication-Results headers>"`; the
+  receiving server must add that header to every mail, and remove the incoming ones with its id.
 - **Receiving webhooks** is not wired yet: partners send files over SFTP, FTP or email.
 - **The SFTP gateway's users** are created through SFTPGo's REST API (the install guide has the
   commands), not from the console; files for a partner go to its own server, by mail or by webhook,
