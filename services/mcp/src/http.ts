@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { ApiError, createApiClient } from "@libredi/api-client";
+import { holdPlace, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import { createMcpHandler, validateOriginHeader } from "@modelcontextprotocol/server";
 import { API_TIMEOUT_MS } from "./tool.ts";
 import { createTools } from "./tools.ts";
@@ -390,7 +391,8 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
   const server = createServer({ connectionsCheckingInterval: 1_000 }, (request, response) => {
     for (const [name, value] of Object.entries(DATA_HEADERS)) response.setHeader(name, value);
     // A client that leaves in the middle of its request ends its read with an error: caught here.
-    serve(request, response).catch((error: unknown) => failed(response, error));
+    // The place of the request (server.ts) is given back once the work for it has ended.
+    holdPlace(request, serve(request, response)).catch((error: unknown) => failed(response, error));
   });
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -534,6 +536,9 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       refusals.end(address, known);
     }
 
+    // A client that sends its body slowly has no place meanwhile (server.ts), and then goes ahead of
+    // the requests that have had none.
+    if (!request.complete) yieldPlace(request);
     const body = request.method === "POST" ? await readBody(request) : undefined;
     if (request.method === "POST" && body === undefined) {
       sendJson(
@@ -546,6 +551,21 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
         ),
         {
           "content-type": "application/problem+json",
+        },
+      );
+      return;
+    }
+    const refusal = await retakePlace(request);
+    if (refusal === "left") return;
+    if (refusal !== undefined) {
+      const { retryAfterSeconds, code, detail } = refusalOf(refusal);
+      sendJson(
+        response,
+        503,
+        { ...problem(503, "Service Unavailable", detail), code },
+        {
+          "content-type": "application/problem+json",
+          "retry-after": String(retryAfterSeconds),
         },
       );
       return;
@@ -580,6 +600,9 @@ export function createMcpHttpServer(options: McpHttpOptions): Server {
       response.end();
       return;
     }
+    // A JSON answer is ready: reading it takes no place. An event stream is the tool at work.
+    if (!/^text\/event-stream\b/.test(answer.headers.get("content-type") ?? ""))
+      yieldPlace(request);
     // At the pace the client reads it; a client that leaves ends it (and the error is the catch's).
     await pipeline(Readable.fromWeb(answer.body as NodeReadableStream<Uint8Array>), response);
   }

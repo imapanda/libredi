@@ -170,6 +170,19 @@ describe("requests per token", () => {
   });
 });
 
+describe("the counters of the limits", () => {
+  it("are for 5,000 addresses at most: a flood of addresses takes no more memory than that", async () => {
+    const { app } = await setup({ requestsPerMinute: 1 });
+    const from = (client: string) =>
+      app.inject({ url: "/auth/me", headers: { "x-forwarded-for": client } });
+    expect((await from("192.0.2.1")).statusCode).toBe(401);
+    expect((await from("192.0.2.1")).statusCode).toBe(429);
+    for (let n = 0; n < 5_000; n++) await from(`10.9.${n >> 8}.${n & 255}`);
+    // Forgotten, and counted again from zero (docs/operations.md, "Limits and several replicas").
+    expect((await from("192.0.2.1")).statusCode).toBe(401);
+  });
+});
+
 describe("requests per address, through a service on the private network", () => {
   it("counts each client a service forwards on its own: one client at its limit stops no other", async () => {
     // As the MCP server calls the api: from its container's private address, with the address of
