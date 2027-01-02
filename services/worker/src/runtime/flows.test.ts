@@ -112,6 +112,26 @@ describe("a stored flow", () => {
     expect(flow.mappings.map((m) => m.versionId)).toEqual(["40", "41"]);
   });
 
+  it("refuses mappings that do not meet on one canonical document, which nothing would check (#638)", async () => {
+    const record = await example("csv-to-desadv");
+    const [erp, partner] = record.mappings;
+    expect(refusal({ ...record, mappings: [partner, erp] } as typeof record)).toMatch(
+      /is outbound, and number 1 of an outbound flow gives the canonical document/,
+    );
+    const order = { documentType: "order", schemaVersion: 1 };
+    const document = {
+      ...erp?.document,
+      flow: { ...(erp?.document["flow"] as object), canonical: order },
+    };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document }, partner] } as typeof record),
+    ).toMatch(/is about a canonical order \(version 1\), and mapping ".+" about despatchAdvice/);
+    const { flow: _, ...bare } = { ...erp?.document };
+    expect(
+      refusal({ ...record, mappings: [{ ...erp, document: bare }, partner] } as typeof record),
+    ).toMatch(/names no canonical document/);
+  });
+
   it("reads a message version written without its dot, as the console proposes it", async () => {
     const flow = flowOfRecord(await example("orders-to-csv", { messageVersion: "D96A" }), []);
     expect(flow.message).toMatchObject({ version: "D", release: "96A" });
