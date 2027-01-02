@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -152,7 +153,10 @@ func TestEveryTransportGoesThroughTheGuard(t *testing.T) {
 // address that an endpoint or a partner gives.
 var unguarded = map[string]map[string]string{
 	"internal/certcheck/probe.go": {"ftp.Dial": "a connection that egress.Dial opened"},
-	"internal/egress/egress.go":   {"net.Dialer": "the guard itself"},
+	"internal/conntest/configured.go": {
+		"http.Client": "the api, at the address of the service's configuration, without following a redirect",
+	},
+	"internal/egress/egress.go": {"net.Dialer": "the guard itself"},
 	"internal/generated/api/api.gen.go": {
 		"http.Client": "the api, when internal/intake gives no client",
 	},
@@ -170,12 +174,24 @@ var unguarded = map[string]map[string]string{
 		"http.Client":           "the REST API of the SFTP gateway, at the address of the service's configuration",
 		"pgxpool.NewWithConfig": "the database, at the address of the service's configuration",
 	},
-	"internal/sftpgateway/sftpgo.go": {"http.Client": "the REST API of the SFTP gateway, when it is given no client"},
+	"internal/sftpgateway/sftpgo.go": {
+		"http.Client":           "the REST API of the SFTP gateway, at the address of the service's configuration",
+		"http.DefaultTransport": "the same",
+		"http.Transport":        "the same",
+	},
 	"internal/webhook/send.go": {
 		"http.Client":           "with the transport below",
 		"http.DefaultTransport": "copied, with a DialContext that is egress.Dial",
 		"http.Transport":        "the same",
 	},
+}
+
+// What #771 and #886 add to the list above, or take from it: not asked for, whichever merges first.
+// Once both are on main, empty this.
+var eitherWay = map[string][]string{
+	"internal/conntest/configured.go": {"http.Client"},
+	"internal/service/service.go":     {"http.Client"},
+	"internal/sftpgateway/sftpgo.go":  {"http.DefaultTransport", "http.Transport"},
 }
 
 // connects says whether a name of a package connects by itself, or makes what does.
@@ -277,7 +293,7 @@ func TestNoConnectionIsOpenedBesideTheGuard(t *testing.T) {
 	}
 	for file, uses := range unguarded {
 		for use := range uses {
-			if !seen[file][use] {
+			if !seen[file][use] && !slices.Contains(eitherWay[file], use) {
 				t.Errorf("%s no longer uses %s: remove it from the list", file, use)
 			}
 		}
