@@ -23,7 +23,10 @@ function pointer(path: readonly PropertyKey[]): string {
     .join("");
 }
 
-/** Sends an RFC 9457 problem document. `type` stays about:blank: the status says it all for now. */
+/**
+ * Sends an RFC 9457 problem document. `type` stays about:blank; `code` is the reason for a program,
+ * one of the contract's (`Problem.code`), for what a caller should tell apart.
+ */
 export function sendProblem(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -114,7 +117,12 @@ export function registerProblemHandlers(app: FastifyInstance): void {
     }
     const status = error.statusCode ?? 500;
     if (status >= 400 && status < 500) {
-      return sendProblem(request, reply, status, { ...codeOf(error), detail: error.message });
+      return sendProblem(request, reply, status, {
+        // The limit per client address (@fastify/rate-limit), which has set Retry-After.
+        ...(status === 429 ? { code: "RATE_LIMITED" } : {}),
+        ...codeOf(error),
+        detail: error.message,
+      });
     }
     // A refusal that says what to do (the translator is down, too many promotions at once) is not a
     // fault of the api: its message is for the caller, and it is logged as a warning.
@@ -124,7 +132,11 @@ export function registerProblemHandlers(app: FastifyInstance): void {
       request.log.debug(errorDetails(error), "request refused");
       const retryAfter = (error as { retryAfterSeconds?: unknown }).retryAfterSeconds;
       if (typeof retryAfter === "number") reply.header("retry-after", String(retryAfter));
-      return sendProblem(request, reply, status, { detail: error.message });
+      const code = (error as { problemCode?: unknown }).problemCode;
+      return sendProblem(request, reply, status, {
+        detail: error.message,
+        ...(typeof code === "string" ? { code } : {}),
+      });
     }
     request.log.error(errorFields(error), "request failed");
     request.log.debug(errorDetails(error), "request failed");

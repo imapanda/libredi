@@ -28,6 +28,7 @@ import { registerEndpointTestRoutes } from "./connectors/routes.ts";
 import {
   type ApiLimits,
   DEFAULT_LIMITS,
+  registerPlaces,
   registerRouteTimeouts,
   registerTokenRateLimit,
 } from "./limits.ts";
@@ -97,6 +98,8 @@ export interface AppOptions {
   readonly tokens?: TokenService;
   /** Message intake; in memory (archive, duplicates, records) by default. */
   readonly intake?: IntakeService;
+  /** Files this replica sends at once (LIBREDI_API_FILES_AT_ONCE, admission.ts). */
+  readonly downloadsAtOnce?: number;
   /**
    * Usage counters (#177): read from the database when there is one. In memory by default, fed by
    * the default intake: a caller that gives its own intake gives what reads its usage too.
@@ -177,6 +180,11 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
   app.setSerializerCompiler(serializerCompiler);
   registerTracing(app);
   registerProblemHandlers(app);
+  // No route: said at once. Left to the not-found handler, it would be said once the whole body is
+  // received, whoever sends it.
+  app.addHook("onRequest", async (request, reply) => {
+    if (request.is404) return sendProblem(request, reply, 404);
+  });
   // Every answer of the api is data, a partner's file included: nothing in it may run, be read
   // as another type, be framed or be read by another site, whatever proxy is in front.
   app.addHook("onSend", async (_request, reply, payload) => {
@@ -215,6 +223,7 @@ export function buildApp(options: AppOptions = {}): FastifyInstance {
         replayPolicy(configuration),
         audit,
         limits.downloadTimeoutMs,
+        options.downloadsAtOnce,
       );
       registerUsageRoutes(scope, usage);
       registerConfigurationRoutes(scope, configuration, audit);
@@ -302,6 +311,7 @@ function v1Routes(
       if (shutdown.closing) {
         reply.header("connection", "close");
         return sendProblem(request, reply, 503, {
+          code: "SHUTTING_DOWN",
           detail: "This replica is shutting down. Retry: another one will answer.",
         });
       }
@@ -311,11 +321,12 @@ function v1Routes(
       "onRequest",
       scope.rateLimit({ max: limits.requestsPerMinute, timeWindow: 60_000 }),
     );
-    registerRouteTimeouts(scope, limits.routeTimeoutMs);
+    registerRouteTimeouts(scope, limits.routeTimeoutMs, limits.requestTimeoutMs);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
       registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
+      registerPlaces(scope);
       registerMcpAudit(scope, audit, isProduction);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);
