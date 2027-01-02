@@ -143,6 +143,9 @@ type Refusal struct {
 	From, MessageID string
 }
 
+// ReasonNoSender is the reason of a mail without an address in its From header that can be read.
+const ReasonNoSender = "no_sender"
+
 // The codes of a Refusal.
 const (
 	RefusedSender         = "SENDER_NOT_ALLOWED"       // From is not in allowedSenders
@@ -199,7 +202,8 @@ type Poller struct {
 	//
 	// cut are the messages whose reading stopped early, by the connection closed: they go to the error
 	// mailbox through the next connection, before anything of them is read. failures counts the polls
-	// that left a message in the mailbox: the others go before it.
+	// that left a message in the mailbox: the others go before it. Each replica learns them by itself,
+	// which costs a message that always fails one try ahead of its turn.
 	// theirs are the messages of Others.
 	cut      []imap.UID
 	failures map[imap.UID]int
@@ -427,6 +431,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		if err != nil {
 			err = fmt.Errorf("imap %s: message %d: %w", c.Host, uid, retry.NotPermanent(err))
 		}
+		var unmoved moveError
 		ended := gone(client) || errors.As(err, new(connectionError)) || errors.Is(err, errConnectionCut)
 		if !left {
 			delete(p.failures, uid)
@@ -436,7 +441,8 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 				p.failures = map[imap.UID]int{}
 			}
 			p.failures[uid]++
-			if !ended {
+			// A mailbox to move messages to that is missing or full holds none of the others back.
+			if !ended && err != nil && !errors.As(err, &unmoved) {
 				run.left++
 			}
 		}
@@ -448,7 +454,7 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 		case ended:
 			return true, err
 		case run.left >= maxLeftInARow:
-			return false, errors.Join(err, fmt.Errorf("imap %s: %d messages in a row could not be handed over: the others wait for the next poll", c.Host, run.left))
+			return false, errors.Join(err, fmt.Errorf("imap %s: %d messages in a row could not be read or handed over: the others wait for the next poll", c.Host, run.left))
 		}
 		run.problems.add(err)
 	}
@@ -498,8 +504,22 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// The message goes to the error mailbox, or stays when the server does not move it.
 	refuse := func(why error) (bool, error) {
 		conn.Allow(replies.Reply)
-		err := ofConnection(p.failed(client, uids))
+		err := moved(p.failed(client, uids), p.Config.ErrorMailbox)
 		return err != nil, errors.Join(why, err)
+	}
+	// The same for a message that is done with.
+	finish := func() (bool, error) {
+		conn.Allow(replies.Reply)
+		err := moved(p.done(client, uids), p.Config.MoveTo)
+		return err != nil, err
+	}
+	// A message that the search gave and that is not there was moved by someone. At another poll, it is
+	// one that this server does not give as it should, which would go unsaid for ever.
+	vanished := func() (bool, error) {
+		if p.failures[uid] > 0 {
+			return true, errors.New("the server lists the message, and does not give it when asked")
+		}
+		return true, nil
 	}
 	if i := slices.Index(p.cut, uid); i >= 0 {
 		// Reported when its reading stopped. It stays on the list until it is moved.
@@ -522,17 +542,17 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	head, err := fetchHead(client, conn, uids)
 	switch {
 	case errors.Is(err, errVanished):
-		return false, nil
+		return vanished()
 	case errors.Is(err, replies.ErrTooLong), err != nil && conn.Exceeded():
 		return cut(err)
 	case err != nil:
 		return true, fmt.Errorf("fetch the header: %w", ofConnection(err))
 	}
 	header, headerErr := readHeader(head.raw)
-	from, single := sender(header)
+	from, single := p.sender(header)
 	messageID := messageIDOf(header)
 	switch {
-	case !Allowed(from, p.Config.AllowedSenders) && Allowed(from, p.Others):
+	case !Allowed(from, p.Config.AllowedSenders) && p.isTheirs(header):
 		// Left unseen, and not looked at again: the other endpoint takes it, or says why not.
 		if p.theirs == nil {
 			p.theirs = map[imap.UID]bool{}
@@ -541,11 +561,13 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		return false, nil
 	case headerErr != nil && (from == "" || Allowed(from, p.Config.AllowedSenders)):
 		return refuse(headerErr)
+	case from == "":
+		// Not as one from someone else, which is done with: a person looks at who sent it.
+		p.rejected(Refusal{Code: RefusedSender, Reason: ReasonNoSender, MessageID: messageID})
+		return refuse(nil)
 	case !Allowed(from, p.Config.AllowedSenders):
 		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: messageID})
-		conn.Allow(replies.Reply)
-		err := ofConnection(p.done(client, uids))
-		return err != nil, err
+		return finish()
 	case head.size > limit:
 		p.tooLarge("message", head.size)
 		return refuse(fmt.Errorf("message of %d bytes over the %d limit", head.size, limit))
@@ -564,7 +586,15 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// that does not parse, holds no file, too many, or one that is too large, leaves none there, where
 	// nobody would count it. A small message is held for the second reading, and a large one asked for
 	// twice. Neither is read past the limit: the server's RFC822.SIZE is its own word.
-	read := p.reader(ctx, client, conn, uids, limit)
+	read := p.reader(ctx, client, conn, uids, limit, func(again mail.Header) error {
+		// What was checked is the header given first: the message that comes must be as good.
+		if address, single := p.sender(again); address == from {
+			if ok, _ := p.authenticated(again, address, single); ok {
+				return nil
+			}
+		}
+		return unreadable{"MAIL_CHANGED", "the server gives another header with the message than without it"}
+	})
 	files, count, err := read(archive.Limit(nowhere{}, cmp.Or(p.MaxFile, math.MaxInt64)))
 	if err == nil && count > 0 && count <= maxFilesPerMail {
 		files, count, err = read(p.Archive)
@@ -578,7 +608,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	var answer *imap.Error
 	switch {
 	case errors.Is(err, errVanished):
-		return false, nil
+		return vanished()
 	case errors.As(err, &broken) && (errors.Is(err, archive.ErrTooLarge) || conn.Exceeded()):
 		p.tooLarge("message", limit+1)
 		return cut(fmt.Errorf("%w: message over the %d limit", archive.ErrTooLarge, limit))
@@ -603,6 +633,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	// What stops a mail part-way says the files refused before it too, so that no refusal
 	// goes unsaid.
 	stopped := func(err error) (bool, error) { return true, errors.Join(append(slices.Clone(refused), err)...) }
+	conn.Allow(replies.Reply)
 	awake := p.keepAwake(client, conn)
 	defer awake()
 	for _, f := range files {
@@ -626,9 +657,26 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		left, err := refuse(nil)
 		return left, errors.Join(append(refused, fmt.Errorf("%d of the files refused for good; %s", len(refused), where), err)...)
 	}
-	conn.Allow(replies.Reply)
-	err = ofConnection(p.done(client, uids))
-	return err != nil, err
+	return finish()
+}
+
+// moveError is the server's refusal to move or flag a message that is done with, or refused.
+type moveError struct{ err error }
+
+func (m moveError) Error() string { return m.err.Error() }
+func (m moveError) Unwrap() error { return m.err }
+
+// moved says the error of a move to a mailbox, or of a flag when it is empty.
+func moved(err error, to string) error {
+	what := "flagged as read"
+	if to != "" {
+		what = fmt.Sprintf("moved to %q", to)
+	}
+	switch err = ofConnection(err); {
+	case err == nil, errors.As(err, new(connectionError)):
+		return err
+	}
+	return moveError{fmt.Errorf("the message could not be %s, and stays: %w", what, err)}
 }
 
 // keepAwake asks the server for nothing at regular intervals while the files of a message are handed
@@ -735,12 +783,12 @@ func ofConnection(err error) error {
 // holdUpTo is the size of the messages held in memory rather than asked for twice.
 const holdUpTo = 1 << 20
 
-// reader returns what reads a message, once or more, into an archive.
-func (p *Poller) reader(ctx context.Context, client *imapclient.Client, conn *replies.Conn, uids imap.UIDSet, limit int64) func(archive.Archive) ([]file, int, error) {
+// reader returns what reads a message, once or more, into an archive, once check agrees to its header.
+func (p *Poller) reader(ctx context.Context, client *imapclient.Client, conn *replies.Conn, uids imap.UIDSet, limit int64, check func(mail.Header) error) func(archive.Archive) ([]file, int, error) {
 	var held []byte
 	return func(a archive.Archive) (files []file, count int, err error) {
 		if held != nil {
-			return readMail(ctx, bytes.NewReader(held), a)
+			return readMail(ctx, bytes.NewReader(held), check, a)
 		}
 		conn.Allow(limit + limit/8 + replies.Reply) // with what TLS adds
 		err = fetchBody(client, conn, uids, limit, func(r io.Reader, size int64) error {
@@ -751,7 +799,7 @@ func (p *Poller) reader(ctx context.Context, client *imapclient.Client, conn *re
 				}
 				held, r = raw, bytes.NewReader(raw)
 			}
-			files, count, err = readMail(ctx, r, a)
+			files, count, err = readMail(ctx, r, check, a)
 			return err
 		})
 		return files, count, err
@@ -810,11 +858,11 @@ func (r refusedFile) Code() string { return "FILE_REFUSED" }
 func (p *Poller) authenticated(h mail.Header, from string, single bool) (bool, string) {
 	mode := p.Config.Authentication()
 	switch {
-	case mode == AuthNone:
-		return true, ""
 	case !single:
 		// The server's verdict and the allow-list could be about different ones.
 		return false, ReasonSeveralSenders
+	case mode == AuthNone:
+		return true, ""
 	}
 	return Authenticated(fieldsOf(h), domainOf(from), p.Config.AuthServID, mode)
 }
@@ -850,28 +898,54 @@ const (
 	maxMessageID = 998
 )
 
-// sender is the address a mail says it is from, or nothing; single is false when the mail has not
-// exactly one From header with one address, and the first is given.
-func sender(h mail.Header) (address string, single bool) {
+// sender is the address a mail says it is from: when it gives several, which single says, the first that
+// is allowed, or else the first.
+func (p *Poller) sender(h mail.Header) (address string, single bool) {
+	all, single := senders(h)
+	if i := slices.IndexFunc(all, func(a string) bool { return Allowed(a, p.Config.AllowedSenders) }); i >= 0 {
+		return all[i], single
+	}
+	if len(all) > 0 {
+		address = all[0]
+	}
+	return address, single
+}
+
+// isTheirs reports whether a mail gives an address that another endpoint on this mailbox takes.
+func (p *Poller) isTheirs(h mail.Header) bool {
+	all, _ := senders(h)
+	return slices.ContainsFunc(all, func(a string) bool { return Allowed(a, p.Others) })
+}
+
+// senders are the addresses of the From headers of a mail that can be read; single says whether it has
+// one header, with one address.
+func senders(h mail.Header) (all []string, single bool) {
 	values := h.Values("From")
-	if len(values) == 0 {
-		return "", false
-	}
-	list, err := (&netmail.AddressParser{WordDecoder: names}).ParseList(values[0])
-	if err != nil {
-		// A name that should be in quotes (Orders, North <orders@partner.example>), or in no charset: the
-		// address is still the only one there.
-		v := strings.TrimSpace(values[0])
-		start := strings.IndexByte(v, '<')
-		if start < 0 || strings.Count(v, "<") != 1 || strings.Index(v, ">") != len(v)-1 || strings.Count(v, "@") != 1 {
-			return "", false
+	total := 0
+	for _, v := range values {
+		list, err := (&netmail.AddressParser{WordDecoder: names}).ParseList(v)
+		if err != nil {
+			// A name that should be in quotes, as many programs write (Orders, North <orders@partner.example>,
+			// or the address again as the name), or in no charset: the address is what ends it, in brackets.
+			v = strings.TrimSpace(v)
+			start := strings.IndexByte(v, '<')
+			if start < 0 || strings.Count(v, "<") != 1 || strings.Index(v, ">") != len(v)-1 {
+				continue
+			}
+			address := strings.TrimSpace(v[start+1 : len(v)-1])
+			if strings.Count(address, "@") != 1 || strings.ContainsAny(address, " \t\r\n\"(),;:") {
+				continue
+			}
+			list = []*netmail.Address{{Address: address}}
 		}
-		list = []*netmail.Address{{Address: strings.TrimSpace(v[start+1 : len(v)-1])}}
+		total += len(list)
+		for _, a := range list {
+			if len(a.Address) <= maxAddress {
+				all = append(all, a.Address)
+			}
+		}
 	}
-	if len(list) == 0 || len(list[0].Address) > maxAddress {
-		return "", false
-	}
-	return list[0].Address, len(values) == 1 && len(list) == 1
+	return all, len(values) == 1 && total == 1 && len(all) == 1
 }
 
 // messageIDOf is the Message-ID of a mail, without its brackets, or nothing when it has none that can be

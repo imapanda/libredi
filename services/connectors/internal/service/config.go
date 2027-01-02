@@ -268,18 +268,27 @@ func (e *Endpoint) takesFilesOf(other *Endpoint) string {
 	return ""
 }
 
-// otherSenders gives, for each mailbox endpoint, the allowed senders of the others on its mailbox.
-func (c *Config) otherSenders(e Endpoint) []string {
-	var senders []string
+// otherSenders gives, for each endpoint that shares its mailbox, by senderKey, the allowed senders of the
+// others.
+func (c *Config) otherSenders() map[string][]string {
+	mailboxes := map[string][]*Endpoint{}
 	for i := range c.Endpoints {
-		other := &c.Endpoints[i]
-		if other.IMAP == nil || other.Poll == nil || other.source() != e.source() ||
-			other.Name == e.Name && c.EndpointEnvironment(*other) == c.EndpointEnvironment(e) {
-			continue
+		if e := &c.Endpoints[i]; e.IMAP != nil && e.Poll != nil {
+			mailboxes[e.source()] = append(mailboxes[e.source()], e)
 		}
-		senders = append(senders, other.IMAP.AllowedSenders...)
 	}
-	return senders
+	others := map[string][]string{}
+	for _, sharing := range mailboxes {
+		for _, e := range sharing {
+			for _, other := range sharing {
+				if other != e {
+					key := senderKey(c.EndpointEnvironment(*e), e.Name)
+					others[key] = append(others[key], other.IMAP.AllowedSenders...)
+				}
+			}
+		}
+	}
+	return others
 }
 
 // PushConfig makes an sftp or ftp endpoint a destination.

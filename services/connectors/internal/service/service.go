@@ -66,10 +66,13 @@ type Service struct {
 	// (#275): in the database, for every replica; in memory without one.
 	failures quarantine.Store
 	archive  archive.Archive
-	closers  []func()
-	now      func() time.Time
-	metrics  *serviceMetrics
-	hook     http.Handler // SFTPGo's upload action, when configured
+	// otherSenders are, for a mailbox endpoint by senderKey, the allowed senders of the other endpoints
+	// on its mailbox.
+	otherSenders map[string][]string
+	closers      []func()
+	now          func() time.Time
+	metrics      *serviceMetrics
+	hook         http.Handler // SFTPGo's upload action, when configured
 	// serves are the environments of the destinations here: a job of another environment is
 	// left to the deployment that serves it (#437), for foreignWait at most, coming back after
 	// giveBackDelay.
@@ -322,6 +325,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 	}
 
 	var errs []error
+	s.otherSenders = cfg.otherSenders()
 	for _, e := range cfg.Endpoints {
 		if err := openStored(ctx, &e, opt.Secrets); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
@@ -333,7 +337,7 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 			log.Warn("an endpoint names no environment: it serves intake.environment's", "endpoint", e.Name,
 				"environment", cfg.EndpointEnvironment(e))
 		}
-		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), cfg.otherSenders(e), getenv, in, leaser, owner); err != nil {
+		if err := s.addEndpoint(e, cfg.EndpointEnvironment(e), getenv, in, leaser, owner); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint %q: %w", e.Name, err))
 		}
 	}
@@ -418,9 +422,7 @@ func giveBackDelay(base, waited time.Duration) time.Duration {
 // senderKey names a destination: its environment and its name (#437).
 func senderKey(environment, name string) string { return environment + "/" + name }
 
-// addEndpoint adds the poller or the sender of an endpoint. others are the allowed senders of the other
-// endpoints on its mailbox.
-func (s *Service) addEndpoint(e Endpoint, env string, others []string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
+func (s *Service) addEndpoint(e Endpoint, env string, getenv func(string) string, in *intake.Client, leaser lease.Leaser, owner string) error {
 	received := func(ctx context.Context, f receivedFile) error {
 		// A file found on a partner's server starts a trace, which the intake continues.
 		trace := obs.NewTrace()
@@ -541,7 +543,7 @@ func (s *Service) addEndpoint(e Endpoint, env string, others []string, getenv fu
 			return err
 		}
 		p.Archive, p.MaxFile, p.Leases, p.Owner = archive.Limit(s.archive, e.MaxFile()), e.MaxFile(), leaser, owner
-		p.Others = others
+		p.Others = s.otherSenders[senderKey(env, e.Name)]
 		p.Deliver = func(ctx context.Context, r email.Received) error {
 			return markRefusedFile(received(ctx, receivedFile{r.Filename, "mail:" + r.MailID, r.Ref, r.Size}))
 		}

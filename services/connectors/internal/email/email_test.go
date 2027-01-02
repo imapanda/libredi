@@ -401,15 +401,18 @@ func nested(depth int) string {
 	return b.String()
 }
 
+// anyHeader agrees to every mail, where the sender is not what is tested.
+func anyHeader(gomail.Header) error { return nil }
+
 // A mail whose parts are nested up to maxNesting is read; one part deeper, it is refused.
 func TestReadMailBoundsTheNestingOfParts(t *testing.T) {
 	mail := func(depth int) io.Reader {
 		return strings.NewReader(strings.ReplaceAll("From: orders@partner.test\nMIME-Version: 1.0\n"+nestedHeader+"\n\n"+nested(depth), "\n", "\r\n"))
 	}
-	if files, n, err := readMail(t.Context(), mail(maxNesting), &archive.Memory{}); n != 1 || len(files) != 1 || err != nil {
+	if files, n, err := readMail(t.Context(), mail(maxNesting), anyHeader, &archive.Memory{}); n != 1 || len(files) != 1 || err != nil {
 		t.Fatalf("%d parts deep: %d files, %v; want its file", maxNesting, n, err)
 	}
-	if _, _, err := readMail(t.Context(), mail(maxNesting+1), &archive.Memory{}); !errors.Is(err, errNesting) {
+	if _, _, err := readMail(t.Context(), mail(maxNesting+1), anyHeader, &archive.Memory{}); !errors.Is(err, errNesting) {
 		t.Fatalf("%d parts deep: %v; want %v", maxNesting+1, err, errNesting)
 	}
 }

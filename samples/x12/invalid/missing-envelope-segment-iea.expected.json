@@ -1,0 +1,22 @@
+{
+  "sample": "missing-envelope-segment-iea.x12",
+  "kind": "invalid",
+  "description": "The interchange has no IEA.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": true,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ENVELOPE_SEGMENT",
+      "severity": "error",
+      "layer": "envelope",
+      "position": {
+        "segment": 11,
+        "tag": null,
+        "element": null,
+        "component": null
+      },
+      "expected": "IEA",
+      "found": null
+    }
+  ]
+}

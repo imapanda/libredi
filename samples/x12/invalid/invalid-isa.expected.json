@@ -1,0 +1,22 @@
+{
+  "sample": "invalid-isa.x12",
+  "kind": "invalid",
+  "description": "The sender is not filled to the width of its element.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "INVALID_ISA",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 1,
+        "tag": "ISA",
+        "element": 6,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}

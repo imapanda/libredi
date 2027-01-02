@@ -761,16 +761,16 @@ func TestEndpointsOnOneSourceEachHaveTheirFiles(t *testing.T) {
 			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 		if name == "senders apart" {
-			if others := cfg.otherSenders(cfg.Endpoints[0]); len(others) != 1 || others[0] != "edi@two.example" {
+			if others := cfg.otherSenders()["test/a"]; len(others) != 1 || others[0] != "edi@two.example" {
 				t.Errorf("the other senders of a: %v", others)
 			}
 			// Of another environment too: one mailbox for the test and the production of a partner.
 			cfg.Endpoints[1].Name, cfg.Endpoints[1].Environment = "a", "production"
-			if others := cfg.otherSenders(cfg.Endpoints[1]); len(others) != 1 || others[0] != "@one.example" {
+			if others := cfg.otherSenders()["production/a"]; len(others) != 1 || others[0] != "@one.example" {
 				t.Errorf("the other senders in production: %v", others)
 			}
 		}
-		if name == "another mailbox" && len(cfg.otherSenders(cfg.Endpoints[0])) != 0 {
+		if name == "another mailbox" && len(cfg.otherSenders()) != 0 {
 			t.Error("the senders of another mailbox are not this one's business")
 		}
 	}
