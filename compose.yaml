@@ -67,6 +67,7 @@ x-service: &service
 # the api. Unset or empty in .env: these defaults, the same as in infra/caddy. docs/operations.md
 # ("Before exposing the stack") says what each one does.
 x-proxy-limits: &proxy-limits
+  LIBREDI_PROXY_CONNECTIONS: ${LIBREDI_PROXY_CONNECTIONS:-2000}
   LIBREDI_PROXY_RATE_EVENTS: ${LIBREDI_PROXY_RATE_EVENTS:-100}
   LIBREDI_PROXY_RATE_WINDOW: ${LIBREDI_PROXY_RATE_WINDOW:-5s}
   LIBREDI_PROXY_HEADER_TIMEOUT: ${LIBREDI_PROXY_HEADER_TIMEOUT:-10s}
@@ -498,6 +499,8 @@ services:
       # Strict-Transport-Security, in seconds, for a real domain (never for localhost): 0 tells the
       # browsers to forget it.
       LIBREDI_HSTS_MAX_AGE: ${LIBREDI_HSTS_MAX_AGE:-31536000}
+      # Connections open at once from one address, which here is the client's own.
+      LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS: ${LIBREDI_PROXY_CONNECTIONS_PER_ADDRESS:-200}
     # Still root: its volume of certificates was written by root by the releases before (moving it
     # to a user is an upgrade step of its own). Without any capability all the same: ports 80 and
     # 443 of its own network namespace are open to every user of the container, which is the proxy

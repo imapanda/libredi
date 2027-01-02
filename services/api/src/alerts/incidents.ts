@@ -3,6 +3,7 @@ import {
   findIncidents,
   type MessageIncidentKind,
   type MessageSnapshot,
+  undeliveredAcknowledgements,
 } from "@libredi/alerts";
 import type { AlertSettingsService } from "./service.ts";
 
@@ -32,6 +33,11 @@ export interface AlertCandidates {
 /** Where the incidents' messages are read: the api's own tables. */
 export interface AlertMessageSource {
   candidates(environment: Environment, query: AlertCandidates): Promise<AlertMessage[]>;
+  /**
+   * The messages received whose acknowledgement did not reach the partner since `failedAfter`, as
+   * `api.worker_undelivered_acknowledgements` gives them: `since` is when, and `error` why.
+   */
+  undelivered(environment: Environment, failedAfter: Date): Promise<AlertMessage[]>;
 }
 
 export class MemoryAlertMessageSource implements AlertMessageSource {
@@ -41,6 +47,11 @@ export class MemoryAlertMessageSource implements AlertMessageSource {
   }
   async candidates(environment: Environment): Promise<AlertMessage[]> {
     return this.#messages.filter((message) => message.snapshot.environment === environment);
+  }
+  /** The messages whose acknowledgement did not reach the partner, as a test gives them. */
+  readonly unanswered: AlertMessage[] = [];
+  async undelivered(environment: Environment): Promise<AlertMessage[]> {
+    return this.unanswered.filter((message) => message.snapshot.environment === environment);
   }
 }
 
@@ -143,20 +154,32 @@ export class AlertIncidentService {
     const now = this.#now();
     const ago = (minutes: number | null) =>
       minutes === null ? null : new Date(now.getTime() - minutes * MINUTE);
-    const read = await this.#source.candidates(environment, {
-      receivedAfter: new Date(now.getTime() - ALERT_WINDOW_DAYS * DAY),
-      failed: settings.failed,
-      stuckSince: ago(settings.stuckAfterMinutes),
-      unacknowledgedSince: ago(settings.acknowledgementWithinMinutes),
-    });
-    const capped = read.length > MAX_CANDIDATES;
+    const receivedAfter = new Date(now.getTime() - ALERT_WINDOW_DAYS * DAY);
+    const [read, unanswered] = await Promise.all([
+      this.#source.candidates(environment, {
+        receivedAfter,
+        failed: settings.failed,
+        stuckSince: ago(settings.stuckAfterMinutes),
+        unacknowledgedSince: ago(settings.acknowledgementWithinMinutes),
+      }),
+      this.#source.undelivered(environment, receivedAfter),
+    ]);
+    const capped = read.length > MAX_CANDIDATES || unanswered.length > MAX_CANDIDATES;
     const messages = read.slice(0, MAX_CANDIDATES);
-    const names = new Map(messages.map((message) => [message.snapshot.id, message.fileName]));
-    const incidents = findIncidents(
-      messages.map((message) => message.snapshot),
-      settings,
-      now,
-    ).sort(
+    const names = new Map(
+      [...messages, ...unanswered].map((message) => [message.snapshot.id, message.fileName]),
+    );
+    const incidents = [
+      ...findIncidents(
+        messages.map((message) => message.snapshot),
+        settings,
+        now,
+      ),
+      ...undeliveredAcknowledgements(
+        unanswered.slice(0, MAX_CANDIDATES).map((message) => message.snapshot),
+        settings,
+      ),
+    ].sort(
       (a, b) =>
         a.message.since.getTime() - b.message.since.getTime() ||
         a.message.id.localeCompare(b.message.id),

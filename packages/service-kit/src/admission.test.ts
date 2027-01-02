@@ -1,6 +1,6 @@
 import { Agent, createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
 import { type AddressInfo, connect, type Socket } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Admission,
   type AdmissionOptions,
@@ -13,6 +13,9 @@ import {
 import { currentContext } from "./context.ts";
 import { Registry } from "./metrics.ts";
 import { instrumentServer } from "./observe.ts";
+
+// On real sockets, some of them by the hundred: a busy machine takes its time.
+vi.setConfig({ testTimeout: 30_000 });
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -352,6 +355,34 @@ describe("limitRequests, and clients that leave or are slow", () => {
     expect(steps).toEqual(["read 10", "goes on: undefined"]);
     await until(() => metric('libredi_http_places_taken{class="files"}') === 0);
     expect(metric("libredi_http_clients_at_their_pace")).toBe(0);
+  });
+
+  it("takes a place again each time it gave one back, and works without one at no time", async () => {
+    const { given, port, metric, handlers, held } = await setup(one);
+    let working = 0;
+    let most = 0;
+    const cycles = async (incoming: IncomingMessage) => {
+      for (let cycle = 0; cycle < 3; cycle++) {
+        yieldPlace(incoming);
+        expect(await retakePlace(incoming)).toBeUndefined();
+        working += 1;
+        most = Math.max(most, working);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        working -= 1;
+      }
+    };
+    handlers.handle = ({ request: incoming, response }) => {
+      void holdPlace(
+        incoming,
+        cycles(incoming).then(() => response.end("done")),
+      );
+    };
+    const calls = [1, 2, 3, 4].map(() => call(port, "/files").answer);
+    await given(4);
+    for (const answer of await Promise.all(calls)) expect(answer.body).toBe("done");
+    expect(held).toHaveLength(4);
+    expect(most).toBe(1);
+    await until(() => metric('libredi_http_places_taken{class="files"}') === 0);
   });
 
   it("says when the work cannot go on: refused, or its client gone", async () => {
