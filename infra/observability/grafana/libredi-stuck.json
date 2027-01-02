@@ -680,7 +680,7 @@
     {
       "type": "timeseries",
       "title": "Messages in each step",
-      "description": "Now: a step whose number grows is the one that is stuck.",
+      "description": "A step whose number grows is the one that is stuck. A gap: the api could not count.",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -717,7 +717,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (state) (max by (environment, state) (libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"}))",
+          "expr": "sum by (state) (max by (environment, state) (libredi_messages_in_state{state=~\"received|parsed|validated|mapped\", environment=~\"$environment\"})) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "{{state}}",
           "datasource": {
             "type": "prometheus",
@@ -767,7 +767,7 @@
       },
       "targets": [
         {
-          "expr": "max by (state) (libredi_message_oldest_in_progress_seconds{environment=~\"$environment\"})",
+          "expr": "max by (state) (libredi_message_oldest_in_progress_seconds{environment=~\"$environment\"}) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "{{state}}",
           "datasource": {
             "type": "prometheus",
