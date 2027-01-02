@@ -158,6 +158,7 @@ at night; the others the same day. The delay is the time from the failure to the
 | --- | --- | --- |
 | The machine, Docker, Prometheus or Alertmanager down | The heartbeat (`LibrediWatchdog`) stops: your outside service | What you set there |
 | A service stopped or not answering (api, worker, translator, mcp, connectors) | `LibrediServiceDown` (critical) | 3 minutes |
+| The container of the SFTP gateway, the proxy or the console stopped | `LibrediServiceNotRunning` (critical), from `check-stack.sh --write-metrics` | 12 to 22 minutes |
 | A replica that hangs, or a service that crashes again and again | `LibrediReplicaNotAnswering`, `LibrediServiceRestarting` | 10 minutes, 1 hour |
 | A service that answers with errors | `LibrediServerErrors` | 15 minutes; an hour when a request comes every few minutes |
 | The api up, and PostgreSQL out of its reach | `LibrediMessageFiguresStale` | 15 minutes |
@@ -177,9 +178,9 @@ at night; the others the same day. The delay is the time from the failure to the
 | PostgreSQL down, near its connection limit, or held by a transaction | `LibrediPostgresDown` (critical), `LibrediPostgresConnectionsHigh`, `LibrediPostgresConnectionsNearLimit` (critical), `LibrediPostgresLongTransaction`, `LibrediPostgresIdleInTransaction`, `LibrediPostgresDeadlocks` | 3 to 20 minutes |
 | PostgreSQL about to stop writing | `LibrediPostgresWraparound` (critical), `LibrediPostgresReplicationSlotInactive` | Weeks, days before |
 | A disk or a volume that fills up, or runs out of files | `LibrediStorageFillsWithinThreeDays`, `LibrediStorageFilling`, `LibrediStorageAlmostFull` (critical), `LibrediStorageOutOfFiles`, `LibrediHostDiskFilling` | Before it is full |
-| A backup that did not run, or was never checked | `LibrediBackupMissing` (critical), `LibrediBackupNotVerified` | 27 hours after the last one, 8 days |
+| A backup that did not run, or was never checked, or a check that finds the same old one every week | `LibrediBackupMissing` (critical), `LibrediBackupNotVerified`, `LibrediVerifiedBackupOld` | 27 hours after the last one, 8 days, 9 days |
 | The in-app alerts silent: the sweep stopped, or their mails and webhooks refused | `LibrediAlertSweepStopped`, `LibrediAlertsNotDelivered` | 20 minutes, 1 minute |
-| A check of the machine that no longer runs, rules that cannot be evaluated | `LibrediPostgresNotChecked`, `LibrediStorageNotChecked`, `LibrediHostMetricsDown`, `LibrediProbeNotRunning`, `LibrediRulesFailing` | 10 to 35 minutes |
+| A check of the machine that no longer runs, rules that cannot be evaluated | `LibrediPostgresNotChecked`, `LibrediStorageNotChecked`, `LibrediStackNotChecked`, `LibrediHostMetricsDown`, `LibrediProbeNotRunning`, `LibrediRulesFailing` | 10 to 35 minutes |
 | A receiver of Alertmanager that cannot send | `LibrediAlertmanagerNotifyFailing` (critical), through the other receivers | 10 minutes |
 
 Each alert is tested to fire on its failure

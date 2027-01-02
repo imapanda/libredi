@@ -1153,8 +1153,8 @@ tests:
           - exp_labels: { severity: warning }
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredipostgresnotchecked"
-              summary: "scripts/check-postgres.sh has not run for more than 5 minutes"
-              description: "Its cron job stopped, or it cannot write in the folder of the textfile collector: PostgreSQL and the queues are not watched."
+              summary: "scripts/check-postgres.sh has not read all its figures for more than 5 minutes"
+              description: "One of its queries fails or takes too long, its cron job stopped, or it cannot write in the folder of the textfile collector: a part of PostgreSQL or of the queues is not watched. Run it by hand: it says which."
       - eval_time: 32m
         alertname: LibrediHostMetricsDown
         exp_alerts: []
