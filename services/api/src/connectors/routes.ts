@@ -37,7 +37,7 @@ export function registerEndpointTestRoutes(
   api.post(
     "/environments/:environment/endpoints/:id/test",
     {
-      config: { access: "operator" },
+      config: { access: "operator", assistant: true },
       schema: { params: Params, querystring: Query, response: { 200: EndpointTestResult } },
     },
     async (request, reply) => {
