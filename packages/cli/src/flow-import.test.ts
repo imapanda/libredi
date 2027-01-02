@@ -244,6 +244,32 @@ describe("libredi flow import", () => {
     });
   });
 
+  it("keeps the settings that a flow file cannot hold, and only those", async () => {
+    const { api, flows } = memoryApi();
+    const flow = await readFlowImport(example("orders-to-csv"));
+    const answering = { ...options, acknowledgements: "partner-drop" };
+    expect((await importFlow(api, flow, answering)).kept).toEqual([]);
+    // Set through the api since: how the files are named, and a partner that marks all as a test.
+    const row = flows[0] as Row;
+    row["settings"] = {
+      ...(row["settings"] as Record<string, unknown>),
+      acceptTests: true,
+      fileNames: "as-configured",
+      acknowledgements: { endpoint: "erp-orders", fileNames: "per-message" },
+      parties: { test: { BY: "9999999999994" } },
+    };
+    expect((await importFlow(api, flow, answering)).kept).toEqual(["acceptTests", "fileNames"]);
+    expect(row["settings"]).toEqual({
+      ...flow.settings,
+      acceptTests: true,
+      fileNames: "as-configured",
+      acknowledgements: { endpoint: "partner-drop", fileNames: "per-message" },
+    });
+    // Without the option, the flow answers no more.
+    await importFlow(api, flow, options);
+    expect(row["settings"]).not.toHaveProperty("acknowledgements");
+  });
+
   it("makes a new version of a mapping whose fields only moved, as they give its output order (#533)", async () => {
     const { api } = memoryApi();
     const flow = await readFlowImport(example("orders-to-csv"));

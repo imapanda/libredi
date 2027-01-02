@@ -24,7 +24,8 @@ an environment, through the api: the worker runs the flows the api stores, not f
     latest version that has the same document is reused;
   - the flow of the same partner, direction and message is updated, or created, with the ERP
     format and the envelope in its settings and the versions in its chain. The file and the
-    options are what the flow becomes: its settings, endpoints and acknowledgement are replaced.
+    options are what the flow becomes: its settings, endpoints and acknowledgement are replaced,
+    but for the settings a flow file cannot hold (acceptTests, fileNames), which stay.
 
 Options:
   --api <url>                 The api, such as http://localhost:8080 or https://edi.example.com/api.
@@ -125,7 +126,27 @@ export interface ImportOptions {
   readonly acknowledgements?: string | undefined;
 }
 
+/**
+ * The settings that a flow file and the options of the import write. The others are the operator's,
+ * set through the api: an import that dropped them would change what production takes or sends at
+ * the next promotion, and nothing in test would show it.
+ */
+const WRITTEN = [
+  "format",
+  "envelope",
+  "message",
+  "outputName",
+  "parties",
+  "overrides",
+  "acknowledgements",
+];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 export interface ImportResult {
+  /** The settings the flow had that a flow file cannot hold: they stay. */
+  readonly kept: readonly string[];
   readonly flow: { readonly id: string; readonly name: string; readonly created: boolean };
   readonly mappings: readonly {
     readonly mappingId: string;
@@ -189,20 +210,6 @@ export async function importFlow(
     });
   }
 
-  const settings = {
-    ...flow.settings,
-    ...(acknowledgements === undefined
-      ? {}
-      : { acknowledgements: { endpoint: acknowledgements.name } }),
-  };
-  const fields = {
-    name: flow.name,
-    sourceEndpointId: source?.id ?? null,
-    destinationEndpointId: destination.id,
-    acknowledgement: acknowledgements === undefined ? ("none" as const) : ("contrl" as const),
-    settings,
-    mappings: chain.map((m) => ({ mappingId: m.mappingId, version: m.version })),
-  };
   // One flow handles a message of a partner in an environment: the same is updated.
   const existing = (await api.listFlows({ params })).items.find(
     (f) =>
@@ -212,6 +219,24 @@ export async function importFlow(
       f.messageVersion === flow.messageVersion &&
       f.associationCode === flow.associationCode,
   );
+  const before: Readonly<Record<string, unknown>> = existing?.settings ?? {};
+  const kept = Object.fromEntries(Object.entries(before).filter(([key]) => !WRITTEN.includes(key)));
+  const answers = isObject(before["acknowledgements"]) ? before["acknowledgements"] : {};
+  const settings = {
+    ...kept,
+    ...flow.settings,
+    ...(acknowledgements === undefined
+      ? {}
+      : { acknowledgements: { ...answers, endpoint: acknowledgements.name } }),
+  };
+  const fields = {
+    name: flow.name,
+    sourceEndpointId: source?.id ?? null,
+    destinationEndpointId: destination.id,
+    acknowledgement: acknowledgements === undefined ? ("none" as const) : ("contrl" as const),
+    settings,
+    mappings: chain.map((m) => ({ mappingId: m.mappingId, version: m.version })),
+  };
   const saved =
     existing === undefined
       ? await api.createFlow({
@@ -232,6 +257,7 @@ export async function importFlow(
   return {
     flow: { id: saved.id, name: saved.name, created: existing === undefined },
     mappings: chain,
+    kept: Object.keys(kept),
   };
 }
 
@@ -315,6 +341,9 @@ export async function flowCommand(
           (m) =>
             `  ${m.name}: version ${m.version} (${m.created ? "new version" : "same document as this version"})`,
         ),
+        ...(result.kept.length === 0
+          ? []
+          : [`  settings kept, which a flow file cannot hold: ${result.kept.join(", ")}`]),
       ];
       await context.stdout(`${lines.join("\n")}\n`);
     }
