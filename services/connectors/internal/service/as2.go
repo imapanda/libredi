@@ -148,6 +148,21 @@ func (a *as2Endpoints) sender(environment, name, jobID string) (sender, bool) {
 	}, active || a.gateway.Known(environment, name)
 }
 
+// spaced puts off the next try of a message that the partner may have, by as long as it was tried for, up to
+// the hour that a job waits at most. A server that is down is tried every few minutes for a day: a partner
+// whose receipts prove nothing would get the file hundreds of times.
+func spaced(err error, tried time.Duration) error {
+	if retry.IsPermanent(err) {
+		return err
+	}
+	for _, sent := range []error{as2.ErrNoReceipt, as2.ErrReceipt, as2.ErrRefused, as2.ErrInterrupted} {
+		if errors.Is(err, sent) {
+			return retry.After(err, tried)
+		}
+	}
+	return err
+}
+
 func (a *as2Endpoints) keep(jobID string, r *resultReceipt) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -240,6 +255,9 @@ func (s *Service) addAS2(cfg *Config, opt Options, getenv func(string) string, i
 			log.Debug("a file received over AS2 is set aside", "endpoint", e.Name, "as2MessageId", m.MessageID, "fileName", m.FileName)
 		},
 		Failed: func(e as2.Endpoint, err error) {
+			if turnedOff(err) {
+				return // as an administrator wants, and logged already
+			}
 			s.endpoint(e.Environment, e.Name).failed()
 			obs.LogError(context.Background(), log, "the files received over AS2 wait", err, "endpoint", e.Name, "environment", e.Environment)
 		},
@@ -283,6 +301,10 @@ const (
 	relayGrace = 8 * time.Second
 )
 
+// turnedOffPause is how long the files of an endpoint wait when an administrator turned it, or its partner,
+// off after they came.
+const turnedOffPause = 5 * time.Minute
+
 // recordAS2 gives a received file to the intake. The key has the Message-ID: a partner that sends a
 // message again, for want of our receipt, gives one message; the same content in another message is the
 // intake's to call a duplicate.
@@ -295,6 +317,9 @@ func (s *Service) recordAS2(ctx context.Context, in *intake.Client, e as2.Endpoi
 	})
 	if err = intake.Classify(err); err != nil {
 		obs.LogWarn(ctx, log, intakeFailure(err), err)
+		if turnedOff(err) {
+			return retry.After(err, turnedOffPause) // the files of the other endpoints are taken
+		}
 		return err
 	}
 	s.endpoint(e.Environment, e.Name).inc(func(m *serviceMetrics) *obs.Metric { return m.received })

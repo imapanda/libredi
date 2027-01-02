@@ -318,7 +318,9 @@ names the endpoint and its environment, as `connectors.json` does.
     outcomes it cannot write). It starts again by itself after a crash. A partner that is slow to
     answer does not set this alert off: its files wait their turn.
   - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota):
-    the connectors' log has the code.
+    the connectors' log has the code. `INTAKE_TURNED_OFF`: the endpoint or its partner was turned
+    off just after they came. The partner has its receipts: turn it on again until they are
+    recorded, or ask the partner.
 - **Resolved when**: the folders are empty again.
 
 ## Messages

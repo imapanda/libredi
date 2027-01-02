@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -256,6 +258,79 @@ func TestTheServiceAndTheAS2Gateway(t *testing.T) {
 	}
 }
 
+// What an administrator turned off holds its own files only: they wait without an error, and are recorded
+// once it is on again.
+func TestAPartnerTurnedOffHoldsNoOtherOverAS2(t *testing.T) {
+	var off atomic.Bool
+	off.Store(true)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ EndpointID string }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if off.Load() && body.EndpointID == "acme-as2" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"code":"PARTNER_INACTIVE"}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"44444444-4444-4444-8444-444444444444"}`))
+	}))
+	defer api.Close()
+	root, registry := t.TempDir(), obs.NewRegistry()
+	exchange := filepath.Join(root, "exchange")
+	svc, err := New(t.Context(), &Config{ArchiveDir: filepath.Join(root, "archive"), Deliver: &DeliverConfig{},
+		Intake: &IntakeConfig{URL: api.URL, Token: secret.Ref{Env: "T"}, Environment: "test"}},
+		func(string) string { return "tok" }, silent,
+		Options{Queue: &jobs.Memory{}, Metrics: registry, AS2: &AS2Options{Folders: as2.Folders{Exchange: exchange, Config: filepath.Join(root, "config")},
+			Addresses: as2.Addresses{Public: "https://edi.example.org/as2", Relay: "http://connectors:8090"}, Source: &as2Source{}, Every: time.Hour}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	inbox, now := svc.as2.gateway.Inbox, time.Now()
+	inbox.Now = func() time.Time { return now }
+	names := map[string]string{"12": "acme-as2", "13": "beta-as2"}
+	scan := func() int {
+		t.Helper()
+		taken, err := inbox.Scan(t.Context(), func(id string) (as2.Endpoint, bool) {
+			return as2.Endpoint{ID: id, Environment: "test", Name: names[id]}, true
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return taken
+	}
+	receive := func(id string) {
+		t.Helper()
+		content := "UNB+" + id + "'"
+		sum := sha256.Sum256([]byte(content))
+		folder := filepath.Join(exchange, "inbox", id)
+		description := fmt.Sprintf(`{"messageId":"<%s@partner>","fileName":"a.edi","size":%d,"sha256":%q}`, id, len(content), hex.EncodeToString(sum[:]))
+		if err := errors.Join(os.MkdirAll(folder, 0o700), os.WriteFile(filepath.Join(folder, "a.data"), []byte(content), 0o600),
+			os.WriteFile(filepath.Join(folder, "a.json"), []byte(description), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive("12")
+	if n := scan(); n != 0 {
+		t.Fatalf("%d taken of the partner turned off", n)
+	}
+	receive("13")
+	if n := scan(); n != 1 {
+		t.Errorf("%d taken of the other one, want 1", n)
+	}
+	for metric, want := range map[string]float64{"poll_errors_total": 0, "intake_refusals_total": 0, "intake_turned_off_total": 1} {
+		if v, _ := value(t, registry, `libredi_connector_`+metric+`{endpoint="acme-as2",environment="test"}`); v != want {
+			t.Errorf("%s is %v, want %v", metric, v, want)
+		}
+	}
+	off.Store(false)
+	now = now.Add(turnedOffPause)
+	if n := scan(); n != 1 {
+		t.Errorf("%d taken once it is on again, want 1", n)
+	}
+}
+
 func asJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
@@ -293,6 +368,25 @@ func TestAReceiptIsInEveryTryOfAResult(t *testing.T) {
 	a.keep("2", &resultReceipt{MIC: "two"})
 	if a.receipt("1") != nil || len(a.receipts) != 1 {
 		t.Error("receipts are kept for ever")
+	}
+}
+
+// A message that the partner may have is tried again less and less often, one that it has not as any other.
+func TestAMessageThePartnerMayHaveIsTriedLessAndLess(t *testing.T) {
+	for _, tried := range []time.Duration{time.Minute, 30 * time.Minute} {
+		for _, err := range []error{as2.ErrNoReceipt, fmt.Errorf("%w: no MIC", as2.ErrReceipt), as2.ErrRefused, as2.ErrInterrupted} {
+			if got := jobs.RetryDelayFor(spaced(err, tried), tried); got < tried {
+				t.Errorf("%v: again after %v, having tried for %v", err, got, tried)
+			}
+		}
+		for _, err := range []error{as2.ErrAnswer, as2.ErrUnreachable, as2.ErrNotReady} {
+			if _, asked := retry.AfterOf(spaced(err, tried)); asked {
+				t.Errorf("%v waits for longer than any other", err)
+			}
+		}
+	}
+	if err := spaced(retry.Permanent(as2.ErrRefused), time.Minute); !retry.IsPermanent(err) {
+		t.Errorf("refused for good, and tried again: %v", err)
 	}
 }
 

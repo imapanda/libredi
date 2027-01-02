@@ -145,7 +145,7 @@ func (e endpointMetrics) as2() {
 	if m == nil {
 		return
 	}
-	for _, c := range []*obs.Metric{m.received, m.pollErrors} {
+	for _, c := range []*obs.Metric{m.received, m.pollErrors, m.intakeRefusals, m.intakeTurnedOff} {
 		c.Add(0, e.name, e.environment)
 	}
 	for _, code := range as2QuarantineCodes {

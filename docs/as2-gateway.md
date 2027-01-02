@@ -200,7 +200,8 @@ names the message, says that it was processed, and holds the digest of what was 
 shows the receipt under the file, on the page of the message: when it came, the partner's answer,
 the digest, and the Message-ID to give the partner when it looks for the message.
 
-Otherwise the delivery is tried again, like any other, then fails with one of these:
+Otherwise the delivery is tried again for a day, like any other, but less and less often when the
+partner may have the message. Then it fails with one of these:
 
 | Code | Means | Do |
 | --- | --- | --- |
@@ -237,6 +238,8 @@ endpoint>/`, the `.data` first: the connectors take them within seconds.
   turn.
 - **One gateway sends.** `LIBREDI_AS2_RECEIVERS=2` adds two that only receive, so that partners are
   answered while the first one starts again.
+- **An endpoint or a partner turned off** takes no message, within a minute: the gateway refuses
+  it. What came just before waits in the folder until it is turned on again.
 - **Files wait** when the gateway, the api or PostgreSQL is down, and are taken afterwards; an alert
   says so after a quarter of an hour.
 - **The folder `./data/as2` holds what is on its way.** What was not sent is sent again from the

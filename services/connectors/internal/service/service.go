@@ -975,7 +975,9 @@ func (s *Service) handle(ctx context.Context, job jobs.ClaimedJob, _ jobs.JobCon
 			return err
 		}
 		counted.inc(func(m *serviceMetrics) *obs.Metric { return m.deliveryErrors })
-		if !overAS2 {
+		if overAS2 {
+			err = spaced(err, s.clock().Sub(job.EnqueuedAt))
+		} else {
 			s.outcome(ctx, string(env.Environment), d.Endpoint, job.ID, err)
 		}
 		s.refused(string(env.Environment), d.Endpoint, err)
