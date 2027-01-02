@@ -114,44 +114,52 @@ export function AuditPage() {
       <p className="hint">{t("audit.hint")}</p>
       <form onSubmit={submit} aria-labelledby={`${id}-filters`} className="filters">
         <h2 id={`${id}-filters`}>{t("messages.filters")}</h2>
-        <label htmlFor={`${id}-action`}>{t("audit.column.action")}</label>
-        <select {...field("action")}>
-          <option value="">{t("audit.any")}</option>
-          {AUDIT_ACTIONS.map((action) => (
-            <option key={action} value={action}>
-              {t(`audit.action.${action}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
-        <select {...field("environment")}>
-          <option value="">{t("audit.any")}</option>
-          {ENVIRONMENTS.map((key) => (
-            <option key={key} value={key}>
-              {t(`environment.${key}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-via`}>{t("audit.column.via")}</label>
-        <select {...field("via")}>
-          <option value="">{t("audit.any")}</option>
-          {VIAS.map((via) => (
-            <option key={via} value={via}>
-              {t(`audit.via.${via}`)}
-            </option>
-          ))}
-        </select>
-        <label htmlFor={`${id}-tokenId`}>{t("audit.actor")}</label>
-        <select {...field("tokenId")}>
-          <option value="">{t("audit.any")}</option>
-          {tokens.data?.items.map((token) => (
-            <option key={token.id} value={token.id}>
-              {token.revokedAt === null
-                ? t("audit.actorName", { name: token.name, role: t(`role.${token.role}`) })
-                : t("audit.actorRevoked", { name: token.name, role: t(`role.${token.role}`) })}
-            </option>
-          ))}
-        </select>
+        <div className="field">
+          <label htmlFor={`${id}-action`}>{t("audit.column.action")}</label>
+          <select {...field("action")}>
+            <option value="">{t("audit.any")}</option>
+            {AUDIT_ACTIONS.map((action) => (
+              <option key={action} value={action}>
+                {t(`audit.action.${action}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-environment`}>{t("messages.environment")}</label>
+          <select {...field("environment")}>
+            <option value="">{t("audit.any")}</option>
+            {ENVIRONMENTS.map((key) => (
+              <option key={key} value={key}>
+                {t(`environment.${key}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-via`}>{t("audit.column.via")}</label>
+          <select {...field("via")}>
+            <option value="">{t("audit.any")}</option>
+            {VIAS.map((via) => (
+              <option key={via} value={via}>
+                {t(`audit.via.${via}`)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-tokenId`}>{t("audit.actor")}</label>
+          <select {...field("tokenId")}>
+            <option value="">{t("audit.any")}</option>
+            {tokens.data?.items.map((token) => (
+              <option key={token.id} value={token.id}>
+                {token.revokedAt === null
+                  ? t("audit.actorName", { name: token.name, role: t(`role.${token.role}`) })
+                  : t("audit.actorRevoked", { name: token.name, role: t(`role.${token.role}`) })}
+              </option>
+            ))}
+          </select>
+        </div>
         <button type="submit">{t("messages.apply")}</button>
       </form>
 

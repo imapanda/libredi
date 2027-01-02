@@ -80,6 +80,26 @@ describe("compareFlows", () => {
     );
     expect(rows.find((row) => row.field === "settings")?.changed).toBe(false);
   });
+
+  it("names each setting that changes, rather than the whole format twice", () => {
+    const settings = (name: string, more = {}) => ({
+      format: { format: "csv", files: [{ name, columns: ["a", "b"] }], ...more },
+    });
+    const rows = compareFlows(
+      flow({ settings: settings("new.csv", { separator: ";" }) }),
+      flow({ settings: { ...settings("old.csv"), fileNames: "as-configured" } }),
+      context,
+    );
+    expect(
+      rows.flatMap(({ field, path, production, test }) =>
+        field === "settings" ? [[path, production, test]] : [],
+      ),
+    ).toEqual([
+      ["format.files[0].name", "old.csv", "new.csv"],
+      ["format.separator", undefined, ";"],
+      ["fileNames", "as-configured", undefined],
+    ]);
+  });
 });
 
 describe("sameMessage", () => {

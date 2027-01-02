@@ -298,6 +298,7 @@ function PartnerForm({
         ))}
         <button
           type="button"
+          className="secondary"
           id={`${id}-add`}
           onClick={() =>
             setIdentifiers((current) => [...current, { scheme: "gln", qualifier: "14", value: "" }])
@@ -313,7 +314,7 @@ function PartnerForm({
           {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
-        <BusyButton busy={save.isPending} onClick={onCancel}>
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
         </BusyButton>
       </div>

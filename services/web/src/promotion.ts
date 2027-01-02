@@ -37,8 +37,10 @@ export type DiffField =
 
 export interface DiffRow {
   readonly field: DiffField;
-  /** What production will have after the promotion. */
-  readonly test: string;
+  /** Which of the settings, such as `format.files[0].name`; absent for a field as a whole. */
+  readonly path?: string;
+  /** What production will have after the promotion; undefined for a setting it loses. */
+  readonly test: string | undefined;
   /** What production has now; undefined when the flow is not in production yet. */
   readonly production: string | undefined;
   readonly changed: boolean;
@@ -54,10 +56,22 @@ export interface CompareContext {
   readonly no: string;
 }
 
+/** Every value of the settings of a flow, by its path: `format.files[0].name`. */
+function leaves(value: unknown, path = "", into = new Map<string, unknown>()) {
+  const entries: [string, unknown][] = Array.isArray(value)
+    ? value.map((item, index) => [`${path}[${index}]`, item])
+    : isRecord(value)
+      ? Object.entries(value).map(([key, item]) => [path === "" ? key : `${path}.${key}`, item])
+      : [];
+  if (entries.length === 0) into.set(path, value);
+  for (const [name, item] of entries) leaves(item, name, into);
+  return into;
+}
+
 /**
  * The difference between a test flow and the production flow it will replace, field by field.
  * Endpoints are compared by name, as the promotion finds them in production; mappings by name
- * and version.
+ * and version; settings one by one, since those of a flow hold the whole format of a file.
  */
 export function compareFlows(
   test: Flow,
@@ -89,12 +103,21 @@ export function compareFlows(
   const after = describe(test, context.testEndpoints);
   const before =
     production === undefined ? undefined : describe(production, context.productionEndpoints);
-  return (Object.keys(after) as DiffField[]).map((field) => ({
-    field,
-    test: after[field],
-    production: before?.[field],
-    changed: before === undefined || before[field] !== after[field],
-  }));
+  return (Object.keys(after) as DiffField[]).flatMap((field): DiffRow[] => {
+    const changed = before === undefined || before[field] !== after[field];
+    if (field === "settings" && changed && production !== undefined) {
+      return compareNamed("other", leaves(production.settings), leaves(test.settings)).map(
+        (change) => ({
+          field,
+          path: change.name,
+          test: change.after,
+          production: change.before,
+          changed,
+        }),
+      );
+    }
+    return [{ field, test: after[field], production: before?.[field], changed }];
+  });
 }
 
 /** A field of a mapping document (contracts/mapping), as far as a review needs it. */

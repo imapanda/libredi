@@ -43,7 +43,8 @@ Two more tests cover what axe cannot see in jsdom:
   field border token (`--color-border` stays for decoration), no colour literal outside the
   tokens, no `animation`, `transition` or smooth scroll without a `prefers-reduced-motion` guard,
   and `main` and the document forms scroll sideways while the navigation wraps (reflow).
-- `keyboard.test.tsx` checks that the focus is on the `h1` after a navigation (three pages), and,
+- `keyboard.test.tsx` checks that the focus is on the `h1` after a navigation (three pages), that
+  it stays at the top when the browser has just loaded the page (the skip link comes first), and,
   on the message list and on each tab of a message, that no `tabindex` is positive and no control
   is out of the tab order, but the roving tabs and the rows and headings that take the focus by
   script. Every control takes the focus.

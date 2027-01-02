@@ -216,7 +216,7 @@ export function BulkReplayPanel({
             >
               {bt("bulk.review", { count: selected.length })}
             </button>{" "}
-            <BusyButton busy={selected.length === 0} onClick={onClear}>
+            <BusyButton className="secondary" busy={selected.length === 0} onClick={onClear}>
               {bt("bulk.clear")}
             </BusyButton>
           </p>

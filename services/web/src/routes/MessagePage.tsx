@@ -459,7 +459,8 @@ function MessageDetail({ id }: { id: string }) {
         />
       )}
 
-      <ReplayPanel message={m} />
+      {/* To send back a message that failed is the next thing to do; any other, a rare one. */}
+      {m.state === "failed" && <ReplayPanel message={m} />}
 
       <Tabs
         label={dt("detail.tabs")}
@@ -497,6 +498,7 @@ function MessageDetail({ id }: { id: string }) {
           },
         ]}
       />
+      {m.state !== "failed" && <ReplayPanel message={m} />}
     </section>
   );
 }

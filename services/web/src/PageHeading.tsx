@@ -4,7 +4,8 @@ import { useI18n } from "./i18n/i18n.tsx";
 
 /**
  * The h1 of a page. It names the page in document.title, and takes the focus when the page
- * appears, so that a screen reader announces where a navigation led.
+ * appears, so that a screen reader announces where a navigation led. Not when the browser has just
+ * loaded the console, which nobody has touched yet: it starts at the top, with the skip link.
  */
 export function PageHeading({ title, children }: { title: MessageKey; children?: ReactNode }) {
   const { t } = useI18n();
@@ -14,6 +15,7 @@ export function PageHeading({ title, children }: { title: MessageKey; children?:
     document.title = t("app.pageTitle", { page: text });
   }, [t, text]);
   useEffect(() => {
+    if (navigator.userActivation?.hasBeenActive === false) return;
     heading.current?.focus();
   }, []);
   return (

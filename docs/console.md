@@ -72,9 +72,10 @@ messages in the list, from the start of the first day counted. It refreshes ever
 
 ### The getting-started guide
 
-An administrator whose token has the test environment sees a guide above the service status, until
-it is hidden. Five steps take an empty installation to production, one at a time: the next one is
-marked as the current step, and the later ones say they come after the previous step.
+An administrator whose token has the test environment sees a guide below what waits for a person,
+until it is hidden. Five steps take an empty installation to production, one at a time: the next one
+is marked as the current step, and the later ones say they come after the previous step. Once every
+step is done, they are folded.
 
 1. **A partner**: a name and one identifier in test; with a token that has production, *Also create
    the partner in production* adds its own identifier there, because partners are per environment.
@@ -321,10 +322,10 @@ version. Everyone sees them; an administrator creates them, **in test only**.
 *Review and promote*, on a flow of test, opens its promotion page (administrators):
 
 1. **The differences with production**, field by field: the endpoints, the rules, the mappings
-   and their versions, then what changes in each mapping: its fields, with their confidence
-   and their order (the one of the output), each entry of its lookup tables, its fixtures, its
-   notes and the rest. A flow not yet in
-   production is created by the promotion. A version that cannot be loaded is said, and the
+   and their versions, each setting that changes by its path (`format.files[0].name`), then what
+   changes in each mapping: its fields, with their confidence and their order (the one of the
+   output), each entry of its lookup tables, its fixtures, its notes and the rest. A flow not yet
+   in production is created by the promotion. A version that cannot be loaded is said, and the
    flow cannot be promoted then.
 2. **The checks**: the fixtures of every mapping are run, and no field may have low confidence.
    *Check again* after a fix.

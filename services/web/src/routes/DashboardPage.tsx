@@ -39,12 +39,12 @@ export function DashboardPage() {
     <section>
       <PageHeading title="dashboard.title" />
       <p>{t("dashboard.signedInAs", { name: me.name, role: t(`role.${me.role}`) })}</p>
+      <Waiting />
       {roleAllows(me.role, "admin") && (
         <Suspense fallback={null}>
           <FirstRunGuide />
         </Suspense>
       )}
-      <Waiting />
       <h2>{t("dashboard.service")}</h2>
       <p role="status">
         {readiness.isPending
@@ -201,11 +201,13 @@ function Counts() {
               <tr>
                 <th scope="col">{t("messages.column.partner")}</th>
                 {states.map((state) => (
-                  <th key={state} scope="col">
+                  <th key={state} scope="col" className="count">
                     {t(`state.${state}`)}
                   </th>
                 ))}
-                <th scope="col">{t("dashboard.counts.total")}</th>
+                <th scope="col" className="count">
+                  {t("dashboard.counts.total")}
+                </th>
               </tr>
             </thead>
             <tbody>

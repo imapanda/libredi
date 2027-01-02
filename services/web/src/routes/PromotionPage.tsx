@@ -180,7 +180,7 @@ export function PromotionPage() {
       {partnerCopied && (
         <p className="hint">{t("promotion.partnerCopied", { name: partnerName(flow) })}</p>
       )}
-      <table>
+      <table className="compare">
         <caption className="visually-hidden">{t("promotion.diffCaption")}</caption>
         <thead>
           <tr>
@@ -192,17 +192,24 @@ export function PromotionPage() {
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.field} className={row.changed ? "changed" : undefined}>
-              <th scope="row">{t(`promotion.field.${row.field satisfies DiffField}`)}</th>
-              <td>
-                {row.production === undefined ? (
-                  t("promotion.absent")
-                ) : (
-                  <code>{row.production}</code>
+            <tr
+              key={`${row.field}-${row.path ?? ""}`}
+              className={row.changed ? "changed" : undefined}
+            >
+              <th scope="row">
+                {t(`promotion.field.${row.field satisfies DiffField}`)}
+                {row.path !== undefined && (
+                  <>
+                    {" "}
+                    <code>{row.path}</code>
+                  </>
                 )}
+              </th>
+              <td>
+                <Value text={row.production} />
               </td>
               <td>
-                <code>{row.test}</code>
+                <Value text={row.test} />
               </td>
               <td>{t(row.changed ? "promotion.changed" : "promotion.same")}</td>
             </tr>
@@ -248,7 +255,7 @@ export function PromotionPage() {
             {changes.length === 0 ? (
               <p>{t(parts.length === 0 ? "promotion.allSame" : "promotion.fieldsSame")}</p>
             ) : (
-              <table>
+              <table className="compare">
                 <caption className="visually-hidden">{t("promotion.fieldsOf", { name })}</caption>
                 <thead>
                   <tr>
@@ -269,8 +276,8 @@ export function PromotionPage() {
                         <code>{change.path}</code>
                       </th>
                       <td>{t(`promotion.change.${change.change}`)}</td>
-                      <td>{change.before === undefined ? "" : <code>{change.before}</code>}</td>
-                      <td>{change.after === undefined ? "" : <code>{change.after}</code>}</td>
+                      <td>{change.before !== undefined && <Value text={change.before} />}</td>
+                      <td>{change.after !== undefined && <Value text={change.after} />}</td>
                       <td>
                         {change.confidenceBefore === change.confidenceAfter
                           ? t(`promotion.confidence.${change.confidenceAfter ?? "unset"}`)
@@ -301,7 +308,11 @@ export function PromotionPage() {
           ) : check.data !== undefined ? (
             <PromotionRefusal report={check.data} title="promotion.checkFailed" />
           ) : null}
-          <BusyButton busy={check.isFetching} onClick={() => void check.refetch()}>
+          <BusyButton
+            className="secondary"
+            busy={check.isFetching}
+            onClick={() => void check.refetch()}
+          >
             {t("promotion.checkAgain")}
           </BusyButton>
         </div>
@@ -329,6 +340,22 @@ export function PromotionPage() {
   );
 }
 
+/** What fits a cell: a longer value, such as all the settings of a flow, is shown when asked. */
+const SHORT = 200;
+
+/** A value of one side of the comparison. */
+function Value({ text }: { text: string | undefined }) {
+  const { t } = useI18n();
+  if (text === undefined) return t("promotion.absent");
+  if (text.length <= SHORT) return <code>{text}</code>;
+  return (
+    <details>
+      <summary>{t("promotion.show")}</summary>
+      <code>{text}</code>
+    </details>
+  );
+}
+
 /** Shown at most: a lookup table may have thousands of entries. */
 const MOST_PARTS = 200;
 
@@ -338,7 +365,7 @@ function PartChanges({ name, parts }: { name: string; parts: readonly PartChange
   if (parts.length === 0) return null;
   return (
     <>
-      <table>
+      <table className="compare">
         <caption className="visually-hidden">{t("promotion.partsOf", { name })}</caption>
         <thead>
           <tr>
@@ -357,8 +384,8 @@ function PartChanges({ name, parts }: { name: string; parts: readonly PartChange
                 <code>{change.name}</code>
               </th>
               <td>{t(`promotion.change.${change.change}`)}</td>
-              <td>{change.before === undefined ? "" : <code>{change.before}</code>}</td>
-              <td>{change.after === undefined ? "" : <code>{change.after}</code>}</td>
+              <td>{change.before !== undefined && <Value text={change.before} />}</td>
+              <td>{change.after !== undefined && <Value text={change.after} />}</td>
             </tr>
           ))}
         </tbody>

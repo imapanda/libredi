@@ -74,22 +74,26 @@ export function UsagePage() {
       <p className="hint">{t("usage.hint")}</p>
       <form onSubmit={submit} aria-labelledby={`${id}-period`} className="filters">
         <h2 id={`${id}-period`}>{t("usage.period")}</h2>
-        <label htmlFor={`${id}-from`}>{t("usage.from")}</label>
-        <input
-          id={`${id}-from`}
-          type="date"
-          required
-          value={draft.from}
-          onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
-        />
-        <label htmlFor={`${id}-to`}>{t("usage.to")}</label>
-        <input
-          id={`${id}-to`}
-          type="date"
-          required
-          value={draft.to}
-          onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
-        />
+        <div className="field">
+          <label htmlFor={`${id}-from`}>{t("usage.from")}</label>
+          <input
+            id={`${id}-from`}
+            type="date"
+            required
+            value={draft.from}
+            onChange={(event) => setDraft((current) => ({ ...current, from: event.target.value }))}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-to`}>{t("usage.to")}</label>
+          <input
+            id={`${id}-to`}
+            type="date"
+            required
+            value={draft.to}
+            onChange={(event) => setDraft((current) => ({ ...current, to: event.target.value }))}
+          />
+        </div>
         <button type="submit">{t("usage.show")}</button>
       </form>
       <StaleNotice query={usage} />

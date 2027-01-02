@@ -38,7 +38,7 @@ export function Layout() {
         </nav>
         <div className="settings">
           <LanguageSelect />
-          <label>
+          <label className="inline">
             {t("settings.theme")}
             <select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>
               {THEMES.map((name) => (

@@ -120,6 +120,7 @@ function Chain({
       })}
       <button
         type="button"
+        className="secondary"
         id={`${id}-add`}
         disabled={steps.length >= MOST_MAPPINGS}
         onClick={() => {
@@ -439,7 +440,7 @@ export function FlowForm({
           {t(save.isPending ? "form.saving" : "form.save")}
         </BusyButton>
         {/* Not while it is being saved: it could no longer be stopped, and would not be said. */}
-        <BusyButton busy={save.isPending} onClick={onCancel}>
+        <BusyButton className="secondary" busy={save.isPending} onClick={onCancel}>
           {t("form.cancel")}
         </BusyButton>
       </div>

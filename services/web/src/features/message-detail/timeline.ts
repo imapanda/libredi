@@ -30,6 +30,9 @@ export type TimelineEvent =
   | { readonly kind: "delivered"; readonly at: string; readonly file: string }
   | { readonly kind: "replayed"; readonly at: string; readonly id: string; readonly state: State };
 
+/** Longer than a run takes to record its moves once its output is stored. */
+const SAME_RUN_MS = 60_000;
+
 /** For events at the same instant: the order in which they follow one another. */
 const ORDER: Record<TimelineEvent["kind"], number> = {
   received: 0,
@@ -42,7 +45,8 @@ const ORDER: Record<TimelineEvent["kind"], number> = {
 /**
  * Every event of a message, oldest first: its reception, each move between states, each output
  * written and each file delivered, and each replay of it. Moves keep the order the database gave
- * them in, even at the same instant.
+ * them in, even at the same instant. The worker stores an output, then records the moves that led
+ * to it: an output comes after the move to `mapped` that follows it at once.
  */
 export function timelineOf(message: Message, history: History): TimelineEvent[] {
   const events: TimelineEvent[] = [
@@ -80,9 +84,17 @@ export function timelineOf(message: Message, history: History): TimelineEvent[] 
       }),
     ),
   ];
+  const mapped = history.transitions
+    .filter(({ to }) => to === "mapped")
+    .map(({ at }) => Date.parse(at));
+  const placeOf = (event: TimelineEvent): number => {
+    const time = Date.parse(event.at);
+    if (event.kind !== "output") return time;
+    return mapped.find((at) => at >= time && at - time < SAME_RUN_MS) ?? time;
+  };
   // A stable sort: the moves of one instant stay in the order of the database.
   return events
-    .map((event, index) => ({ event, index, time: Date.parse(event.at) }))
+    .map((event, index) => ({ event, index, time: placeOf(event) }))
     .sort(
       (a, b) => a.time - b.time || ORDER[a.event.kind] - ORDER[b.event.kind] || a.index - b.index,
     )
