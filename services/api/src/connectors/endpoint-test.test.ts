@@ -155,14 +155,52 @@ describe("testing the connection to an endpoint", () => {
       fetch: connectors.fetch,
     });
     const { test, configuration } = await setup(tester);
+    const station = await configuration.createEndpoint("test", { name: "as2", kind: "as2" });
+    const response = await test(station.id);
+    expect(response.statusCode).toBe(422);
+    expect(response.json().detail).toMatch(/AS2/);
+    expect(connectors.asked).toEqual([]);
+  });
+
+  it("names an account of the SFTP gateway, whose settings are the api's own", async () => {
+    const result = {
+      ok: false,
+      durationMs: 9,
+      steps: [
+        {
+          step: "authentication",
+          ok: false,
+          durationMs: 9,
+          code: "GATEWAY_USER_UNKNOWN",
+          message: "No user of the SFTP gateway has this endpoint.",
+        },
+      ],
+    };
+    const connectors = fakeConnectors(() => json(200, result));
+    const tester = new HttpEndpointTester({
+      url: "http://connectors:8080",
+      secret: SERVICE_SECRET,
+      fetch: connectors.fetch,
+    });
+    const { test, configuration } = await setup(tester);
     const gateway = await configuration.createEndpoint("test", {
-      name: "partner drop",
+      name: "retail-sftp",
       kind: "sftp-folder",
+      settings: { maxFileBytes: 2_097_152 },
     });
     const response = await test(gateway.id);
-    expect(response.statusCode).toBe(422);
-    expect(response.json().detail).toMatch(/SFTP gateway/);
-    expect(connectors.asked).toEqual([]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(result);
+    expect(connectors.asked.map(({ body }) => body)).toEqual([
+      {
+        endpointId: gateway.id,
+        kind: "sftp-folder",
+        name: "retail-sftp",
+        environment: "test",
+        settings: {},
+        write: false,
+      },
+    ]);
   });
 
   it("answers 503 when the connectors are not configured, refuse the secret, fail or are late", async () => {
@@ -246,6 +284,8 @@ describe("the tester of the deployment", () => {
       expect(tester).toBeInstanceOf(HttpEndpointTester);
       await tester.test({
         endpointId: "7",
+        name: "erp drop",
+        environment: "test",
         kind: "local-folder",
         settings: { dir: "/data/out" },
         write: false,

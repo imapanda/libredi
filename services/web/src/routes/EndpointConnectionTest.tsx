@@ -9,16 +9,22 @@ import { useSession } from "../session.tsx";
 type Endpoint = Components["schemas"]["Endpoint"];
 type Step = Components["schemas"]["EndpointTestStep"];
 
-/** Kinds the connectors can reach; the SFTP gateway's folders and AS2 are not tested. */
+/** Kinds the connectors can reach; AS2 is not tested. */
 export const TESTABLE_KINDS: readonly Endpoint["kind"][] = [
   "sftp-remote",
   "ftp-remote",
   "local-folder",
   "http-webhook",
   "mailbox",
+  "sftp-folder",
 ];
 /** Kinds whose folder the test may write to. */
-const WRITABLE_KINDS: readonly Endpoint["kind"][] = ["sftp-remote", "ftp-remote", "local-folder"];
+const WRITABLE_KINDS: readonly Endpoint["kind"][] = [
+  "sftp-remote",
+  "ftp-remote",
+  "local-folder",
+  "sftp-folder",
+];
 
 /**
  * The connection test of one endpoint: the operator chooses whether to check writing too, runs

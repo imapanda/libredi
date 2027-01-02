@@ -36,6 +36,10 @@ type Request struct {
 	// EndpointID is the api's id of the endpoint tested, which the settings' stored secrets
 	// ({"stored": "<field>"}) belong to.
 	EndpointID string `json:"endpointId,omitempty"`
+	// Name and Environment are those of the endpoint, for an account of the SFTP gateway: the
+	// configuration gives its users the names of their endpoints.
+	Name        string `json:"name,omitempty"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // Step is an EndpointTestStep of the contract.
@@ -76,6 +80,11 @@ var messages = map[string]string{
 	"LIST_FAILED":           "The folder could not be listed.",
 	replies.Code:            "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
 	"WRITE_FAILED":          "A test file could not be written and removed.",
+	"GATEWAY_NOT_SET":       "The connectors have no SFTP gateway in their configuration, or no account of their own on it (sftpGateway.sweep.account).",
+	"GATEWAY_USER_UNKNOWN":  "No user of the SFTP gateway has this endpoint in the connectors' configuration (sftpGateway.endpoints).",
+	"GATEWAY_USER_SHARED":   "Several users of the SFTP gateway have this endpoint: no file can be delivered to it. Give each its own.",
+	"GATEWAY_FULL":          "The SFTP gateway takes no more connections now.",
+	"GATEWAY_BANNED":        "The SFTP gateway has banned the connectors: docker compose restart sftp-gateway lifts it.",
 }
 
 // ErrBadRequest means the request does not describe a testable endpoint (a 400).
@@ -105,6 +114,8 @@ type Tester struct {
 	// destination.
 	Opener    Opener
 	Endpoints map[string]Destination
+	// Gateway is the SFTP gateway of the configuration; nil without one.
+	Gateway *Gateway
 }
 
 // run collects the steps of one test.
@@ -175,6 +186,8 @@ func (t *Tester) Run(ctx context.Context, req Request) (Result, error) {
 		err = t.webhook(r, req)
 	case "mailbox":
 		err = t.mailbox(r, req)
+	case "sftp-folder":
+		err = t.gateway(r, req)
 	default:
 		err = fmt.Errorf("%w: kind %q cannot be tested here", ErrBadRequest, req.Kind)
 	}
@@ -235,6 +248,8 @@ func kindLabel(kind string) string {
 		return "http-webhook"
 	case "mailbox":
 		return "mailbox"
+	case "sftp-folder":
+		return "sftp-folder"
 	}
 	return "other"
 }

@@ -167,6 +167,9 @@ func run(args []string, getenv func(string) string, stdout io.Writer) int {
 			logger.Error("cannot start the connectors", "error", err)
 			return 2
 		}
+		if api, users := svc.Gateway(); api != nil {
+			tester.Gateway = &conntest.Gateway{API: api, Users: users}
+		}
 	}
 	ran := make(chan struct{})
 	go func() {

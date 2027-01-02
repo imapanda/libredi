@@ -4,13 +4,14 @@ import { EndpointTestResult } from "../schemas.ts";
 
 export type EndpointTestAnswer = z.output<typeof EndpointTestResult>;
 
-/** Kinds the connectors can test; the SFTP gateway's folders and AS2 are not reached from them. */
+/** Kinds the connectors can test; AS2 is not reached from them. */
 export const TESTABLE_KINDS = [
   "sftp-remote",
   "ftp-remote",
   "local-folder",
   "http-webhook",
   "mailbox",
+  "sftp-folder",
 ] as const;
 export type TestableKind = (typeof TESTABLE_KINDS)[number];
 
@@ -34,6 +35,9 @@ export interface EndpointTester {
   test(input: {
     /** The endpoint tested: the connectors open its stored secrets (#397), and no other's. */
     readonly endpointId: string;
+    /** Its name and environment: what the connectors know the users of the SFTP gateway by. */
+    readonly name: string;
+    readonly environment: string;
     readonly kind: TestableKind;
     readonly settings: Readonly<Record<string, unknown>>;
     readonly write: boolean;
@@ -88,8 +92,12 @@ export class HttpEndpointTester implements EndpointTester {
         body: JSON.stringify({
           endpointId: input.endpointId,
           kind: input.kind,
-          settings: input.settings,
           write: input.write,
+          // The settings of an account of the gateway (a size limit) are the api's own. The name goes
+          // with that kind only: connectors of an earlier version refuse a field they do not know.
+          ...(input.kind === "sftp-folder"
+            ? { settings: {}, name: input.name, environment: input.environment }
+            : { settings: input.settings }),
         }),
         signal: AbortSignal.timeout(this.#timeoutMs),
         redirect: "error",

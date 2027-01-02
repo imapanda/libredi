@@ -2,7 +2,8 @@
 # Tests what a partner's upload becomes on the real gateway: SFTPGo, the image of compose.yaml, with
 # the limits compose.yaml gives it, its rules, the sweeper's account and the partners' users made by
 # scripts/sftp-gateway.sh, in front of the connectors' hook and sweeper
-# (services/connectors/internal/sftpgateway/gateway_test.go).
+# (services/connectors/internal/sftpgateway/gateway_test.go), and the connection test of a partner's account
+# (services/connectors/internal/conntest/gateway_test.go).
 #
 #   scripts/test-sftp-intake.sh [arguments of go test]
 #
@@ -70,7 +71,7 @@ for _ in 1 2; do
   scripts/sftp-gateway.sh rules --hook "http://connectors:$hook_port/hooks/sftpgo/upload" --keep-processed 30 --keep-out 90
   scripts/sftp-gateway.sh sweeper
 done
-for user in renames fixed-name lost-answer no-overwrite collects apart never-collects gives-up; do
+for user in renames fixed-name lost-answer no-overwrite collects apart never-collects gives-up tested; do
   scripts/sftp-gateway.sh user "$user" --key "$work/partner.pub"
 done
 scripts/sftp-gateway.sh user one-session --key "$work/partner.pub"
@@ -121,7 +122,7 @@ export LIBREDI_TEST_GATEWAY_SFTP LIBREDI_TEST_GATEWAY_API="${SFTPGO_API%/api/v2}
   LIBREDI_TEST_GATEWAY_SSH="$work/partner"
 LIBREDI_TEST_GATEWAY_SFTP=$(published 2022)
 cd services/connectors
-go test -count=1 -timeout 60m -run 'TestGateway' -v "$@" ./internal/sftpgateway/ >"$work/log" 2>&1 || {
+go test -count=1 -timeout 60m -run 'TestGateway' -p 1 -v "$@" ./internal/sftpgateway/ ./internal/conntest/ >"$work/log" 2>&1 || {
   cat "$work/log"
   exit 1
 }

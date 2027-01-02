@@ -29,6 +29,9 @@ import (
 type outboxes struct {
 	untaken, oldest *obs.Metric // of the files nobody took, by endpoint and environment; nil without metrics
 
+	api   *sftpgateway.API
+	users map[string][]string // the gateway's users, by senderKey of their endpoint
+
 	mu   sync.Mutex
 	said map[string]time.Time // endpoint -> when the log last said that its files wait for the gateway
 }
@@ -56,6 +59,7 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 		key := senderKey(cfg.GatewayEnvironment(user), endpoint)
 		users[key] = append(users[key], user)
 	}
+	s.outboxes.api, s.outboxes.users = api, users
 	for key, of := range users {
 		if s.senders[key] != nil {
 			continue // an endpoint of this configuration has the name: it is the destination
@@ -86,6 +90,13 @@ func (s *Service) addOutboxes(cfg *Config, api *sftpgateway.API, metrics *obs.Re
 		}
 		s.watchOutboxes(cfg.Intake.Environment+":"+api.URL, api, delivered, leaser, owner)
 	}
+}
+
+// Gateway is the SFTP gateway as the deliveries reach it, and its users by the environment and the name of
+// their endpoint ("test/retail-sftp"), for the connection test of an account there; nil without a gateway
+// or an account of the connectors on it.
+func (s *Service) Gateway() (api *sftpgateway.API, users map[string][]string) {
+	return s.outboxes.api, s.outboxes.users
 }
 
 // gatewayError is a delivery into an out folder of the SFTP gateway that fails for what may pass: the
