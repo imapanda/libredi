@@ -126,6 +126,9 @@ export const DEFAULT_RETRY: RetryPolicy = {
  */
 export const LONGEST_DEFERRAL_SECONDS = 300;
 
+/** How long a handler told to stop because its worker does has to do so, in milliseconds. */
+export const HAND_BACK_GRACE_MS = 2_000;
+
 /** The name of the dead-letter queue of a queue, the same in TypeScript and in Go (#300). */
 export const deadLetterQueue = (queue: string): string => `${queue}_dlq`;
 
@@ -259,6 +262,11 @@ export class JobTooLongError extends Error {
   readonly code = "JOB_TOO_LONG";
 }
 
+/** The worker stops, and its handler was told to: the job goes back to the queue as it was. */
+class WorkerStoppingError extends Error {
+  override readonly name = "WorkerStoppingError";
+}
+
 /**
  * A handler went past the time limit of a job, and did not stop when it was told to. The connection
  * it was given may still be in use by the handler, so it must not be used again: `processJobs`
@@ -312,7 +320,7 @@ export type Outcome =
       /** Why `onDeadLetter` failed, when it did: the letter is sent, what the hook records is not. */
       readonly hookFailed?: OutcomeError;
     } & OutcomeError)
-  /** Read, then handed back unhandled because the worker is stopping: as if it had not been read. */
+  /** Handed back because the worker is stopping, before it was handled or in the middle: as if it had not been read. */
   | { readonly msgId: string; readonly result: "released" }
   /** Another worker holds it now (the lease had ended): nothing of this attempt was kept. */
   | { readonly msgId: string; readonly result: "lost" };
@@ -369,6 +377,14 @@ export interface ProcessOptions {
   readonly timeoutMs?: number;
   /** How long a handler told to stop has to do so, in milliseconds. Default 10 s. */
   readonly graceMs?: number;
+  /**
+   * The end of the time a stopping worker gives the job in hand. Once aborted, its handler is told to
+   * stop, its transaction is rolled back and the job is handed back at once, with no attempt spent:
+   * another worker takes it now rather than when the lease ends. A handler that does not stop within
+   * {@link HAND_BACK_GRACE_MS} makes `processJobs` throw a {@link JobTimeoutError}, its job handed
+   * back through `heartbeat` all the same.
+   */
+  readonly handBack?: AbortSignal;
   /**
    * Called when a job is dead-lettered (a PermanentError, the last attempt, an invalid job, a
    * poison job), in the transaction that sends the letter and removes the job, before the letter
@@ -612,30 +628,42 @@ function limited(
   timeoutMs: number,
   graceMs: number,
   controller: AbortController,
+  handBack: AbortSignal | undefined,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let late: JobTooLongError | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      // Told of its time even when the lease was lost before: past the grace, the connection is in use.
-      late = new JobTooLongError(`the job took longer than ${timeoutMs} ms`);
-      controller.abort(late);
+  let why: JobTooLongError | WorkerStoppingError | undefined;
+  let onHandBack = () => {};
+  const notStopped = new Promise<never>((_, reject) => {
+    const halt = (reason: JobTooLongError | WorkerStoppingError, ms: number) => {
+      clearTimeout(timer);
+      // Told to stop for its time already, and its worker stops now: it has no more than that.
+      why ??= reason;
+      controller.abort(reason);
       timer = setTimeout(
-        () =>
-          reject(
-            new JobTimeoutError(
-              `the job took longer than ${timeoutMs} ms, and did not stop within ${graceMs} ms`,
-            ),
-          ),
-        graceMs,
+        () => reject(new JobTimeoutError(`${reason.message}, and it did not stop within ${ms} ms`)),
+        ms,
       );
-    }, timeoutMs);
+    };
+    timer = setTimeout(
+      () => halt(new JobTooLongError(`the job took longer than ${timeoutMs} ms`), graceMs),
+      timeoutMs,
+    );
+    onHandBack = () =>
+      halt(
+        new WorkerStoppingError("the worker stops before the end of the job"),
+        HAND_BACK_GRACE_MS,
+      );
+    if (handBack?.aborted === true) onHandBack();
+    else handBack?.addEventListener("abort", onHandBack, { once: true });
   });
-  // Told to stop, a handler throws whatever it was doing: the reason is the time it took.
+  // Told to stop, a handler throws whatever it was doing: the reason is why it was told.
   const stopped = work.catch((error: unknown) => {
-    throw late !== undefined && controller.signal.reason === late ? late : error;
+    throw why !== undefined && controller.signal.reason === why ? why : error;
   });
-  return Promise.race([stopped, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([stopped, notStopped]).finally(() => {
+    clearTimeout(timer);
+    handBack?.removeEventListener("abort", onHandBack);
+  });
 }
 
 /** How long a statement on the other connection may hold up what comes next, in milliseconds. */
@@ -662,10 +690,16 @@ async function leaveAfterTimeout(
   late: Row,
   waiting: readonly Row[],
   error: JobTimeoutError,
+  stopping: boolean,
 ): Promise<Outcome[]> {
   if (heartbeat === undefined) return [];
-  if (!(await inTime(fencedTimeout(heartbeat, queue, late)))) {
-    error.code = "JOB_TIMEOUT_NOT_COUNTED";
+  // The worker stops on purpose: the job is not at fault, and only its attempt stays counted, which
+  // fences this one.
+  const left = stopping
+    ? fencedDelay(heartbeat, queue, late, 0)
+    : fencedTimeout(heartbeat, queue, late);
+  if (!(await inTime(left))) {
+    if (!stopping) error.code = "JOB_TIMEOUT_NOT_COUNTED";
     return [];
   }
   const released: Outcome[] = [];
@@ -789,6 +823,7 @@ export async function processJobs(
             timeoutMs,
             graceMs,
             controller,
+            options.handBack,
           ),
       );
       await lease.stop();
@@ -797,12 +832,25 @@ export async function processJobs(
       await lease.stop();
       if (error instanceof JobTimeoutError) {
         const waiting = rows.slice(index + 1);
-        const released = await leaveAfterTimeout(options.heartbeat, queue, row, waiting, error);
+        const stopping = options.handBack?.aborted === true;
+        const released = await leaveAfterTimeout(
+          options.heartbeat,
+          queue,
+          row,
+          waiting,
+          error,
+          stopping,
+        );
         for (const outcome of released) ended(outcome);
         throw error;
       }
       if (error instanceof LeaseLostError || lease.lost()) {
         ended({ msgId: row.msg_id, result: "lost" });
+        continue;
+      }
+      if (error instanceof WorkerStoppingError) {
+        const held = await fencedDefer(client, queue, row, 0);
+        ended({ msgId: row.msg_id, result: held ? "released" : "lost" });
         continue;
       }
       if (error instanceof UnavailableError && row.age < policy.unavailableForSeconds) {

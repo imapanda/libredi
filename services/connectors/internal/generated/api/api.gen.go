@@ -2159,11 +2159,15 @@ type Problem struct {
 	// Code The reason, for a program: it never changes once it is published, while `detail` is for a
 	// person and may be reworded. Not every problem has one, and there may be new ones.
 	//
-	// - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
-	//   done: send the request again after `Retry-After`.
+	// - `OVERLOADED` (503): the replica has as many requests as it can handle, or as much
+	//   work of this kind. Nothing was done: send the request again after `Retry-After`.
 	// - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
-	// - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
-	//   done: check before sending it again, or send it again with its `Idempotency-Key`.
+	// - `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped
+	//   before its end. What it changes may be done: check before sending it again, or send it
+	//   again with its `Idempotency-Key`.
+	// - `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be
+	//   used now. With the first, a change may have been recorded when only its answer was
+	//   lost; with the second, nothing was.
 	// - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
 	//   after `Retry-After`.
 	// - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
