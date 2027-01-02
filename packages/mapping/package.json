@@ -15,10 +15,10 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@libredi/contracts": "workspace:*",
     "jsonata": "catalog:"
   },
   "devDependencies": {
-    "@libredi/contracts": "workspace:*",
     "@types/node": "catalog:",
     "fast-check": "catalog:",
     "typescript": "catalog:",

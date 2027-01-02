@@ -85,13 +85,10 @@ describe("an ERP file to EDIFACT", () => {
   it("checks each document once, where it is produced", async () => {
     const flow = await flowWith("csv-to-invoic");
     await outbound(flow, invoices, await file);
-    const before = canonicalChecker.counts;
+    const before = canonicalChecker.checked;
     await outbound(flow, invoices, await file);
     // The file holds two invoices, and the flow two mappings.
-    expect(canonicalChecker.counts).toEqual({
-      compiled: before.compiled,
-      checked: before.checked + 2,
-    });
+    expect(canonicalChecker.checked).toBe(before + 2);
   });
 });
 

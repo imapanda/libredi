@@ -1,18 +1,18 @@
-import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
-import addFormats from "ajv-formats";
 import { canonicalSchemas } from "./generated/canonical-schemas.ts";
+import * as generated from "./generated/canonical-validators.ts";
 
 /*
  * The check of a canonical document against its schema (contracts/canonical, #638), where the
  * document is produced: the output of a mapping that gives one (`flow.direction: inbound`), or
- * what the reader of an ERP format gives to a mapping that reads one. The translator, the worker
- * and the CLI run it on every document of every message, and the fixtures of a mapping go through
- * the same one (`./fixtures.ts`), so that what promotion accepts is what production accepts.
+ * what the reader of an ERP format gives to a mapping that reads one. The process that runs the
+ * mappings, the worker and the CLI run it on every document of every message, and the fixtures of a
+ * mapping go through the same one (`./fixtures.ts`), so that what promotion accepts is what
+ * production accepts.
  *
  * It runs for every message, so:
  *
- * - a schema is compiled once in a process, on the first document of its type: at most one
- *   validator for each schema of the release, whatever the number of mappings;
+ * - nothing is compiled: the validators are code, generated from the schemas (`./generate-types.ts`),
+ *   which also runs where no code may be made from text, as in the process of the mappings;
  * - the document is read where it is, never copied, and the check stops at its first problem: a
  *   document of a million wrong lines makes one problem, not a million.
  */
@@ -34,6 +34,24 @@ export interface CanonicalProblem {
   /** What is wrong there, to read after the path: `it is missing, ...`. */
   readonly message: string;
 }
+
+/** What a generated validator says of the first problem of a document. */
+interface ValidationError {
+  readonly keyword: string;
+  /** A JSON pointer in the document. */
+  readonly instancePath: string;
+  /** Where the rule is in the schemas, such as `common.schema.json#/$defs/decimal/pattern`. */
+  readonly schemaPath: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly message?: string;
+}
+
+interface Validator {
+  (document: unknown): boolean;
+  errors?: readonly ValidationError[] | null;
+}
+
+const validators = new Map(Object.entries(generated) as [documentType: string, Validator][]);
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -67,6 +85,16 @@ function pathOf(pointer: string): string {
   return path;
 }
 
+/** The value a JSON pointer names in a document. */
+function valueAt(document: unknown, pointer: string): unknown {
+  let value = document;
+  for (const part of pointer.split("/").slice(1)) {
+    const key = part.replaceAll("~1", "/").replaceAll("~0", "~");
+    value = (value as Readonly<Record<string, unknown>>)[key];
+  }
+  return value;
+}
+
 /** A value of the document as a problem quotes it, cut. */
 function shown(value: unknown): string {
   if (typeof value === "string") return JSON.stringify(cut(value, MOST_QUOTED));
@@ -89,10 +117,11 @@ const FORMATS: Readonly<Record<string, string>> = {
 };
 
 /** The end of the sentence "it ...", for each keyword the canonical schemas use. */
-function messageOf(error: ErrorObject, documentType: string): string {
-  const { params, data } = error as ErrorObject & { params: Record<string, unknown> };
-  const title = (error.parentSchema as { title?: unknown } | undefined)?.title;
-  const kind = typeof title === "string" ? ` (${title})` : "";
+function messageOf(error: ValidationError, data: unknown, documentType: string): string {
+  const { params } = error;
+  // The definition that the value does not follow: decimal, gln, sscc...
+  const definition = /\$defs\/([a-zA-Z]+)\/[a-zA-Z]+$/.exec(error.schemaPath)?.[1];
+  const kind = definition === undefined ? "" : ` (${definition})`;
   switch (error.keyword) {
     case "required":
       return `it is missing, and a canonical ${documentType} needs it`;
@@ -117,6 +146,10 @@ function messageOf(error: ErrorObject, documentType: string): string {
       return Number(params["limit"]) === 1
         ? "it is empty"
         : `it must have at least ${String(params["limit"])} ${error.keyword === "minLength" ? "characters" : "items"}`;
+    case "contains":
+      return "it has no entry of the kind it needs";
+    case "false schema":
+      return `it is not expected in this canonical ${documentType}`;
     case "maxLength":
       return `it has ${(data as string).length} characters, and may have at most ${String(params["limit"])}`;
     default:
@@ -124,33 +157,13 @@ function messageOf(error: ErrorObject, documentType: string): string {
   }
 }
 
-/** The schemas of the canonical documents, compiled as documents of each type come. */
+/** The check, which counts what it did. */
 export class CanonicalChecker {
-  readonly #validators = new Map<string, ValidateFunction>();
-  #ajv: Ajv2020 | undefined;
-  #compiled = 0;
   #checked = 0;
 
-  /** What it did so far, for metrics and tests: both are counts, never of anything kept. */
-  get counts(): { readonly compiled: number; readonly checked: number } {
-    return { compiled: this.#compiled, checked: this.#checked };
-  }
-
-  #validator(documentType: string): ValidateFunction | undefined {
-    const known = this.#validators.get(documentType);
-    if (known !== undefined) return known;
-    // Only the types of the release: no name from a mapping fills the map.
-    if (!Object.hasOwn(canonicalSchemas.documents, documentType)) return undefined;
-    if (this.#ajv === undefined) {
-      // The first error only, and the value it is about, to quote it.
-      this.#ajv = new Ajv2020({ strict: true, allErrors: false, verbose: true });
-      addFormats(this.#ajv);
-      this.#ajv.addSchema(canonicalSchemas.common);
-    }
-    const validator = this.#ajv.compile(canonicalSchemas.documents[documentType] as object);
-    this.#compiled++;
-    this.#validators.set(documentType, validator);
-    return validator;
+  /** How many documents it checked, for metrics and tests. */
+  get checked(): number {
+    return this.#checked;
   }
 
   /**
@@ -159,7 +172,7 @@ export class CanonicalChecker {
    * nothing can check does not go on.
    */
   check(documentType: string, schemaVersion: number, document: unknown): CanonicalProblem | null {
-    const validate = schemaVersion === 1 ? this.#validator(documentType) : undefined;
+    const validate = schemaVersion === 1 ? validators.get(documentType) : undefined;
     if (validate === undefined) {
       return {
         schema: "contracts/canonical",
@@ -169,13 +182,15 @@ export class CanonicalChecker {
       };
     }
     this.#checked++;
-    const id = String((canonicalSchemas.documents[documentType] as { $id?: unknown }).$id);
+    const id = String(canonicalSchemas.documents[documentType]?.["$id"]);
     const schema = id.slice(id.indexOf("contracts/"));
-    let error: ErrorObject;
+    let error: ValidationError;
     try {
       if (validate(document)) return null;
-      // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches.
-      error = validate.errors?.at(-1) as ErrorObject;
+      // Of a failed choice (`anyOf`), the last error is the choice, after those of its branches; of
+      // a condition (`if`), it only says that the condition applied.
+      const errors = validate.errors ?? [];
+      error = (errors.findLast(({ keyword }) => keyword !== "if") ?? errors[0]) as ValidationError;
     } catch (thrown) {
       // Packages hold packages: a document nested by the thousand overflows the stack.
       if (!(thrown instanceof RangeError)) throw thrown;
@@ -184,19 +199,18 @@ export class CanonicalChecker {
       // The validator is kept: what it holds of this document is not.
       validate.errors = null;
     }
-    const { params } = error as ErrorObject & { params: Record<string, unknown> };
     const at = pathOf(error.instancePath);
-    const named = params["missingProperty"] ?? params["additionalProperty"];
+    const named = error.params["missingProperty"] ?? error.params["additionalProperty"];
     return {
       schema,
       path: cut(named === undefined ? at : member(at, String(named)), MOST_PATH),
       rule: error.keyword,
-      message: messageOf(error, documentType),
+      message: messageOf(error, valueAt(document, error.instancePath), documentType),
     };
   }
 }
 
-/** The checker of the process: every caller shares its compiled schemas. */
+/** The checker of the process, which every caller shares. */
 export const canonicalChecker = new CanonicalChecker();
 
 /** The canonical document a mapping names, and whether it gives it or reads it. */

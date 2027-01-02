@@ -1,7 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import standaloneCode from "ajv/dist/standalone/index.js";
 import { compile, type JSONSchema } from "json-schema-to-typescript";
-import { CANONICAL_DOCUMENTS } from "./canonical.ts";
+import { CANONICAL_DOCUMENTS, canonicalAjv, loadCanonicalSchema } from "./canonical.ts";
 import { loadJson, loadYaml } from "./load.ts";
 
 const schemaDir = fileURLToPath(new URL("../../../contracts/canonical/v1/", import.meta.url));
@@ -137,6 +138,38 @@ export const canonicalSchemas: {
 `);
 }
 
+/**
+ * The validators of the canonical documents, as code (`./canonical-check.ts`, #638): a mapping runs in
+ * a process that may not make code from text, where Ajv could not compile a schema, and no service
+ * then spends the time of its first document on it. A validator stops at the first problem.
+ */
+export function generateCanonicalValidators(): Promise<string> {
+  const ajv = canonicalAjv({ allErrors: false, code: { source: true, esm: true, lines: true } });
+  const ids = Object.fromEntries(
+    CANONICAL_DOCUMENTS.map(({ type, file }) => [type, loadCanonicalSchema(file).$id]),
+  );
+  // Node.js gives the exports of a CommonJS module as its default, a bundler the default of them.
+  const toCode = (standaloneCode as { default?: typeof standaloneCode }).default ?? standaloneCode;
+  // Ajv asks for its helpers with `require`, which a module does not have.
+  const code = toCode(ajv, ids)
+    .replace('"use strict";\n', "")
+    .replaceAll('require("ajv/dist/runtime/ucs2length").default', "ucs2length")
+    .replaceAll('require("ajv-formats/dist/formats").fullFormats', "fullFormats");
+  if (code.includes("require(")) {
+    throw new Error("the validators need a helper of Ajv that is not known here");
+  }
+  return Promise.resolve(`// @ts-nocheck: written by Ajv, whose types are in ../canonical-check.ts.
+${banner("The validators of the canonical documents, version 1, by document type.", "contracts/canonical/v1/*.schema.json")}
+import lengthModule from "ajv/dist/runtime/ucs2length.js";
+import { fullFormats } from "ajv-formats/dist/formats.js";
+
+// Node.js gives the exports of a CommonJS module as its default, a bundler the default of them.
+const ucs2length = lengthModule.default ?? lengthModule;
+
+${code.trimEnd()}
+`);
+}
+
 /** TypeScript source for the envelope of the jobs in the queue. */
 export async function generateJobTypes(
   envelope: unknown = loadJson("jobs/job-envelope.schema.json"),
@@ -156,6 +189,7 @@ export const GENERATED = [
   { file: "openapi.ts", generate: generateOpenApiDocument },
   { file: "mapping-schema.ts", generate: generateMappingSchema },
   { file: "canonical-schemas.ts", generate: generateCanonicalSchemas },
+  { file: "canonical-validators.ts", generate: generateCanonicalValidators },
 ].map((entry) => ({ ...entry, path: `${generatedDir}${entry.file}` }));
 
 if (import.meta.main) {
