@@ -31,6 +31,8 @@ export interface EInvoiceData {
   readonly exemptionReasons?: Readonly<
     Partial<Record<"exempt" | "intraCommunity" | "export" | "notSubject", string>>
   >;
+  /** The code of UN/ECE Recommendation 20 or 21 to write for a unit of the messages. */
+  readonly units?: Readonly<Record<string, string>>;
   readonly notes?: readonly string[];
   readonly parties?: readonly Party[];
 }

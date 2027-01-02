@@ -1,9 +1,12 @@
 import type { Adjustment, Invoice, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
+import { isCountry, isCurrency, unitCode } from "./codes.ts";
 import {
   amount,
   CATEGORY,
   cents,
   type Exact,
+  isBlank,
+  itemName,
   legalIdOf,
   number,
   Problems,
@@ -89,9 +92,14 @@ function explains(given: bigint, quantity: Exact, price: Exact, basis: Exact): b
 /**
  * The totals of an invoice, and its problems against the rules of EN 16931 checked here, added to
  * `problems` in the order of the document: the same invoice always gives the same first one. The
- * totals are undefined when one of its amounts cannot be read.
+ * totals are undefined when one of its amounts cannot be read. `units` are codes to take as they
+ * are, besides those known here: those that a format gives.
  */
-export function checkEn16931(invoice: Invoice, problems: Problems): Totals | undefined {
+export function checkEn16931(
+  invoice: Invoice,
+  problems: Problems,
+  units: readonly string[] = [],
+): Totals | undefined {
   const add = problems.add.bind(problems);
   let unreadable = false;
   const read = (value: string, path: string): bigint | undefined => {
@@ -123,13 +131,32 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
   for (const { category } of invoice.taxSubtotals) categories.add(category);
   const first = (...wanted: TaxCategory[]) => wanted.find((category) => categories.has(category));
 
+  if (!isCurrency(invoice.currency)) {
+    add(
+      "INVALID_CURRENCY",
+      "currency",
+      `${invoice.currency} is not the code of a currency (ISO 4217)`,
+      "BR-CL-04",
+    );
+  }
+  const inCountry = (role: "supplier" | "buyer" | "shipTo") => {
+    const country = invoice.parties[role]?.address?.country;
+    if (country === undefined || isCountry(country)) return;
+    add(
+      "INVALID_COUNTRY",
+      `parties.${role}.address.country`,
+      `${country} is not the code of a country (ISO 3166-1, such as GB and not UK)`,
+      "BR-CL-14",
+    );
+  };
+
   // The parties: who they are, where they are, and how the tax administration knows them.
   for (const [role, party, name, country] of [
     ["supplier", supplier, "BR-06", "BR-09"],
     ["buyer", buyer, "BR-07", "BR-11"],
   ] as const) {
     const who = role === "supplier" ? "seller" : "buyer";
-    if (party.name === undefined) {
+    if (isBlank(party.name)) {
       add("MISSING_NAME", `parties.${role}.name`, `the ${who}'s name is required`, name);
     }
     if (party.address?.country === undefined) {
@@ -140,8 +167,10 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
         country,
       );
     }
+    inCountry(role);
     const vat = vatOf(party);
-    if (vat !== undefined && !/^[A-Z]{2}/.test(vat)) {
+    // Greece has EL here: the rule says so, and the official artefacts 1.3.17 only know GR.
+    if (vat !== undefined && !isCountry(vat.slice(0, 2)) && !vat.startsWith("EL")) {
       add(
         "INVALID_VAT_ID",
         `parties.${role}.identifiers`,
@@ -226,6 +255,8 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
     );
   }
 
+  inCountry("shipTo");
+
   // The lines and the adjustments, added up by category and rate.
   const groups = new Map<string, Group>();
   const count = (tax: Tax, value: bigint | undefined) => {
@@ -257,6 +288,18 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
       const value = read(adjustment.amount, `lines[${i}].adjustments[${j}].amount`);
       return adjustment.kind === "charge" || value === undefined ? value : -value;
     });
+    if (itemName(line) === undefined) {
+      add("MISSING_ITEM_NAME", `lines[${i}].product`, "the name of the item is required", "BR-25");
+    }
+    const { unit } = line.quantity;
+    if (unit !== undefined && unitCode(unit) === undefined && !units.includes(unit)) {
+      add(
+        "INVALID_UNIT",
+        `lines[${i}].quantity.unit`,
+        `${unit} is not one of the units known here: the data of the format says which code of UN/ECE Recommendations 20 and 21 to write for it (units)`,
+        "BR-CL-23",
+      );
+    }
     needsRate(line.tax, `lines[${i}].tax.rate`, "BR-S-05");
     const value = read(line.lineAmount, `lines[${i}].lineAmount`);
     count(line.tax, value);
@@ -399,6 +442,14 @@ export function checkEn16931(invoice: Invoice, problems: Problems): Totals | und
 
   if (invoice.accountingTax !== undefined) {
     read(invoice.accountingTax.taxTotal, "accountingTax.taxTotal");
+    if (!isCurrency(invoice.accountingTax.currency)) {
+      add(
+        "INVALID_CURRENCY",
+        "accountingTax.currency",
+        `${invoice.accountingTax.currency} is not the code of a currency (ISO 4217)`,
+        "BR-CL-05",
+      );
+    }
     if (invoice.accountingTax.currency === invoice.currency) {
       // BR-CO-15 is about the gross total: the artefacts take the two taxes of the one currency for it.
       add(

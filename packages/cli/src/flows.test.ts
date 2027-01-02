@@ -286,7 +286,7 @@ describe("the electronic invoices of an INVOIC (invoic-to-einvoice)", () => {
       .replace(/UNT\+(\d+)\+/, (_, count) => `UNT+${Number(count) + 1}+`);
     const flow = await loadFlow(`${folder}flow.yaml`);
     await expect(convertInbound(flow, Buffer.from(changed), registries, pool)).rejects.toThrow(
-      /the invoice names parties this mapping does not read: PE/,
+      /the invoice has what this mapping does not read: SG2 NAD PE/,
     );
   });
 

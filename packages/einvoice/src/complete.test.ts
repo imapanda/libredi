@@ -530,6 +530,58 @@ describe("the requirements `france`", () => {
     const { invoice } = writeEInvoice(format(), given);
     expect(invoice.taxSubtotals[0].exemptionReason).toBe("Autoliquidation");
   });
+
+  it("adds the mention of a reverse charge as a note when the message gives a reason of its own", () => {
+    const given = bare();
+    for (const line of given.lines) line.tax = { category: "reverseCharge" };
+    delete given.adjustments;
+    const written = (reason: string) => {
+      given.taxSubtotals = [
+        {
+          category: "reverseCharge",
+          taxableAmount: "144.00",
+          taxAmount: "0.00",
+          exemptionReason: reason,
+        },
+      ];
+      given.totals = {
+        netTotal: "144.00",
+        taxTotal: "0.00",
+        grossTotal: "144.00",
+        payableAmount: "144.00",
+      };
+      return writeEInvoice(format(), given).invoice;
+    };
+    const invoice = written("FICTITIOUS ARTICLE 000");
+    expect(invoice.taxSubtotals[0].exemptionReason).toBe("FICTITIOUS ARTICLE 000");
+    expect(invoice.notes).toContain("Autoliquidation");
+    // Once: not when the reason says it already.
+    expect(written("Autoliquidation, FICTITIOUS ARTICLE 000").notes).not.toContain(
+      "Autoliquidation",
+    );
+  });
+
+  it("writes the code that the format gives for a unit of the partner's own", () => {
+    const given = bare();
+    const [line] = given.lines;
+    line.quantity.unit = "CLS";
+    expect(found(given)).toEqual([["INVALID_UNIT", "lines[0].quantity.unit"]]);
+    const xml = (units: Record<string, string>) =>
+      new TextDecoder().decode(writeEInvoice(format({ ...DATA, units }), given).bytes);
+    expect(xml({ CLS: "XPK" })).toContain('unitCode="XPK"');
+    // A code that is not known here is taken from the format, which says it is one.
+    expect(xml({ CLS: "4G" })).toContain('unitCode="4G"');
+    expect(given.lines[0].quantity.unit).toBe("CLS");
+  });
+
+  it("takes a name made of spaces for none", () => {
+    const given = bare();
+    given.parties.supplier.name = " ";
+    given.parties.buyer.address = { street: " ", country: "FR" };
+    const { invoice } = writeEInvoice(format(), given);
+    expect(invoice.parties.supplier.name).toBe("SAMPLE SUPPLIER SARL");
+    expect(invoice.parties.buyer.address?.street).toBe("2 RUE FICTIVE");
+  });
 });
 
 describe("an e-invoice format", () => {

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { corpusRegistries } from "@libredi/edifact/testing/corpus-registry";
 import type { EInvoiceFormat } from "@libredi/einvoice";
+import { compileMapping } from "@libredi/mapping";
 import { createMappingPool } from "@libredi/mapping/pool";
 import { afterAll, describe, expect, it } from "vitest";
 import { type Flow, loadFlow } from "./flow.ts";
@@ -309,6 +310,14 @@ const CASES: Record<string, Facts> = {
     vat: ["G 0: 0.00 on 120.00 (FICTITIOUS EXEMPTION, ARTICLE 002)"],
     totals: "CHF: lines 120.00, net 120.00, VAT 0.00, gross 120.00, due 120.00",
   },
+  // Its net price counts a discount that the message does not detail: the gross price is left.
+  "long-texts-and-packages": {
+    kind: "invoice",
+    lines: ["10 XCS at 12 = 120.00"],
+    vat: ["S 20: 24.00 on 120.00"],
+    totals: "EUR: lines 120.00, net 120.00, VAT 24.00, gross 144.00, due 144.00",
+    notes: ["A NOTE OF THE SUPPLIER IN FIVE PARTS THE SECOND THE THIRD THE FOURTH THE FIFTH"],
+  },
   "reverse-charge": {
     kind: "invoice",
     lines: ["1500 KGM at 0.2 = 300.00"],
@@ -352,6 +361,169 @@ describe("the cases of invoic-to-einvoice", () => {
     const expected = { ...facts, notes: [...(facts.notes ?? []), ...ADDED_NOTES] };
     expect(factsOfUbl(await convert(source(name), "ubl"))).toEqual(expected);
     expect(factsOfCii(await convert(source(name), "cii"))).toEqual(expected);
+  });
+
+  it("puts together the texts that EDIFACT cuts in parts, and gives both item numbers", async () => {
+    const edifact = source("long-texts-and-packages");
+    const ubl = await convert(edifact, "ubl");
+    const cii = await convert(edifact, "cii");
+    for (const [xml, texts] of [
+      [
+        ubl,
+        [
+          "<cbc:RegistrationName>SAMPLE SUPPLIER OF EVERY KIND OF GOODS AND SERVICES SARL<",
+          "<cbc:StreetName>1 RUE FICTIVE BATIMENT B<",
+          "<cbc:Name>SAMPLE BISCUITS WITH A NAME LONGER THAN 35 CHARACTERS<",
+          "<cbc:Note>BATCH 42 BEST BEFORE THE END OF 2031<",
+          "<cac:BuyersItemIdentification><cbc:ID>BUY-900<",
+          "<cac:SellersItemIdentification><cbc:ID>SUP-001<",
+          "<cbc:DueDate>2030-11-24<",
+        ],
+      ],
+      [
+        cii,
+        [
+          "<ram:Name>SAMPLE SUPPLIER OF EVERY KIND OF GOODS AND SERVICES SARL<",
+          "<ram:LineOne>1 RUE FICTIVE BATIMENT B<",
+          "<ram:Name>SAMPLE BISCUITS WITH A NAME LONGER THAN 35 CHARACTERS<",
+          "<ram:Content>BATCH 42 BEST BEFORE THE END OF 2031<",
+          "<ram:BuyerAssignedID>BUY-900<",
+          "<ram:SellerAssignedID>SUP-001<",
+          '<udt:DateTimeString format="102">20301124<',
+        ],
+      ],
+    ] as const) {
+      for (const text of texts) expect(xml).toContain(text);
+    }
+  });
+
+  // The mapping alone, on a message as it receives it: the sample registry has none of these
+  // segments, and the real directory has them all.
+  describe("what it does not read", () => {
+    type Group = Record<string, unknown>;
+    type Message = Record<string, Group[]>;
+    /** What the mapping says of its own sample with a change, or nothing. */
+    const errorOf = async (change: (message: Message) => void) => {
+      const [mapping] = (await loadFlow(`${folder}flow.yaml`)).mappings;
+      if (mapping === undefined) throw new Error("the flow has no mapping");
+      const input = structuredClone(mapping.fixtures[0]?.input) as Message;
+      change(input);
+      try {
+        await compileMapping(mapping).run(input);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return undefined;
+    };
+    const first = (groups: Group[] | undefined) => groups?.[0] as Group;
+
+    it("is nothing in its own sample", async () => {
+      expect(await errorOf(() => {})).toBeUndefined();
+    });
+
+    it.each<[what: string, change: (message: Message) => void, place: string]>([
+      [
+        "the place of delivery of a line",
+        (m) => {
+          first(m["SG25"])["SG34"] = [{ NAD: { e1: "DP" } }];
+        },
+        "SG25 SG34",
+      ],
+      [
+        "a free quantity",
+        (m) => {
+          (first(m["SG25"])["QTY"] as Group[]).push({ e1: { c1: "192", c2: "1" } });
+        },
+        "SG25 QTY 192",
+      ],
+      [
+        "a tax on the charge of a line",
+        (m) => {
+          first(m["SG25"])["SG38"] = [{ ALC: { e1: "C" }, SG43: [{ TAX: { e1: "7" } }] }];
+        },
+        "SG25 SG38 SG43",
+      ],
+      [
+        "another item number",
+        (m) => {
+          first(m["SG25"])["PIA"] = [
+            { e1: "1", e2: { c1: "1", c2: "SA" }, e4: { c1: "2", c2: "MF" } },
+          ];
+        },
+        "SG25 PIA MF",
+      ],
+      [
+        "a period invoiced",
+        (m) => {
+          m["DTM"]?.push({ e1: { c1: "263", c2: "2030100120301031", c3: "718" } });
+        },
+        "DTM 263",
+      ],
+      [
+        "a tax of the whole invoice",
+        (m) => {
+          m["SG6"] = [{ TAX: { e1: "7" } }];
+        },
+        "SG6",
+      ],
+      [
+        "the bank account of the seller",
+        (m) => {
+          first(m["SG2"])["FII"] = [{ e1: "RB" }];
+        },
+        "SG2 FII",
+      ],
+      [
+        "a discount for paying early",
+        (m) => {
+          m["SG8"] = [{ PAT: { e1: "22" }, PCD: { e1: { c1: "12", c2: "2" } } }];
+        },
+        "SG8 PAT 22, SG8 PCD",
+      ],
+      [
+        "another number of a party",
+        (m) => {
+          first(m["SG2"])["SG3"] = [{ RFF: { e1: { c1: "XA", c2: "1" } } }];
+        },
+        "SG2 SG3 RFF XA",
+      ],
+      [
+        "another total",
+        (m) => {
+          m["SG48"]?.push({ MOA: { e1: { c1: "129", c2: "1.00" } } });
+        },
+        "SG48 MOA 129",
+      ],
+    ])("is refused and named: %s", async (_what, change, place) => {
+      expect(await errorOf(change)).toMatch(
+        new RegExp(`the invoice has what this mapping does not read: ${place}( \\(|$)`),
+      );
+    });
+
+    it("may be a date: only a day is one", async () => {
+      expect(
+        await errorOf((m) => {
+          m["DTM"]?.push({ e1: { c1: "35", c2: "2030100120301031", c3: "718" } });
+        }),
+      ).toContain("a date is not a day (DTM 35, format 718)");
+    });
+
+    it("may be a name and an address in one block", async () => {
+      expect(
+        await errorOf((m) => {
+          Object.assign(first(m["SG2"])["NAD"] as Group, { e3: { c1: "SAMPLE SUPPLIER" } });
+        }),
+      ).toContain("a party has its name and address in one block");
+    });
+
+    it("goes through when the table `leftOut` lists it", async () => {
+      expect(
+        await errorOf((m) => {
+          first(m["SG2"])["SG5"] = [{ CTA: { e1: "IC" } }];
+          first(m["SG25"])["MEA"] = [{ e1: "AAA" }];
+        }),
+      ).toBeUndefined();
+    });
   });
 
   it("refuses a price per another unit than that of the quantity", async () => {
@@ -416,7 +588,7 @@ describe("the cases of invoic-to-einvoice", () => {
     const date = "DTM+13:20301124:102'";
     await expect(
       convert(withMore("partly-prepaid", date, "FTX+AAI++001+SAMPLE TEXT'")),
-    ).rejects.toThrow(/a text given by a code \(FTX C107\)/);
+    ).rejects.toThrow(/a text is given by a code \(FTX C107\)/);
     const xml = await convert(withMore("partly-prepaid", date, "FTX+TXD+++SAMPLE TAX NOTE'"));
     expect(factsOfUbl(xml).notes).toEqual(["SAMPLE TAX NOTE", ...ADDED_NOTES]);
   });

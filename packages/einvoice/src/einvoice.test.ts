@@ -4,6 +4,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { isCountry, isCurrency } from "./codes.ts";
 import {
   checkEn16931,
   checkInvoice,
@@ -244,6 +245,57 @@ describe("what EN 16931 refuses, said before writing", () => {
     expect(toUbl(invoice)).toContain(
       '<cbc:TaxExclusiveAmount currencyID="EUR">154.00</cbc:TaxExclusiveAmount>',
     );
+  });
+});
+
+describe("the codes", () => {
+  const withUnit = (unit: string | undefined) => {
+    const invoice = clone();
+    Object.assign(invoice.lines[0], { quantity: { value: "12", ...(unit && { unit }) } });
+    return invoice;
+  };
+
+  it.each([
+    [undefined, "C62"],
+    ["PCE", "H87"],
+    ["KGM", "KGM"],
+    ["PK", "XPK"],
+    ["XPK", "XPK"],
+    ["CS", "XCS"],
+    ["BO", "XBO"],
+    ["PL", "XPL"],
+  ])("writes the unit %s as %s, in both syntaxes", (unit, code) => {
+    expect(toUbl(withUnit(unit))).toContain(`<cbc:InvoicedQuantity unitCode="${code}">12<`);
+    expect(toCii(withUnit(unit))).toContain(`<ram:BilledQuantity unitCode="${code}">12<`);
+  });
+
+  it("knows countries by their own code, and Greece and Northern Ireland by that of their VAT", () => {
+    expect(["FR", "GB", "GR", "XK", "UK", "EU", "ZZ", "fr", "F", "FRA"].filter(isCountry)).toEqual([
+      "FR",
+      "GB",
+      "GR",
+    ]);
+    for (const vat of ["EL000000000", "GR000000000", "XI000000000"]) {
+      const invoice = clone();
+      invoice.parties.buyer.identifiers = [{ scheme: "vat", value: vat }];
+      expect(problemsOf(invoice), vat).toEqual([]);
+    }
+  });
+
+  it("knows the currencies in use", () => {
+    expect(["EUR", "CHF", "JPY", "XYZ", "FRF", "HRK"].filter(isCurrency)).toEqual([
+      "EUR",
+      "CHF",
+      "JPY",
+    ]);
+  });
+
+  it("names an item by a number when its description is made of spaces", () => {
+    const invoice = clone();
+    Object.assign(invoice.lines[0], { product: { description: " ", supplierItemId: "SUP-001" } });
+    expect(problemsOf(invoice)).toEqual([]);
+    expect(toUbl(invoice)).toContain("<cbc:Name>SUP-001</cbc:Name>");
+    expect(toCii(invoice)).toContain("<ram:Name>SUP-001</ram:Name>");
   });
 });
 

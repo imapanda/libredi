@@ -8,6 +8,7 @@ import {
   exemptionReason,
   type Invoice,
   idsOf,
+  itemName,
   legalIdOf,
   number,
   Problems,
@@ -145,13 +146,7 @@ export function writeCii(invoice: Invoice, totals: Totals, options: WriteOptions
           : text("ram:GlobalID", line.product.gtin, { schemeID: "0160" }),
         text("ram:SellerAssignedID", line.product.supplierItemId),
         text("ram:BuyerAssignedID", line.product.buyerItemId),
-        text(
-          "ram:Name",
-          line.product.description ??
-            line.product.supplierItemId ??
-            line.product.buyerItemId ??
-            line.product.gtin,
-        ),
+        text("ram:Name", itemName(line)),
       ),
       el(
         "ram:SpecifiedLineTradeAgreement",

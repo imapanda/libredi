@@ -1,4 +1,5 @@
 import type { Invoice, Party, Tax, TaxCategory } from "@libredi/contracts/canonical/v1";
+import { unitCode } from "./codes.ts";
 
 export type { Invoice };
 
@@ -10,6 +11,9 @@ export type EInvoiceErrorCode =
   | "MISSING_NAME"
   | "MISSING_COUNTRY"
   | "MISSING_TAX"
+  | "INVALID_COUNTRY"
+  | "INVALID_CURRENCY"
+  | "INVALID_UNIT"
   | "MISSING_TAX_RATE"
   | "TAX_RATE_NOT_ALLOWED"
   | "MISSING_EXEMPTION_REASON"
@@ -226,21 +230,19 @@ export function rate(tax: Tax): string | undefined {
   return "0";
 }
 
-/**
- * Units: EN 16931 takes UN/ECE Recommendation 20 and 21 codes. EDIFACT messages often carry codes
- * of their own list (6411) that are not in Recommendation 20; the common ones are translated.
- */
-const UNITS: Record<string, string> = {
-  PCE: "H87",
-  PCS: "H87",
-  NAR: "H87",
-  PK: "XPK",
-  CT: "XCT",
-  BX: "XBX",
-  PL: "XPX",
-};
+/** The unit of an invoice that was checked: one piece when the message gives none. */
 export const unit = (code: string | undefined): string =>
-  code === undefined ? "C62" : (UNITS[code] ?? code);
+  code === undefined ? "C62" : (unitCode(code) ?? code);
+
+/** Whether a text says nothing: absent, or made of spaces, which the official rules refuse too. */
+export const isBlank = (text: string | undefined): boolean =>
+  text === undefined || text.trim() === "";
+
+/** The name of an item: its description, or else one of its numbers. */
+export const itemName = ({ product }: Invoice["lines"][0]): string | undefined =>
+  [product.description, product.supplierItemId, product.buyerItemId, product.gtin].find(
+    (name) => !isBlank(name),
+  );
 
 /** Identifier schemes (ISO 6523 ICD) of the party identifiers EN 16931 knows. */
 export const ICD: Record<string, string> = { gln: "0088", siren: "0002", siret: "0009" };

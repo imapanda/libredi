@@ -8,6 +8,7 @@ import {
   exemptionReason,
   type Invoice,
   idsOf,
+  itemName,
   legalIdOf,
   number,
   rate,
@@ -125,13 +126,7 @@ export function writeUbl(invoice: Invoice, totals: Totals, options: WriteOptions
       el(
         "cac:Item",
         {},
-        text(
-          "cbc:Name",
-          line.product.description ??
-            line.product.supplierItemId ??
-            line.product.buyerItemId ??
-            line.product.gtin,
-        ),
+        text("cbc:Name", itemName(line)),
         line.product.buyerItemId === undefined
           ? ""
           : el("cac:BuyersItemIdentification", {}, text("cbc:ID", line.product.buyerItemId)),

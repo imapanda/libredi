@@ -12,6 +12,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Adjustment, Invoice, Party, Tax } from "@libredi/contracts/canonical/v1";
 import fc from "fast-check";
+import { KNOWN_UNITS } from "../src/codes.ts";
 import { checkCii, checkEn16931, toCii, toUbl } from "../src/index.ts";
 import { amount, cents, type Exact, number, Problems, readExact } from "../src/model.ts";
 
@@ -129,7 +130,7 @@ const invoice: fc.Arbitrary<Invoice> = regime.chain((tax) =>
           buyerItemId: maybe(text),
           gtin: maybe(fc.constant("9520000010010")),
           quantity: fc.constantFrom("1", "12", "0.75", "1250.5", "2500"),
-          unit: maybe(fc.constantFrom("PCE", "KGM", "LTR", "MTR", "PK")),
+          unit: maybe(fc.constantFrom(...KNOWN_UNITS)),
           price: fc.constantFrom("1.15", "4.99", "0.4567", "12", "13.4275", "199.90"),
           basis: maybe(fc.constantFrom("1", "100", "1000")),
           adjustments: fc.array(adjustment, { maxLength: 2 }),
@@ -273,6 +274,18 @@ const mistake = fc.constantFrom<(i: Invoice) => void>(
   },
   (i) => {
     i.lines[0].unitPrice.basisQuantity = "100";
+  },
+  (i) => {
+    i.lines[0].quantity.unit = "ZZY";
+  },
+  (i) => {
+    i.parties.buyer.name = " ";
+  },
+  (i) => {
+    i.currency = "XYZ";
+  },
+  (i) => {
+    if (i.parties.supplier.address !== undefined) i.parties.supplier.address.country = "UK";
   },
 );
 

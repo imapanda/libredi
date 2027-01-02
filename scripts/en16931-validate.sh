@@ -64,6 +64,8 @@ unzip -q -o "$cache/UBL-2.1.zip" 'xsd/*' -d "$work/ubl-xsd"
 unzip -q -o -j "$cache/en16931-ubl-$artefacts.zip" xslt/EN16931-UBL-validation.xslt -d "$work"
 unzip -q -o -j "$cache/en16931-cii-$artefacts.zip" xslt/EN16931-CII-validation.xslt -d "$work"
 
+echo "Codes:"
+node packages/einvoice/scripts/check-codes.ts "$work/EN16931-UBL-validation.xslt"
 node packages/einvoice/scripts/write-examples.ts "$work/out"
 node packages/cli/scripts/write-einvoices.ts "$work/out"
 # Random invoices that the checks of the package accept: the official rules must accept them too.

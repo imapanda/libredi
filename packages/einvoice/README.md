@@ -57,6 +57,7 @@ lacks with it:
 | `vatOnDebits` | Whether the seller opted to pay the VAT on its services when it invoices them. Not for an invoice for goods |
 | `deliveredToBuyer` | `true`: the goods of an invoice that names no delivery party are delivered to the address of the buyer the message names. Not for an invoice for services |
 | `customer` | `buyer` or `invoicee`: whom the invoice is for, when the message names two parties that are not the same. EN 16931 has one customer, and the other is then left out |
+| `units` | The code of UN/ECE Recommendation 20, or 21 after an X, to write for a unit that the messages code in another way: `{ CLS: XPK }` |
 | `exemptionReasons` | Why no VAT is charged, by category |
 | `businessProcess` | The business process type (BT-23) to write, by what is invoiced: a code the recipient's platform gives, which Libredi does not know and never makes up. An invoice for which the format gives none, when it gives one for others, is refused (`MISSING_BUSINESS_PROCESS`) |
 | `notes` | Notes written on every invoice, such as the payment conditions |
@@ -99,10 +100,12 @@ another one.
 | `TOTALS_MISMATCH` | The net total is not the lines minus the discounts plus the charges; the tax subtotals do not add up to the tax; the gross total is not net plus tax; the amount due is not gross minus prepaid, plus the rounding. A tax subtotal is not the sum of its lines, discounts and charges; its tax is a unit of the currency or more away from the base times the rate, or not zero in a category without tax; a category or a rate has no subtotal, or two | BR-CO-13 to 16, BR-S-08, BR-S-09 and those of the other categories |
 | `LINE_AMOUNT_MISMATCH` | The quantity times the price, with the discounts and charges of the line, does not give its amount. The standard says how the amount of a line is made, and no rule of the artefacts checks it: refusing it is a choice of this package, because such a line most often has a price for a hundred that does not say so, or a discount that its price already counts. A price is taken as rounded to the decimals it shows, two at least, and the amount may be a cent away from what such a price gives: the room grows with the quantity, and a cent lost on a line is not found. A price for a quantity of zero is refused too | |
 | `ACCOUNTING_CURRENCY` | The VAT is given a second time, in the same currency as the invoice: the official rules then find two taxes to add to the net total | BR-CO-15 |
-| `MISSING_NAME`, `MISSING_COUNTRY` | The seller or the buyer has no name or no country, or a delivery address no country | BR-06, 07, 09, 11, 57 |
+| `MISSING_NAME`, `MISSING_COUNTRY` | The seller or the buyer has no name, or one made of spaces, or no country; or a delivery address has no country | BR-06, 07, 09, 11, 57 |
 | `MISSING_SELLER_ID` | The seller has no GLN, SIREN, SIRET or VAT number | BR-CO-26 |
 | `MISSING_VAT_ID` | The seller has no VAT number on an invoice that is subject to VAT; the buyer has none for an intra-Community supply, nor any company number for a reverse charge | BR-S-02, BR-IC-02, BR-AE-02 and those of the other categories |
-| `INVALID_VAT_ID` | A VAT number does not start with two letters | BR-CO-09 |
+| `INVALID_VAT_ID` | A VAT number does not start with the two letters of a country. Greece may have `EL`, as the rule says, though the artefacts 1.3.17 refuse it | BR-CO-09 |
+| `INVALID_COUNTRY`, `INVALID_CURRENCY`, `INVALID_UNIT` | A country, a currency or a unit has a code that is not one: `UK` is `GB`. The countries and currencies are those Node.js knows. For the units, this package knows some eighty common ones, and refuses another until the format says what to write for it (`units`) | BR-CL-04, 05, 14, 23 |
+| `MISSING_ITEM_NAME` | An item has neither a description nor a number, or they are made of spaces | BR-25 |
 | `VAT_ID_NOT_ALLOWED`, `TAX_CATEGORIES_MIXED` | An invoice not subject to VAT gives a VAT number, or has another category too | BR-O-02, BR-O-11 |
 | `CUSTOMER_AMBIGUOUS` | The message names a buyer and an invoicee that are not the same, and the format does not say which is the customer | |
 | `CORRECTED_INVOICES_NOT_WRITABLE` | In CII only: a credit note corrects several invoices, and the schema of D16B has a place for one. UBL has them all | |
@@ -130,7 +133,8 @@ neither fact is verified, and the dates from which the law asks for each datum (
 
 It then writes, in French: what is invoiced and, when the seller took it, the option for the VAT on
 debits, as notes (BT-22); and the mention of a reverse charge (13°), in the field of the exemption
-reason (BT-120), where EN 16931 has a place for it.
+reason (BT-120), where EN 16931 has a place for it, or as a note when the message gives a reason of
+its own there.
 
 **Not looked at**, because neither the message nor the format can say it, or because the text that
 says how was not read: a date of operation that is absent (the article asks for one only when it
@@ -172,7 +176,7 @@ XP Z12-012 and XP Z12-013 were not read.
 | `adjustments`, `lines[].adjustments` | Document and line discounts (BG-20, BG-27) and charges (BG-21, BG-28); a missing reason becomes "Discount" or "Charge" |
 | `tax.category` | VAT category: `standard` S, `zero` Z, `exempt` E, `reverseCharge` AE, `intraCommunity` K, `export` G, `notSubject` O. AE, K, G and O get a standard exemption reason when none is given |
 | `product` | Item name (the description, or else an item number), seller's, buyer's and standard (GTIN, ICD 0160) identifiers |
-| `quantity.unit` | UN/ECE Recommendation 20: EDIFACT's `PCE` becomes `H87`, packages become their Recommendation 21 code (`PK` to `XPK`); no unit is `C62` |
+| `quantity.unit` | UN/ECE Recommendation 20: EDIFACT's `PCE` becomes `H87`, packages become their Recommendation 21 code after an X (`PK` to `XPK`, `CS` to `XCS`); no unit is `C62` |
 
 All amounts are written with two decimals; prices and quantities as given.
 
@@ -190,9 +194,10 @@ All amounts are written with two decimals; prices and quantities as given.
 - `packages/cli/src/einvoice-cases.test.ts` converts the other INVOIC messages of the flow
   ([`cases/`](../../examples/flows/invoic-to-einvoice/cases): discounts and charges on lines and on
   the invoice, five VAT categories and rates, invoices prepaid in part and in full, a VAT rounded
-  line by line, prices for a thousand, US dollars with the VAT in euros, credit notes, an
-  intra-Community supply, an export, a reverse charge) and one of 2,000 lines. What each says is
-  written by hand, and read back from the UBL and from the CII, which must say the same.
+  line by line, prices for a thousand, texts cut in parts and packages, US dollars with the VAT in
+  euros, credit notes, an intra-Community supply, an export, a reverse charge) and one of 2,000
+  lines. What each says is written by hand, and read back from the UBL and from the CII, which must
+  say the same.
 - `scripts/en16931-validate.sh` (and the CI job `EN 16931 invoices`, when this package or the
   canonical contract changes): the official validation, below.
 
@@ -200,7 +205,7 @@ All amounts are written with two decimals; prices and quantities as given.
 
 `scripts/en16931-validate.sh`, from the root of the repository, writes the UBL and the CII of every
 fixture, of the contract's example, of every case with its format, and of the INVOIC messages of the
-reference flow with one of 2,000 lines (26 invoices, 52 files); then 150 random invoices that the
+reference flow with one of 2,000 lines (27 invoices, 54 files); then 150 random invoices that the
 checks above accept; and checks them:
 
 1. against their **XML Schemas**: UBL 2.1 of OASIS, CII D16B as published with the artefacts, with
@@ -210,6 +215,10 @@ checks above accept; and checks them:
    UBL and CII Schematron, compiled to XSLT, run with Saxon-HE 12.9. A file where no rule fired
    fails, and so does any fatal assertion; the table of rules fired goes to the standard output
    (and to the summary of the CI run).
+
+It first holds the codes this package accepts to the lists of those rules (`scripts/check-codes.ts`):
+every country, currency and unit accepted here is in them. The lists are read from the downloaded
+artefacts, and are not in the repository.
 
 It also writes the invoices of `src/testing/broken.ts`, which each break one rule and which this
 package refuses, and checks that the artefacts refuse each **for the same rule**, in both syntaxes:
@@ -223,7 +232,7 @@ The jars, the zips of the artefacts and the XML Schemas are downloaded on the fi
 `${XDG_CACHE_HOME:-~/.cache}/libredi/en16931`, outside the repository, and checked against the
 SHA-256 pinned in the script; the invoices and the reports go to a temporary folder that the script
 removes. To start again from nothing, delete the cache folder, and `docker image rm` the JDK image
-(about 550 MB) when the disk is short. The 52 files and the random ones are valid against
+(about 550 MB) when the disk is short. The 54 files and the random ones are valid against
 their schemas, and pass the rules with no error and no warning.
 
 The random invoices (`scripts/write-random.ts`) are there to find what the checks above miss: most of

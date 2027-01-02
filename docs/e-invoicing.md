@@ -61,7 +61,10 @@ number, the address, and the GLN your messages use.
 1. Copy the reference flow
    [`examples/flows/invoic-to-einvoice`](../examples/flows/invoic-to-einvoice). Its mapping reads an
    INVOIC D.96A in the EANCOM style: change it where your messages differ
-   ([mapping reference](mapping-reference.md)).
+   ([mapping reference](mapping-reference.md)). It refuses what it does not read, and names it by its
+   place, such as `SG25 QTY 192`: map it, or list it in the table `leftOut` of the mapping when the
+   invoice can do without. That table says what is left out today: contacts, weights, percentages and
+   totals that repeat what is read.
 2. In `einvoice.yaml`, choose the `syntax`, set `requirements: france` for the invoices of a company
    established in France to other companies, and write your `data`
    ([every key](../packages/einvoice/README.md#completing-an-invoice)). What a message says is never
@@ -102,6 +105,7 @@ MISSING_DELIVERY_ADDRESS at parties.shipTo.address: ...
 | `PARTY_DATA_CONFLICT` | The message and your data give two numbers for one company. Find which is right; do not delete one to make the error go away |
 | `CUSTOMER_AMBIGUOUS` | The message names a buyer and an invoicee, and an electronic invoice has one customer. Say which in `data`, with `customer` |
 | `TOTALS_MISMATCH`, `LINE_AMOUNT_MISMATCH`, `AMOUNT_PRECISION` | The amounts of the message do not agree. Libredi computes none of them: correct them in the system that sends the message, or the mapping when it reads the wrong one (a price for a hundred, a discount the price already counts) |
+| `INVALID_...` | A number or a code is not one: correct it in the message. For a unit, `units` in `data` says what to write for the codes your partners use |
 | `CORRECTED_INVOICES_NOT_WRITABLE` | CII has a place for one corrected invoice: use UBL for a credit note that corrects several |
 
 An invoice of several thousand lines may instead fail with `TIMEOUT`: reading it takes longer than one
@@ -117,8 +121,8 @@ the XML Schemas and the **EN 16931 validation artefacts 1.3.17** of the European
 
 - from EDIFACT: an invoice at two VAT rates; discounts and charges on lines and on the invoice; four
   VAT rates and an exemption; invoices prepaid in part and in full; a VAT rounded line by line;
-  prices for a thousand; US dollars with the VAT in euros; credit notes; an intra-Community supply;
-  an export; a reverse charge; an invoice of 2,000 lines;
+  prices for a thousand; long texts and packages; US dollars with the VAT in euros; credit notes; an
+  intra-Community supply; an export; a reverse charge; an invoice of 2,000 lines;
 - 150 random invoices, and invoices broken on purpose, which the artefacts must refuse for the rule
   Libredi gives.
 

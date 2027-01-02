@@ -1,6 +1,6 @@
 import type { Invoice } from "@libredi/contracts/canonical/v1";
 import { LAW, OPERATIONS, REVERSE_CHARGE, VAT_ON_DEBITS } from "./mentions.fr.ts";
-import { dateOf, idOf, type Problems } from "./model.ts";
+import { dateOf, idOf, isBlank, type Problems } from "./model.ts";
 
 /*
  * The requirements `france`: the data the French tax code lists for an invoice (annexe II, article
@@ -52,8 +52,8 @@ export function checkFrance(invoice: Invoice, problems: Problems): void {
         LAW.parties,
       );
     }
-    const missing = (["street", "postalCode", "city"] as const).filter(
-      (part) => party.address?.[part] === undefined,
+    const missing = (["street", "postalCode", "city"] as const).filter((part) =>
+      isBlank(party.address?.[part]),
     );
     if (missing.length > 0) {
       add(
@@ -78,8 +78,8 @@ export function checkFrance(invoice: Invoice, problems: Problems): void {
   // say whether that is so, and the format can (deliveredToBuyer).
   if (category !== "services") {
     const address = parties.shipTo?.address;
-    const missing = (["street", "postalCode", "city"] as const).filter(
-      (part) => address?.[part] === undefined,
+    const missing = (["street", "postalCode", "city"] as const).filter((part) =>
+      isBlank(address?.[part]),
     );
     if (missing.length > 0) {
       add(
@@ -127,7 +127,7 @@ export function checkFrance(invoice: Invoice, problems: Problems): void {
   }
 
   for (const [i, line] of invoice.lines.entries()) {
-    if (line.product.description !== undefined) continue;
+    if (!isBlank(line.product.description)) continue;
     add(
       "MISSING_ITEM_NAME",
       `lines[${i}].product.description`,
@@ -157,6 +157,15 @@ export function addFrenchMentions(invoice: Invoice): Invoice {
       ? [VAT_ON_DEBITS]
       : []),
   ].filter((mention) => !(invoice.notes ?? []).includes(mention));
+  // The place of this mention is the reason of the tax. When the message gives a reason of its own,
+  // which stays, the mention is a note.
+  const reasons = invoice.taxSubtotals.flatMap(({ category, exemptionReason }) =>
+    category === "reverseCharge" && exemptionReason !== undefined ? [exemptionReason] : [],
+  );
+  const said = [...reasons, ...(invoice.notes ?? [])].some((text) =>
+    text.toLowerCase().includes(REVERSE_CHARGE.toLowerCase()),
+  );
+  if (reasons.length > 0 && !said) mentions.push(REVERSE_CHARGE);
   return {
     ...invoice,
     ...(mentions.length === 0 ? {} : { notes: [...(invoice.notes ?? []), ...mentions] }),
