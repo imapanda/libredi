@@ -266,8 +266,11 @@ describe("validating a sample in test", { timeout: 30_000 }, () => {
     apps.push(app);
     const busy = await post("/environments/test/samples/validate", { content: sample(SOUND) });
     expect(busy.statusCode).toBe(503);
-    expect(busy.headers["retry-after"]).toBe("5");
-    expect(busy.json().detail).toBe("Too many samples are being validated: try again in a moment.");
+    expect(busy.headers["retry-after"]).toMatch(/^[1-3]$/);
+    expect(busy.json()).toMatchObject({
+      code: "OVERLOADED",
+      detail: "Too many samples are being validated: try again in a moment.",
+    });
   });
 
   it("reads the folder as the worker does: a hidden file is one being written", async () => {
