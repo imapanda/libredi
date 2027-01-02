@@ -346,7 +346,9 @@ directory.
 - Multi-stage builds; the TypeScript images ship one bundled `dist/main.js` on
   `node:26.15.1-alpine`, the Go image one static binary on distroless.
 - Non-root user, no write access needed (Compose runs them read-only, without capabilities).
-- Base images are pinned by tag **and digest**; Dependabot proposes updates. The runtime stage
+- Base images are pinned by tag **and digest**; Dependabot proposes updates. No `# syntax=` line: the
+  frontend is that of BuildKit, itself pinned in the published builds
+  ([CI/CD](ci-cd.md#publishing)). The runtime stage
   upgrades the Alpine packages (`apk upgrade`) and the Node.js images drop npm.
 - Every image is scanned for vulnerabilities in CI and every week (`scripts/scan-image.sh`,
   see [CI and release](ci-cd.md)); a new service adds its image to that script.
