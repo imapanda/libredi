@@ -13,9 +13,10 @@ thread and not the clock, the least of several runs, and sizes that are enlarged
 enough to measure. What is uncertain is taken in favour of the function, so that a loaded machine
 does not fail a test.
 
-Work that costs less than 5 ms at the largest size has no growth to measure, and passes. So that a
-file refused by mistake at its first line does not pass for that reason, the tests check that each
-shape is read to its end and that each function was measured.
+Work that costs less than 5 ms at the largest size has no growth to measure, and passes: the square
+of that size would take far longer. So that a file refused by mistake at its first line does not pass
+for that reason, the tests check that each shape is read to its end, or refused as it should be, and
+that each function was measured on some of them.
 
 | File | What it holds to this |
 | --- | --- |

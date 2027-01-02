@@ -70,26 +70,26 @@ const FIXED: Readonly<Record<string, (size: number) => string>> = {
   "empty lines": (n) => "\r\n".repeat(n * 5),
 };
 
-/** Shapes that the reader refuses at their first line, whatever follows: nothing to measure. */
+/** Shapes that the reader refuses, some of them at their first line; it reads the others whole. */
 const REFUSED: ReadonlySet<string> = new Set([
   "empty lines",
   "many values in a line",
   "a long line",
+  "a quote that is never closed",
 ]);
 
 describe("reading an ERP file takes a time in proportion to it, with", () => {
-  const inProportion = async (shape: string, read: Work) => {
-    const measured = new Set<string>();
-    // Up to a few MB, so that a fast machine has something to measure too.
-    expect(await tooFast({ read }, { most: 256_000, measured })).toEqual([]);
-    if (!REFUSED.has(shape)) expect([...measured]).toEqual(["read"]);
+  const measured = new Set<string>();
+  const inProportion = async (reader: "csv" | "fixed", shape: string, read: Work) => {
+    expect(read(500)() instanceof FormatError).toBe(REFUSED.has(shape));
+    expect(await tooFast({ [reader]: read }, { most: 256_000, measured })).toEqual([]);
   };
 
   it.each(Object.entries(CSV))(
     "%s (CSV)",
     async (shape, text) => {
       const read = refused((bytes) => readCsv(csv, { f: bytes }));
-      await inProportion(shape, reading(text, read));
+      await inProportion("csv", shape, reading(text, read));
     },
     180_000,
   );
@@ -101,7 +101,7 @@ describe("reading an ERP file takes a time in proportion to it, with", () => {
       encoding: "windows-1252",
       files: files(),
     });
-    await inProportion("windows-1252", (size) => {
+    await inProportion("csv", "windows-1252", (size) => {
       const text = repeat(size, (i) => `\xe9,\x80A${i},1.50\r\n`);
       const bytes = Buffer.from(text, "latin1");
       return () => readCsv(format, { f: bytes });
@@ -112,10 +112,14 @@ describe("reading an ERP file takes a time in proportion to it, with", () => {
     "%s (fixed width)",
     async (shape, text) => {
       const read = refused((bytes) => readFixedWidth(fixed, { f: bytes }));
-      await inProportion(shape, reading(text, read));
+      await inProportion("fixed", shape, reading(text, read));
     },
     180_000,
   );
+
+  it("and both readers cost enough to be measured", () => {
+    expect([...measured].toSorted()).toEqual(["csv", "fixed"]);
+  });
 });
 
 interface Order {

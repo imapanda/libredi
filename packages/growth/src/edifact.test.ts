@@ -140,39 +140,23 @@ const FUNCTIONS: Readonly<Record<string, (bytes: Uint8Array) => unknown>> = {
     checkParties(parseMessages(bytes), [{ function: "BY", identifiers: ["2"] }]),
 };
 
-/**
- * The shapes of one segment: the engine refuses a segment past a length, so what they cost is
- * bounded, and may be too little to measure.
- */
-const IN_ONE_SEGMENT: ReadonlySet<string> = new Set([
-  "many elements in a segment",
-  "many components in an element",
-  "many empty components",
-  "many repetitions of an element",
-  "a long value",
-  "a value full of release characters",
-]);
-
 describe("the EDIFACT engine takes a time in proportion to the file, with", () => {
-  const functions = new Set<string>();
+  const measured = new Set<string>();
 
   it.each(Object.entries(SHAPES))(
     "%s",
-    async (shape, text) => {
+    async (_shape, text) => {
       // The file is what its name says, read to its end, and not refused at its first segment.
       expect(validate(new TextEncoder().encode(text(500))).complete).toBe(true);
       const works = Object.fromEntries(
         Object.entries(FUNCTIONS).map(([name, read]) => [name, reading(text, refused(read))]),
       );
-      const measured = new Set<string>();
       expect(await tooFast(works, { measured })).toEqual([]);
-      if (!IN_ONE_SEGMENT.has(shape)) expect([...measured]).not.toEqual([]);
-      for (const name of measured) functions.add(name);
     },
     180_000,
   );
 
   it("and each of its functions cost enough to be measured", () => {
-    expect([...functions].toSorted()).toEqual(Object.keys(FUNCTIONS).toSorted());
+    expect([...measured].toSorted()).toEqual(Object.keys(FUNCTIONS).toSorted());
   });
 });

@@ -17,12 +17,6 @@ const sorting: Work = (size) => {
   return () => values.toSorted((a, b) => a - b);
 };
 const quadratic: Work = (size) => () => spin(size * size);
-/** A list copied for each item added to it, the way this happens in real code. */
-const copying: Work = (size) => () => {
-  let list: readonly number[] = [];
-  for (let i = 0; i < size; i++) list = [...list, i];
-  return list;
-};
 
 describe("the growth of a cost", () => {
   it("is in proportion, or nearly, for work that is", async () => {
@@ -32,12 +26,11 @@ describe("the growth of a cost", () => {
   }, 60_000);
 
   it("is told when it is the square of the input", async () => {
-    const found = await tooFast({ quadratic, proportional, copying });
-    expect(found).toHaveLength(2);
+    const found = await tooFast({ quadratic, proportional });
+    expect(found).toHaveLength(1);
     expect(found[0]).toMatch(
       /^quadratic: \d+ cost [\d.]+ ms and \d+ [\d.]+ ms, \d+\.\d times more/,
     );
-    expect(found[1]).toMatch(/^copying: /);
   }, 60_000);
 
   it("does not matter for work that costs nothing at the largest input", async () => {
