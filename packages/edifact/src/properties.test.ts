@@ -10,6 +10,7 @@ import {
   interchangeArbitrary,
   separatorsArbitrary,
   serviceStringOf,
+  writableValue,
 } from "./testing/writer.ts";
 
 const SEPARATOR_KINDS: number[] = [
@@ -28,7 +29,8 @@ const corpus = new URL("../../../samples/edifact/", import.meta.url).pathname;
 describe("escaping with the release character", () => {
   it("any value, whatever its bytes, comes back unchanged from one element", () => {
     fc.assert(
-      fc.property(separatorsArbitrary, fc.uint8Array({ maxLength: 40 }), (separators, value) => {
+      fc.property(separatorsArbitrary, fc.uint8Array({ maxLength: 40 }), (separators, any) => {
+        const value = writableValue(any, separators);
         const { bytes: escapedValue, escaped } = escapeValue(value, separators);
         const file = Uint8Array.from([
           ...serviceStringOf(separators),
@@ -78,14 +80,15 @@ describe("escaping with the release character", () => {
         separatorsArbitrary,
         fc.integer({ min: 0, max: 255 }),
         fc.boolean(),
-        (separators, byte, released) => {
+        (separators, byte, wanted) => {
+          const released = wanted && separators.release !== null;
           // "XXX+A", the byte (released or not), "B", then the terminator.
           const file = Uint8Array.from([
             ...serviceStringOf(separators),
             ...Buffer.from("XXX", "latin1"),
             separators.element,
             0x41,
-            ...(released ? [separators.release] : []),
+            ...(released && separators.release !== null ? [separators.release] : []),
             byte,
             0x42,
             separators.terminator,
@@ -258,23 +261,32 @@ describe("any bytes at all", () => {
     );
   });
 
-  it("are covered without gap or overlap: only line breaks and a byte order mark are skipped", () => {
+  it("are covered without gap or overlap: only filler and a byte order mark are skipped", () => {
+    const filler = [0x0a, 0x0d, 0x20, 0x09];
+    const afterUnz = [...filler, 0x00, 0x1a, 0xef, 0xbb, 0xbf];
     fc.assert(
       fc.property(arbitraryBytes, (bytes) => {
         const { tokens, error } = tokenize(bytes);
         let covered = utf8Bom(bytes);
+        let tag = "";
+        let skipped = filler;
         for (const token of tokens) {
           expect(token.end).toBeGreaterThan(token.start);
           expect(token.start).toBeGreaterThanOrEqual(covered);
           for (let at = covered; at < token.start; at++) {
-            expect([0x0a, 0x0d]).toContain(bytes[at]);
+            expect(skipped).toContain(bytes[at]);
           }
           covered = token.end;
+          if (token.kind === TokenKind.SegmentTag) {
+            tag = Buffer.from(bytes.subarray(token.start, token.end)).toString("latin1");
+          }
+          const over = token.kind === TokenKind.SegmentTerminator && tag === "UNZ";
+          skipped = over ? afterUnz : filler;
         }
         expect(covered).toBeLessThanOrEqual(bytes.length);
         if (error === null) {
           for (let at = covered; at < bytes.length; at++) {
-            expect([0x0a, 0x0d]).toContain(bytes[at]);
+            expect(skipped).toContain(bytes[at]);
           }
         }
       }),

@@ -6,6 +6,7 @@ import { LicenceFooter } from "./LicenceFooter.tsx";
 import { navigationFor } from "./navigation.ts";
 import { useMe, useSession } from "./session.tsx";
 import { THEMES, type Theme, useTheme } from "./theme.tsx";
+import { mayDiscard } from "./unsaved.ts";
 
 /** On every page in shadow mode: a message shown as delivered reached nobody (#806). */
 function ShadowNotice() {
@@ -56,7 +57,7 @@ export function Layout() {
         </nav>
         <div className="settings">
           <LanguageSelect />
-          <label>
+          <label className="inline">
             {t("settings.theme")}
             <select value={theme} onChange={(event) => setTheme(event.target.value as Theme)}>
               {THEMES.map((name) => (
@@ -66,7 +67,12 @@ export function Layout() {
               ))}
             </select>
           </label>
-          <button type="button" onClick={signOut}>
+          <button
+            type="button"
+            onClick={() => {
+              if (mayDiscard()) signOut();
+            }}
+          >
             {t("nav.signOut")}
           </button>
         </div>

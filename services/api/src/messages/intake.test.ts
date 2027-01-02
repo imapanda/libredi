@@ -15,6 +15,7 @@ import {
   type IntakeArchive,
   MemoryIntakeArchive,
   MemoryProcessingQueue,
+  processingGroup,
   sha256Of,
 } from "./ports.ts";
 import {
@@ -820,6 +821,18 @@ describe("the processing job", () => {
       payload: { fileSha256: message.fileSha256 },
     });
     expect(validEnvelope(job), JSON.stringify(validEnvelope.errors)).toBe(true);
+  });
+
+  it("names whose job it is, so that one partner's files take turns with the others' (#811)", async () => {
+    const queue = new MemoryProcessingQueue();
+    const intake = new IntakeService({ queue });
+    await intake.receive({ environment: "production", partnerId: "p1", bytes: FILE });
+    expect(queue.groups).toEqual(["production/p1"]);
+    // A file of the ERP: its partner is known once it is read.
+    const file = { environment: "test", partnerId: null, endpointId: "7" };
+    expect(processingGroup(file)).toBe("test/endpoint/7");
+    expect(processingGroup({ ...file, partnerId: "p1" })).toBe("test/p1");
+    expect(processingGroup({ ...file, endpointId: null })).toBe("test/");
   });
 
   it("sends nothing for a duplicate, a retry, or an environment that jobs do not know", async () => {

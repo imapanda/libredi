@@ -5,6 +5,7 @@ import { type FormEvent, useId, useState } from "react";
 import { useAllowedEnvironments } from "../EnvironmentSelect.tsx";
 import type { FileCheck } from "../features/errors/check.ts";
 import { ErrorPanel } from "../features/errors/ErrorPanel.tsx";
+import { BusyButton } from "../focus.tsx";
 import { useI18n } from "../i18n/i18n.tsx";
 import { PageHeading } from "../PageHeading.tsx";
 import { ProblemMessage } from "../ProblemMessage.tsx";
@@ -151,9 +152,9 @@ export function SamplePage() {
               : t("samples.registries", { registries: library.data.registries.join(", ") })}
         </p>
         {library.isError && <ProblemMessage error={library.error} message="samples.libraryError" />}
-        <button type="submit" disabled={file === undefined || validate.isPending}>
+        <BusyButton type="submit" busy={validate.isPending} disabled={file === undefined}>
           {t(validate.isPending ? "samples.validating" : "samples.validate")}
-        </button>
+        </BusyButton>
       </form>
 
       <div aria-live="polite">
@@ -164,7 +165,7 @@ export function SamplePage() {
             <span aria-hidden="true">{report.valid ? "✓ " : "✗ "}</span>
             {t(report.valid ? "samples.valid" : "samples.invalid", {
               name: file.name,
-              messages: String(report.messageCount),
+              messages: report.messageCount,
             })}
           </p>
         )}

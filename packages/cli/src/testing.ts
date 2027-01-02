@@ -125,6 +125,7 @@ export interface JsonInterchange {
   characterSet: string | null;
   una: boolean;
   acknowledgementRequest: boolean;
+  test: boolean;
   closed: boolean;
   errorCount: number;
   firstError: { code: string; tag: string | null } | null;

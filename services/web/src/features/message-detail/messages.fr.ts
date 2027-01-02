@@ -17,6 +17,8 @@ export const detailFr: DetailMessages = {
     "Une fois la cause corrigée, rejouez ce message (les opérateurs en test, les administrateurs de la production en production)\u00A0: le même fichier envoyé à nouveau est enregistré comme un doublon de celui-ci, et rien ne s’exécute. Un fichier corrigé par le partenaire est un nouveau message.",
   "detail.failure.fileProblem":
     "Le problème est dans le fichier lui-même\u00A0: un rejeu échouerait de la même façon. Demandez au partenaire un fichier corrigé, qui arrivera comme un nouveau message.",
+  "detail.failure.partlyReceived":
+    "Un interchange de ce fichier a déjà été traité, ou y figure deux fois. Ne le rejouez pas\u00A0: un rejeu traite tout le fichier, et livre cet interchange une seconde fois. Demandez au partenaire les nouveaux interchanges, une fois chacun, dans un fichier à part, qui arrivera comme un nouveau message.",
   "detail.failure.sendersReading": "Lecture de l’expéditeur dans le fichier…",
   "detail.failure.sendersUnread":
     "L’expéditeur n’a pas pu être lu dans le fichier ici\u00A0: voyez son segment UNB dans le fichier.",
@@ -46,6 +48,8 @@ export const detailFr: DetailMessages = {
     "Seuls les {count} premiers passages sont affichés : le message en a d’autres, dans la base de données.",
   "detail.worker.scope":
     "Trouvés par le worker, avec les règles du flux, quand il a traité le message.",
+  "detail.documents.cut":
+    "Les {count} premiers documents sont listés\u00A0: le fichier en a peut-être d’autres, traités eux aussi.",
   "detail.documents.none":
     "Aucun document enregistré pour l’instant : ils apparaissent une fois le fichier lu par le worker.",
   "detail.documents.intro":
@@ -62,6 +66,8 @@ export const detailFr: DetailMessages = {
   "detail.documents.error": "Le document n’a pas pu être chargé.",
   "detail.documents.notJson": "Ce document n’est pas du JSON : il est affiché comme texte.",
   "detail.download": "Télécharger {name}",
+  "detail.outputs.cut":
+    "Les {count} premiers fichiers sont listés\u00A0: le message en a peut-être d’autres.",
   "detail.outputs.none":
     "Pas encore de sortie : les fichiers apparaissent une fois les mappings exécutés.",
   "detail.outputs.heading": "Sortie {version}, écrite le {date}",
