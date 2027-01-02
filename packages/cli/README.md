@@ -248,8 +248,9 @@ orders.mapping.yaml:
 speaks only when it is certain: the mappings of this repository get no finding, and a test keeps it
 so. `libredi test` shows the same findings after its results, without changing its exit status.
 
-`--unread` also lists, for each fixture, the values of the input that no expression read, without
-the envelope (`interchange` and `message`), 32 characters of each:
+`--unread` also lists, for each fixture, the values of the input that no expression read, 32
+characters of each. What the flow reads itself is left out: the envelope of a message (`interchange`
+and `message`), the `documentType` and the `schemaVersion` of a canonical document:
 
 ```text
 Not read of an order of one line, with a contract reference:

@@ -47,12 +47,34 @@ describe("what a mapping does not read", () => {
     ]);
   });
 
-  it("is nothing when the whole document is copied, compared or written as text", async () => {
-    for (const expression of ["$", "$string($)", "$ = $root", "$merge([$, {}])", "**"]) {
+  it("is nothing when the whole document is copied or written as text", async () => {
+    for (const expression of ["$", "$string($)", "$merge([$, {}])", "**"]) {
       const copied = mapping({ all: { expression } });
       expect(await unreadBy(copied, INPUT), expression).toEqual([]);
     }
     expect(await unreadBy(mapping({ n: { expression: "1" } }), "a text")).toHaveLength(1);
+  });
+
+  it("does not take for read what a function passes on, sorts or puts in a list", async () => {
+    const input = { lines: [1, 2, 3].map((n) => ({ n: `${n}`, q: "5", free: "x".repeat(900) })) };
+    for (const expression of [
+      "lines.n",
+      "$sort(lines, function($a, $b) { $a.n > $b.n }).n",
+      "$reverse(lines).n",
+      "$append(lines, []).n",
+      "[lines].n",
+      "($l := $filter(lines, function($l) { $l.n }); $l.n)",
+      "$reduce(lines, function($a, $l) { $append($a, [$l]) }, []).n",
+      '$merge([{"a": lines}, {"b": 1}]).a.n',
+      '$merge([$merge([{"b": $pad("", 2000)}]), {"a": lines}]).a.n',
+      "lines ~> $reverse() ~> $map(function($l) { $l.n })",
+    ]) {
+      const unread = await unreadBy(mapping({ a: { expression } }), input);
+      expect(
+        unread.map(({ path, count }) => `${path} ${count}`),
+        expression,
+      ).toEqual(["lines[].q 3", "lines[].free 3"]);
+    }
   });
 
   it("keeps apart a name with a dot and a name inside another", async () => {

@@ -65,13 +65,19 @@ export async function findingsOf(mapping: MappingDocument, lines: Lines): Promis
 /** What a mapping does not read of each of its fixtures, as lines. */
 async function unreadOf(mapping: MappingDocument, lines: Lines): Promise<string[]> {
   const said: string[] = [];
-  // The envelope of an EDIFACT message is read by the flow, not by its mapping.
+  // What the flow reads, and not its mapping: the envelope of an EDIFACT message, and what says
+  // that a canonical document is one.
   const { direction, message } = mapping.flow;
-  const envelope = direction === "inbound" && message.syntax === "edifact";
+  const ofTheFlow =
+    direction === "outbound"
+      ? /^(?:documentType|schemaVersion)$/
+      : message.syntax === "edifact"
+        ? /^(?:interchange|message)\b/
+        : undefined;
   for (const { name, input } of mapping.fixtures) {
     try {
       const unread = (await unreadBy(mapping, input)).filter(
-        ({ path }) => !envelope || !/^(?:interchange|message)\b/.test(path),
+        ({ path }) => ofTheFlow?.test(path) !== true,
       );
       said.push(`Not read of ${name}:${unread.length === 0 ? " nothing, every value is." : ""}`);
       for (const { path, count, first, value } of unread) {

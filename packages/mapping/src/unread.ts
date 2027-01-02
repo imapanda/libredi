@@ -1,6 +1,7 @@
 import { member } from "./diff.ts";
 import { compileMapping, type Mapping } from "./evaluate.ts";
 import { excerpt } from "./explain.ts";
+import { isWeighing } from "./weigh.ts";
 
 /** A place of the input that the mapping did not read, for one document. */
 export interface Unread {
@@ -38,7 +39,7 @@ export async function unreadBy(mapping: Mapping, input: unknown): Promise<Unread
           return child;
         const at = Array.isArray(target) ? `${path}[${key}]` : member(path, key);
         if (isObject(child)) return noting(child, at);
-        read.add(at);
+        if (!isWeighing()) read.add(at);
         return child;
       },
     });

@@ -17,6 +17,11 @@ const LONG = 32;
 /** How many lists are kept to compare with. */
 const KEPT = 8;
 
+let weighing = false;
+
+/** Whether the runner is reading a value to weigh it, which is not the mapping reading it. */
+export const isWeighing = (): boolean => weighing;
+
 /** What is known of a value: its size in characters of JSON, and how many levels it nests. */
 interface Weight {
   readonly size: number;
@@ -45,7 +50,16 @@ export class Scale {
 
   /** Refuses a value larger than `maxValueSize`, or nested deeper than `maxNesting`: gives its size. */
   check(value: object): number {
-    return this.#weigh(value, 1);
+    return this.#sizeOf(value, 1);
+  }
+
+  #sizeOf(value: unknown, depth: number): number {
+    weighing = true;
+    try {
+      return this.#weigh(value, depth);
+    } finally {
+      weighing = false;
+    }
   }
 
   /**
@@ -63,9 +77,9 @@ export class Scale {
       const object = objects[i] as Readonly<Record<string, unknown>>;
       for (const key of Object.keys(object)) {
         if (size > 0) {
-          const before = key in merged ? this.#weigh(merged[key], 2) : -key.length - 4;
+          const before = key in merged ? this.#sizeOf(merged[key], 2) : -key.length - 4;
           const deepest = key in merged && this.#levels + 1 === levels;
-          size += this.#weigh(object[key], 2) - before;
+          size += this.#sizeOf(object[key], 2) - before;
           const deep = this.#levels + 1;
           // The deepest value was replaced: how deep the others are is not known.
           if (deepest && deep < levels) size = 0;

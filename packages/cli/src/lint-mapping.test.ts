@@ -67,6 +67,14 @@ describe("libredi lint", () => {
     expect(out).toContain('  BGM.e3: "9"\n');
     expect(out).not.toContain("interchange");
     expect(out).not.toContain("BGM.e2");
+    // The type and the version of a canonical document are for the flow that reads it.
+    const outbound = new URL(
+      "../../../examples/flows/csv-to-invoic/invoic.mapping.yaml",
+      import.meta.url,
+    );
+    expect((await cli(["lint", fileURLToPath(outbound), "--unread"])).out).toContain(
+      "Not read of a credit note of one line: nothing, every value is.\n",
+    );
   });
 
   it("says when the command line, a file or an expression is wrong, and reads the others", async () => {
