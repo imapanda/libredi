@@ -33,9 +33,10 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 
 In [`compose.yaml`](../compose.yaml) the connectors read `connectors/connectors.json` of the
 configuration folder (`LIBREDI_CONFIG_PATH`, `./config` by default), mounted read-only, and its
-`secrets/` folder is their `/etc/libredi/secrets`. They share the archive folder with the api and the
-worker, connect to PostgreSQL as `libredi_connectors_login` (`LIBREDI_DATABASE_URL`, set by
-Compose), and run as the owner of the folders, `LIBREDI_UID` ([install](install.md#configuration-and-data)).
+`secrets/` folder is their `/etc/libredi/secrets`. They share the archive folder with the api and
+the worker, connect to PostgreSQL as `libredi_connectors_login` (`LIBREDI_DATABASE_URL`, set by
+Compose), and run as the owner of the folders, `LIBREDI_UID`
+([install](install.md#configuration-and-data)).
 
 `scripts/init-env.sh` starts the folder with
 [`connectors.compose.json`](../services/connectors/connectors.compose.json): the database, the
@@ -294,19 +295,18 @@ it once within its interval, whatever the wait.
 
 ## Files in
 
-Every source runs under a lease named after it, so among N replicas one polls it at a
-time, and once an interval for all of them ([who polls an endpoint](scaling.md#who-polls-an-endpoint)).
-A received file is stored in the shared archive, then recorded by the api's intake
-by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
-remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
-checks that the archive holds the object with that size. The idempotency key is made of the
-endpoint, the name of the file, its content, and its modification time at the source or the mail
-that carried it (its Message-ID, or its place in the mailbox). So a file offered twice by its
-source (a poll that crashed before removing it) gives one message, and the same file sent again is
-another one, which the api records as a `duplicate` of the first (#579). A file sent again with the
-modification time of the first, as some clients keep it, gives no new message: the log says so,
-with the message it has. Only then is the remote file removed or moved, the
-drop-folder file moved to `done/`, or the mail flagged.
+Every source runs under a lease named after it, so among N replicas one polls it at a time, and
+once an interval for all of them ([who polls an endpoint](scaling.md#who-polls-an-endpoint)). A
+received file is stored in the shared archive, then recorded by the api's intake by reference,
+`POST /messages/archived`: only the SHA-256, the size, the endpoint, the remote name and the time
+travel, never the bytes again (ADR 10, section 4), and the api checks that the archive holds the
+object with that size. The idempotency key is made of the endpoint, the name of the file, its
+content, and its modification time at the source or the mail that carried it (its Message-ID, or
+its place in the mailbox). So a file offered twice by its source (a poll that crashed before
+removing it) gives one message, and the same file sent again is another one, which the api records
+as a `duplicate` of the first (#579). A file sent again with the modification time of the first, as
+some clients keep it, gives no new message: the log says so, with the message it has. Only then is
+the remote file removed or moved, the drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when

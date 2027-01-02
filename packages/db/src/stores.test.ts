@@ -633,7 +633,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       const kept = await as("libredi_api", async (client) => {
         const { rows } = await client.query<{ name: string; receipt: unknown }>(
           `SELECT f.file_name AS name, f.receipt FROM api.output_files f
-           JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = $1 ORDER BY 1`,
+            JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = $1 ORDER BY 1`,
           [id],
         );
         return rows;

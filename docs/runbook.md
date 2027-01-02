@@ -109,8 +109,8 @@ needs someone now, even at night; `warning` the same day.
   - `INTAKE_REFUSED`: the api does not have the endpoint or the partner that `connectors.json`
     names, or the two services do not share one archive. The api's log says which.
 - **Do**: make a new token ([install](install.md#first-partner-over-sftp), step 4), write it to
-  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint, or
-  correct `connectors.json`.
+  `config/secrets/intake-token`, then `docker compose restart connectors`; or create the endpoint,
+  or correct `connectors.json`.
 - **Resolved when**: the api has refused the connectors for no file of the endpoint for 30 minutes.
   The files themselves are taken at the next poll.
 
@@ -122,10 +122,11 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose logs connectors | grep SFTPGO_`, which also names the user:
   - `SFTPGO_NO_IN_FOLDER`: the gateway has no `in/` of this user: it is not created yet, or its home
     folder is elsewhere;
-  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every user;
+  - `SFTPGO_ACCOUNT_REFUSED`, `SFTPGO_KEY_REFUSED`: the sweeper's account or its API key, so every
+    user;
   - `SFTPGO_USER_REFUSED`: without an account, SFTPGo does not let the sweeper act as this user;
-  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is at
-    its cap of connections, so every user.
+  - `SFTPGO_ADDRESS_BANNED`: the defender has banned the connectors; `SFTPGO_FULL`: the gateway is
+    at its cap of connections, so every user.
 - **Do**: create the user (`scripts/sftp-gateway.sh user <name> --key <file>`), or remove it from
   `connectors.json`; make [the account](sftp-gateway.md#the-sweepers-account) and its key again
   (`scripts/sftp-gateway.sh sweeper`), then restart the connectors. After a ban,
@@ -147,8 +148,9 @@ needs someone now, even at night; `warning` the same day.
 
 - **Means**: as above, with less than 7 days left, or none (a negative number): the gateway and the
   partner then refuse each other's messages and receipts.
-- **Confirm** and **do**: as [LibrediAs2CertificateExpiring](#libredias2certificateexpiring), today, and
-  by telephone. What could not be sent waits on the message, and is sent again with a replay.
+- **Confirm** and **do**: as [LibrediAs2CertificateExpiring](#libredias2certificateexpiring),
+  today, and by telephone. What could not be sent waits on the message, and is sent again with a
+  replay.
 - **Resolved when**: the new certificate is the current one.
 
 ### LibrediAs2EndpointNotReady
@@ -156,23 +158,23 @@ needs someone now, even at night; `warning` the same day.
 - **Means**: the gateway was not given an AS2 endpoint: it neither sends to the partner nor takes
   its messages.
 - **Confirm**: `docker compose logs connectors | grep 'cannot exchange'` names the endpoint and the
-  reason: `NO_CERTIFICATE` or `NO_PARTNER_CERTIFICATE` (none that is valid today), `PRIVATE_KEY` (ours
-  cannot be opened: the sealing keys changed), `SETTINGS`, `NO_PARTNER`.
+  reason: `NO_CERTIFICATE` or `NO_PARTNER_CERTIFICATE` (none that is valid today), `PRIVATE_KEY`
+  (ours cannot be opened: the sealing keys changed), `SETTINGS`, `NO_PARTNER`.
 - **Do**: add the certificate ([docs](as2-gateway.md#certificates)), or correct the endpoint. An
   endpoint you do not need any more: switch it off.
 - **Resolved when**: the endpoint is ready; the connectors look every few seconds.
 
 ### LibrediAs2FilesWaiting
 
-- **Means**: for a quarter of an hour, files have waited in the folders the connectors share with the
-  AS2 gateway. `to_send`: the gateway does not take them. `received`: the connectors do not record
-  what it received. Nothing is lost: they wait.
+- **Means**: for a quarter of an hour, files have waited in the folders the connectors share with
+  the AS2 gateway. `to_send`: the gateway does not take them. `received`: the connectors do not
+  record what it received. Nothing is lost: they wait.
 - **Confirm**: `docker compose ps as2-gateway`, then its log and the connectors'.
 - **Do**:
   - `to_send`: the gateway is down or not healthy; its health check says why (a disk nearly full,
     outcomes it cannot write). It starts again by itself after a crash.
-  - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota): the
-    connectors' log has the code.
+  - `received`: the api or PostgreSQL is down, or the intake refuses the files (a partner's quota):
+    the connectors' log has the code.
 - **Resolved when**: the folders are empty again.
 
 ## Messages
@@ -275,7 +277,8 @@ needs someone now, even at night; `warning` the same day.
 ### In-app failed
 
 - **Means**: the email or webhook of the worker for one message that is `failed`.
-- **Do**: open the link of the alert; [a failed message, and replay](operations.md#a-failed-message-and-replay).
+- **Do**: open the link of the alert; [a failed message, and
+  replay](operations.md#a-failed-message-and-replay).
 - **Resolved when**: the message is replayed or closed. The alert is sent once per incident.
 
 ### In-app stuck
@@ -333,9 +336,9 @@ needs someone now, even at night; `warning` the same day.
 - **Means**: always firing while Prometheus and Alertmanager work: the heartbeat of the
   [dead man's switch](monitoring.md#the-dead-mans-switch). It must go to the heartbeat receiver,
   never to a person.
-- **Do**: nothing. If a person receives it, fix the routes of `config/alertmanager/alertmanager.yml`.
-  When your outside service says the heartbeat stopped: the machine, Docker, Prometheus or
-  Alertmanager is down; reach the machine and `docker compose ps`.
+- **Do**: nothing. If a person receives it, fix the routes of
+  `config/alertmanager/alertmanager.yml`. When your outside service says the heartbeat stopped: the
+  machine, Docker, Prometheus or Alertmanager is down; reach the machine and `docker compose ps`.
 
 ### LibrediAlertmanagerNotifyFailing
 
