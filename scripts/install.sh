@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Libredi on a Linux server with Docker Compose, from a release: checks what it needs, gets
 # the files of the release (libredi-<version>.tar.gz, checked against the release's SHA256SUMS, and
-# that file against its signature when cosign is installed), prepares .env with random passwords,
-# configures HTTPS for a domain, pulls the signed images of the release from GitHub Container
-# Registry, starts the stack, and creates the first admin token. See docs/install.md.
+# that file against its signature), prepares .env with random passwords, configures HTTPS for a
+# domain, pulls the images of the release from GitHub Container Registry, by the digests whose
+# signature it checked, starts the stack, and creates the first admin token. See docs/install.md.
 #
 #   sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--email <address>]
 #                 [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
 #                 [--backup-recipients <file>] [--backup-sign-key <file>] [--backup-plaintext]
 #                 [--backup-identity <file>] [--accept-checks] [--accept-connectors]
-#                 [--allow-downgrade] [--project <name>] [--check] [--dry-run]
+#                 [--allow-downgrade] [--project <name>] [--skip-signatures] [--check] [--dry-run]
 #
 #   --version   the release to install (default: the latest release, pre-releases excluded)
 #   --dir       where to install (default: ~/libredi)
@@ -36,6 +36,9 @@
 #               with your configuration as they should: no file is taken until it is fixed
 #   --project   the name of its Compose project (default libredi), for a second installation on the
 #               same machine: its containers, volumes and networks are its own
+#   --skip-signatures
+#               install without checking who signed the release and its images: for a network that
+#               does not reach Sigstore, when you checked them yourself (docs/ci-cd.md)
 #   --check     only check the prerequisites
 #   --dry-run   say what it would do, and change nothing
 #
@@ -53,6 +56,11 @@ set -eu
 
 repository=imapanda/libredi
 registry=ghcr.io/imapanda
+# What checks the signatures: cosign, in its own image, by digest, so that nothing more is installed
+# and the version is the one tested. The pin is that of .github/build-tools/Dockerfile.
+cosign_image=ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d
+# The images of compose.images.yaml, and for each the variable of .env that holds its digest.
+release_images="api connectors mcp postgres proxy translator web worker"
 dir="${HOME:-}/libredi"
 version=""
 domain=""
@@ -71,6 +79,7 @@ allow_downgrade=""
 accept_checks=""
 accept_connectors=""
 project=""
+skip_signatures=""
 check_only=""
 dry=""
 
@@ -80,7 +89,8 @@ usage: sh install.sh [--version vX.Y.Z] [--dir <folder>] [--domain <name>] [--em
                       [--port <port>] [--sftp] [--source <checkout>] [--build] [--upgrade]
                       [--backup-recipients <file>] [--backup-sign-key <file>]
                       [--backup-plaintext] [--backup-identity <file>] [--accept-checks]
-                      [--accept-connectors] [--allow-downgrade] [--project <name>] [--check] [--dry-run]
+                      [--accept-connectors] [--allow-downgrade] [--project <name>]
+                      [--skip-signatures] [--check] [--dry-run]
 See the head of this script, or docs/install.md.
 EOF
   exit 2
@@ -131,6 +141,7 @@ while [ $# -gt 0 ]; do
     --accept-checks) accept_checks=1; shift ;;
     --accept-connectors) accept_connectors=1; shift ;;
     --backup-plaintext) backup_plaintext=1; shift ;;
+    --skip-signatures) skip_signatures=1; shift ;;
     --check) check_only=1; shift ;;
     --dry-run) dry=1; shift ;;
     -h | --help) usage ;;
@@ -371,6 +382,13 @@ case "$installed_from:$installed" in
     ;;
 esac
 
+# Compose takes a variable of the shell before the one of .env. The files, the services and the images
+# of an installation are those that .env says, whatever whoever runs this has in their environment.
+unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE LIBREDI_VERSION
+for image in $release_images; do
+  unset "LIBREDI_DIGEST_$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')"
+done
+
 # The Compose project: one per installation, since its name is the one of the containers and of the
 # volumes. The name of .env, of --project, else the one of compose.yaml.
 kept_project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/.env" 2>/dev/null | tail -n 1 | tr -d "\"'")
@@ -554,6 +572,58 @@ check_data() {
   esac
 }
 
+# --- The signatures -------------------------------------------------------------------------------
+
+oidc_issuer=https://token.actions.githubusercontent.com
+signature_help="The output above says why: a network that does not reach ghcr.io or Sigstore (*.sigstore.dev), or something that is not ours (docs/install.md, \"Signatures\")"
+# The files to check: the only folder the container sees, readable by its user, in one that only you
+# can open.
+mkdir -m 755 "$work/signed"
+# Runs cosign, which needs no right: the images are public. What it writes on the standard error is
+# shown only when it fails, without control characters, as it may quote what a server answered.
+cosign() {
+  docker run --rm --read-only --tmpfs /tmp --env HOME=/tmp --user 65532:65532 --cap-drop ALL \
+    --security-opt no-new-privileges --pids-limit 256 --volume "$work/signed:/signed:ro" \
+    "$cosign_image" "$@" 2>"$work/cosign.log" ||
+    { tr -cd '\n\t -~' <"$work/cosign.log" >&2; return 1; }
+}
+# Checks that the images to run were signed by the workflow that builds them, for this version (or on
+# main, for the images of a tag of main), and writes their digests to $work/digests, one setting of
+# .env for each: compose.images.yaml runs that very digest, so that a tag that moves after the check,
+# or later, changes nothing. With --skip-signatures, the settings are empty: the images run by tag.
+check_images() {
+  : >"$work/digests"
+  if [ -n "$dry" ] && [ -z "$skip_signatures" ]; then
+    echo "    would check the signature of each image $image_tag, and run it by its digest"
+    return
+  fi
+  # A tag of a release is signed once, for that version. Every build of main is signed by main: with
+  # --images, an old build cannot be told from the last one.
+  if [ -n "$images" ]; then signed_ref=refs/heads/main; else signed_ref=refs/tags/$version; fi
+  [ -n "$skip_signatures" ] || echo "    with cosign, in a container: the first time, its image is pulled"
+  for image in $release_images; do
+    digest=""
+    if [ -z "$skip_signatures" ]; then
+      reference="$registry/libredi-$image:$image_tag"
+      cosign verify "$reference" --output json --certificate-oidc-issuer "$oidc_issuer" \
+        --certificate-identity "https://github.com/$repository/.github/workflows/images.yml@$signed_ref" \
+        >"$work/$image.json" ||
+        fail "could not check that $reference is signed by $repository's images workflow: nothing was pulled or started. $signature_help"
+      # One digest, however many signatures: the one cosign read behind the tag and checked.
+      digest=$(grep -o '"docker-manifest-digest": *"sha256:[0-9a-f]\{64\}"' "$work/$image.json" |
+        sed 's/.*"\(sha256:[0-9a-f]*\)"/@\1/' | sort -u)
+      [ "$(printf '%s\n' "$digest" | grep -c '^@sha256:')" -eq 1 ] ||
+        fail "cosign checked $reference, but did not say one digest: nothing was pulled or started"
+    fi
+    printf 'LIBREDI_DIGEST_%s=%s\n' "$(printf '%s' "$image" | tr '[:lower:]' '[:upper:]')" "$digest" >>"$work/digests"
+  done
+  if [ -n "$skip_signatures" ]; then
+    echo "    the signatures of the images were NOT checked (--skip-signatures)"
+  else
+    echo "    the images $image_tag are signed by $repository's images workflow: they run by digest"
+  fi
+}
+
 # Copies the files of a release or of a checkout into --dir. What the installation keeps (.env, the
 # configuration and the data, the admin token) is not in either, so it is never overwritten.
 install_files() {
@@ -592,19 +662,19 @@ install_files() {
     fail "$archive does not match SHA256SUMS (${actual} instead of ${expected:-nothing}): not installed"
   # SHA256SUMS comes from the same release: its signature says who made it, the workflow that
   # builds the releases of this repository, certified by Sigstore.
-  if command -v cosign >/dev/null 2>&1; then
-    if ! cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
-      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  if [ -n "$skip_signatures" ]; then
+    echo "    $archive matches SHA256SUMS, whose signature was NOT checked (--skip-signatures)"
+  else
+    cp "$work/SHA256SUMS" "$work/SHA256SUMS.sigstore.json" "$work/signed/"
+    chmod 644 "$work/signed"/*
+    cosign verify-blob --bundle /signed/SHA256SUMS.sigstore.json \
+      --certificate-oidc-issuer "$oidc_issuer" \
       --certificate-identity "https://github.com/$repository/.github/workflows/bundle.yml@refs/heads/main" \
       --certificate-github-workflow-repository "$repository" \
       --certificate-github-workflow-trigger workflow_dispatch \
-      "$work/SHA256SUMS" >"$work/cosign.log" 2>&1; then
-      cat "$work/cosign.log" >&2
-      fail "cosign could not check that SHA256SUMS of $version is signed by $repository's release workflow (cosign 3 or later reads its signature): not installed"
-    fi
-    echo "    $archive matches SHA256SUMS, signed by $repository's release workflow (cosign)"
-  else
-    echo "    $archive matches SHA256SUMS; install cosign to check the signature of SHA256SUMS too"
+      /signed/SHA256SUMS >/dev/null ||
+      fail "could not check that SHA256SUMS of $version is signed by $repository's release workflow: not installed. $signature_help"
+    echo "    $archive matches SHA256SUMS, signed by $repository's release workflow"
   fi
   mkdir "$work/bundle"
   # Run by root, tar would give the files the owners and the modes of the archive.
@@ -636,27 +706,41 @@ fi
 
 # A setting of .env: the last line that sets it.
 env_get() { sed -n "s/^$1=//p" "$dir/.env" 2>/dev/null | tail -n 1; }
-# Sets a setting of .env (mode 600); the value is never shown.
+# Writes the settings of a file (NAME=value lines) to .env (mode 600), all at once: in place of the
+# lines that set them, or at the end. The values are never shown.
+env_write() {
+  (
+    umask 077
+    awk '{ name = $0; sub(/=.*/, "", name) }
+      NR == FNR { names[++n] = name; line[name] = $0; next }
+      !(name in line) { print; next }
+      !(name in done) { print line[name]; done[name] = 1 }
+      END { for (i = 1; i <= n; i++) if (!(names[i] in done)) print line[names[i]] }' \
+      "$1" "$dir/.env" >"$work/env"
+    # Replaced at once, never truncated: a failed write cannot lose the passwords.
+    cp "$work/env" "$dir/.env.new"
+    mv -f "$dir/.env.new" "$dir/.env"
+  )
+}
+# Sets a setting of .env, unless it has that value already.
 env_set() {
   [ "$(env_get "$1")" != "$2" ] || return 0
   if [ -n "$dry" ]; then
     echo "    would set $1 in .env"
     return
   fi
-  (
-    umask 077
-    if grep -q "^$1=" "$dir/.env"; then
-      KEY=$1 VALUE=$2 awk 'index($0, ENVIRON["KEY"] "=") == 1 { print ENVIRON["KEY"] "=" ENVIRON["VALUE"]; next }
-        { print }' "$dir/.env" >"$work/env"
-    else
-      cp "$dir/.env" "$work/env"
-      [ -z "$(tail -c 1 "$work/env")" ] || echo >>"$work/env"
-      printf '%s=%s\n' "$1" "$2" >>"$work/env"
-    fi
-    # Replaced at once, never truncated: a failed write cannot lose the passwords.
-    cp "$work/env" "$dir/.env.new"
-    mv -f "$dir/.env.new" "$dir/.env"
-  )
+  (umask 077 && printf '%s=%s\n' "$1" "$2" >"$work/setting")
+  env_write "$work/setting"
+}
+# The images to run, in .env: their version and the digests that check_images wrote, in one write, so
+# that a run that stops here never leaves one version with the digests of another.
+set_images() {
+  if [ -n "$dry" ]; then
+    env_set LIBREDI_VERSION "$image_tag"
+    return
+  fi
+  { printf 'LIBREDI_VERSION=%s\n' "$image_tag" && cat "$work/digests"; } >"$work/images"
+  env_write "$work/images"
 }
 random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
@@ -700,7 +784,9 @@ else
   # Going back, at once: the database is the older version's already, and a `docker compose up` of
   # the newer one would migrate it forward again.
   if [ -z "$previous" ] || [ -n "$backup_done" ] || [ -n "$downgrade" ]; then
-    env_set LIBREDI_VERSION "$image_tag"
+    step "Checking the signatures of the images $image_tag"
+    check_images
+    set_images
   fi
 fi
 [ -z "$port" ] || env_set LIBREDI_PORT "$port"
@@ -759,9 +845,18 @@ compose() {
     (cd "$dir" && docker compose "$@")
   fi
 }
-# Runs a command with the version to install in place of the one of .env, which keeps the old one until
-# the backup is taken.
-with_new_version() { (LIBREDI_VERSION=$image_tag && export LIBREDI_VERSION && "$@"); }
+# Runs a command with the images of the new version: their digests too, once their signatures are
+# checked. The file holds the settings that check_images wrote, names and digests only.
+with_new_images() {
+  (
+    export LIBREDI_VERSION="$image_tag"
+    set -a
+    # shellcheck source=/dev/null
+    [ ! -f "$work/digests" ] || . "$work/digests"
+    set +a
+    "$@"
+  )
+}
 # An upgrade (docs/upgrades.md): the old version runs while the new images are fetched; then the
 # services that take files stop, and the backup, with the scripts of the new version, is the last
 # state of the old one. If it fails, those services start again and nothing is migrated.
@@ -770,8 +865,13 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
     step "Building the images of the new version, while Libredi $previous runs"
     compose build || fail "the images did not build: $still"
   else
+    if [ ! -f "$work/digests" ]; then
+      step "Checking the signatures of the images $image_tag"
+      check_images
+    fi
     step "Pulling the images $image_tag, while Libredi $previous runs"
-    with_new_version compose pull --quiet ||
+    # The new version for this command only: .env keeps the old one until the backup is taken.
+    with_new_images compose pull --quiet ||
       fail "cannot pull the images $image_tag: $still"
   fi
   # How long the migrations of the new version would hold the large tables, asked of its own image
@@ -782,7 +882,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$dry" ]; then
     echo "    would run its migrate --plan, which changes nothing"
   else
-    plan_image=$(cd "$dir" && with_new_version docker compose config --images migrate |
+    plan_image=$(cd "$dir" && with_new_images docker compose config --images migrate |
       grep -E '(/libredi-api:[^/]*|-migrate)$' | head -n 1)
     [ -n "$plan_image" ] || fail "cannot tell the image of the migrations: $still"
     # An image from before --plan would take it for nothing, and migrate for good: never asked.
@@ -814,7 +914,7 @@ if [ -n "$previous" ] && [ -z "$backup_done" ]; then
   if [ -n "$dry" ]; then
     echo "    would run their check-config, which calls no partner and changes nothing"
   else
-    asked=$(cd "$dir" && with_new_version docker compose config --images connectors |
+    asked=$(cd "$dir" && with_new_images docker compose config --images connectors |
       grep -E '(/libredi-connectors[:@][^/]*|-connectors)$' | head -n 1)
     [ -n "$asked" ] || fail "cannot tell the image of the connectors: $still"
     # Older connectors take it for nothing, and start: asked first without a configuration nor a network,
@@ -834,7 +934,7 @@ services:
     networks: !reset null
     depends_on: !reset null
 EOF
-      (cd "$dir" && with_new_version env COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
+      (cd "$dir" && with_new_images env COMPOSE_FILE="$(env_get COMPOSE_FILE):$work/check-config.yaml" \
         timeout -k 10 120 docker compose --project-name "$project_name-check" run --rm --no-deps -T connectors check-config) \
         >"$work/check-config" 2>"$work/check-config.err" </dev/null || true
       sed -n 's/^./    &/p' "$work/check-config"
@@ -909,7 +1009,7 @@ EOF
   pulled=1
   write_marker incomplete
   # Now the new version: the next `docker compose up` runs it, and migrates.
-  [ -n "$build" ] || env_set LIBREDI_VERSION "$image_tag"
+  [ -n "$build" ] || set_images
 fi
 
 if [ -n "$recovery" ]; then

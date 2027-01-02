@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -34,15 +35,32 @@ function executable(name: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
-// Records every call; answers the version questions from STUB_* variables.
+// Records every call; answers the version questions from STUB_* variables. cosign, which checks the
+// signatures, runs in a container: it refuses the image named STUB_UNSIGNED, and says the digest
+// behind the tag as cosign does, or what STUB_COSIGN_OUTPUT holds.
 executable(
   "docker",
   `echo "docker $*" >>"$CALLS"
 case "$*" in
+  "run "*" verify-blob "*)
+    [ -z "\${STUB_COSIGN_STATUS:-}" ] || echo "stub cosign: no" >&2
+    exit "\${STUB_COSIGN_STATUS:-0}" ;;
+  "run "*" verify ghcr.io/"*)
+    image=\${*#* verify ghcr.io/imapanda/libredi-}; image=\${image%%:*}
+    if [ "$image" = "\${STUB_UNSIGNED:-}" ]; then echo "stub cosign: no signature on $image" >&2; exit 1; fi
+    digest=$(printf %s "$image" | sha256sum | cut -d ' ' -f 1)
+    entry="{\\"critical\\":{\\"image\\":{\\"docker-manifest-digest\\":\\"sha256:$digest\\"}}}"
+    printf '%s\\n' "\${STUB_COSIGN_OUTPUT-[$entry,$entry]}" ;;
+  "compose pull"*)
+    echo "pull LIBREDI_VERSION=\${LIBREDI_VERSION:-} api=\${LIBREDI_DIGEST_API:-}" >>"$CALLS"
+    if [ -f .env ]; then sed 's/^/.env at the pull: /' .env >>"$CALLS"; fi ;;
   "version --format {{.Server.Version}}") [ -n "\${STUB_NO_DOCKER:-}" ] && exit 1; echo "\${STUB_DOCKER:-29.1.3}" ;;
   "compose version --short") echo "\${STUB_COMPOSE:-2.40.3}" ;;
   # A database of the first migration.
   *libredi_migrations.applied*) echo 1 ;;
+  # Images from before migrate --plan.
+  "compose config --images migrate") echo ghcr.io/imapanda/libredi-api:stub ;;
+  *"--entrypoint grep "*) exit 1 ;;
 esac
 exit 0`,
 );
@@ -287,6 +305,7 @@ describe("scripts/install.sh", () => {
     const order = [
       "would run the checks before an upgrade of the source",
       `would copy the files of ${root} into ${dir}`,
+      "would check the signature of each image sha-2222222, and run it by its digest",
       "Pulling the images sha-2222222, while Libredi images:sha-1111111 (source) runs",
       `would run: docker compose pull --quiet, in ${dir}`,
       "would run their check-config, which calls no partner and changes nothing",
@@ -672,9 +691,8 @@ describe("scripts/install.sh", () => {
   });
   describe("the files of a release", () => {
     // A release: an archive without compose.images.yaml (so that the install stops right after the
-    // checks), its SHA256SUMS and a signature file; and a stand-in for cosign.
+    // checks), its SHA256SUMS and a signature file.
     const release = join(folder, "release");
-    const withCosign = join(folder, "cosign-bin");
     let good = "";
     beforeAll(() => {
       mkdirSync(join(release, "libredi-1.0.0"), { recursive: true });
@@ -691,26 +709,18 @@ describe("scripts/install.sh", () => {
       });
       expect(sum.status).toBe(0);
       good = sum.stdout;
-      mkdirSync(withCosign);
-      writeFileSync(
-        join(withCosign, "cosign"),
-        `#!/bin/sh\necho "cosign $*" >>"$CALLS"\n[ -z "\${STUB_COSIGN_STATUS:-}" ] || echo "stub cosign: no" >&2\nexit "\${STUB_COSIGN_STATUS:-0}"\n`,
-      );
-      chmodSync(join(withCosign, "cosign"), 0o755);
     });
     let n = 0;
-    const run = (sums: string, env: Record<string, string> = {}, cosign = true) => {
+    const run = (sums: string, env: Record<string, string> = {}, args: string[] = []) => {
       writeFileSync(join(release, "SHA256SUMS"), sums);
       n += 1;
       const dir = join(folder, `release-install-${n}`);
       return {
         dir,
-        ...install(
-          ["--dir", dir, "--version", "v1.0.0"],
-          // Without the stand-in, a PATH of the system's tools only: no cosign of the host.
-          { STUB_RELEASE: release, ...(cosign ? {} : { PATH: `${bin}:/usr/bin:/bin` }), ...env },
-          cosign ? `${withCosign}:` : "",
-        ),
+        ...install(["--dir", dir, "--version", "v1.0.0", ...args], {
+          STUB_RELEASE: release,
+          ...env,
+        }),
       };
     };
 
@@ -719,7 +729,11 @@ describe("scripts/install.sh", () => {
       expect(result.out).toContain(
         "libredi-1.0.0.tar.gz matches SHA256SUMS, signed by imapanda/libredi's release workflow",
       );
-      const cosign = result.calls.find((call) => call.startsWith("cosign verify-blob"));
+      const cosign = result.calls.find((call) => call.includes(" verify-blob "));
+      // In a container of the pinned image that can change nothing here.
+      expect(cosign).toMatch(
+        /^docker run --rm --read-only .*--cap-drop ALL .*\/signed:ro ghcr\.io\/sigstore\/cosign\/cosign:v[\d.]+@sha256:[0-9a-f]{64} verify-blob /,
+      );
       expect(cosign).toContain(
         "--certificate-identity https://github.com/imapanda/libredi/.github/workflows/bundle.yml@refs/heads/main",
       );
@@ -743,18 +757,19 @@ describe("scripts/install.sh", () => {
       const result = run(good, { STUB_COSIGN_STATUS: "1" });
       expect(result.status).toBe(1);
       expect(result.err).toContain(
-        "cosign could not check that SHA256SUMS of v1.0.0 is signed by imapanda/libredi's release workflow",
+        "could not check that SHA256SUMS of v1.0.0 is signed by imapanda/libredi's release workflow: not installed",
       );
       // What cosign said is shown.
       expect(result.err).toContain("stub cosign: no");
       expect(existsSync(result.dir)).toBe(false);
     });
 
-    it("says that the signature was not checked when cosign is not installed", () => {
-      const result = run(good, {}, false);
+    it("skips the signature only when asked, and says so", () => {
+      const result = run(good, { STUB_COSIGN_STATUS: "1" }, ["--skip-signatures"]);
       expect(result.out).toContain(
-        "libredi-1.0.0.tar.gz matches SHA256SUMS; install cosign to check the signature",
+        "libredi-1.0.0.tar.gz matches SHA256SUMS, whose signature was NOT checked (--skip-signatures)",
       );
+      expect(result.calls.filter((call) => call.includes("cosign"))).toEqual([]);
     });
 
     it("stops when a file of the release is missing", () => {
@@ -766,6 +781,159 @@ describe("scripts/install.sh", () => {
       } finally {
         writeFileSync(join(release, "SHA256SUMS.sigstore.json"), "{}\n");
       }
+    });
+  });
+
+  describe("the images of a release", () => {
+    const images = ["api", "connectors", "mcp", "postgres", "proxy", "translator", "web", "worker"];
+    const digest = (image: string) => `@sha256:${createHash("sha256").update(image).digest("hex")}`;
+    const setting = (image: string) => `LIBREDI_DIGEST_${image.toUpperCase()}`;
+    /** A checkout small enough to copy, run with the published images of a tag or a version. */
+    const source = join(folder, "small-source");
+    beforeAll(() => {
+      mkdirSync(join(source, "scripts"), { recursive: true });
+      writeFileSync(join(source, "compose.yaml"), "services: {}\n");
+      writeFileSync(
+        join(source, "scripts/init-env.sh"),
+        'cd "$(dirname "$0")/.." && [ -f .env ] || printf "POSTGRES_PASSWORD=x\\n" >.env\n',
+      );
+      writeFileSync(join(source, "scripts/backup.sh"), 'echo "backup" >>"$CALLS"; mkdir -p "$3"\n');
+      writeFileSync(join(source, "scripts/verify-backup.sh"), "exit 0\n");
+      // An upgrade compares them with the database's.
+      mkdirSync(join(source, "packages/db/migrations"), { recursive: true });
+      writeFileSync(join(source, "packages/db/migrations/0001_first.sql"), "");
+    });
+    const env = (dir: string) =>
+      Object.fromEntries(
+        readFileSync(join(dir, ".env"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+      );
+    const order = (calls: string[], pattern: RegExp) =>
+      calls.findIndex((call) => pattern.test(call));
+
+    it.each([
+      [["--version", "v1.2.3"], "1.2.3", "refs/tags/v1.2.3"],
+      [["--images", "edge"], "edge", "refs/heads/main"],
+    ])(
+      "checks the signature of each one before the pull, and runs the digests (%j)",
+      (args, tag, ref) => {
+        const dir = join(folder, `signed-${tag}`);
+        const result = install(["--source", source, ...args, "--dir", dir]);
+        const checks = result.calls.filter((call) => call.includes(" verify ghcr.io/"));
+        expect(
+          checks.map((call) =>
+            /libredi-([a-z]+:\S+) .*--certificate-identity (\S+)/.exec(call)?.slice(1),
+          ),
+        ).toEqual(
+          images.map((image) => [
+            `${image}:${tag}`,
+            `https://github.com/imapanda/libredi/.github/workflows/images.yml@${ref}`,
+          ]),
+        );
+        expect(order(result.calls, /compose pull/)).toBeGreaterThan(
+          result.calls.lastIndexOf(checks.at(-1) ?? ""),
+        );
+        expect(env(dir)).toMatchObject({
+          LIBREDI_VERSION: tag,
+          ...Object.fromEntries(images.map((image) => [setting(image), digest(image)])),
+        });
+        expect(result.out).toContain(
+          `the images ${tag} are signed by imapanda/libredi's images workflow`,
+        );
+      },
+    );
+
+    it.each(images)("pulls and starts nothing when %s is not signed", (image) => {
+      const dir = join(folder, `unsigned-${image}`);
+      const result = install(["--source", source, "--version", "v1.2.3", "--dir", dir], {
+        STUB_UNSIGNED: image,
+      });
+      expect(result.status).toBe(1);
+      expect(result.err).toContain(
+        `could not check that ghcr.io/imapanda/libredi-${image}:1.2.3 is signed by imapanda/libredi's images workflow`,
+      );
+      expect(result.err).toContain(`stub cosign: no signature on ${image}`);
+      expect(order(result.calls, /compose (pull|up|create)/)).toBe(-1);
+      // Nor does a `docker compose up` by hand: no version is written.
+      expect(env(dir)["LIBREDI_VERSION"]).toBeUndefined();
+    });
+
+    it.each([
+      ["nothing", ""],
+      ["no digest", "[{}]"],
+      [
+        "two digests",
+        `"docker-manifest-digest":"sha256:${"a".repeat(64)}" "docker-manifest-digest":"sha256:${"b".repeat(64)}"`,
+      ],
+    ])("pulls nothing when cosign passes but says %s", (_what, output) => {
+      const dir = join(folder, `digest-${_what.replace(" ", "-")}`);
+      const result = install(["--source", source, "--version", "v1.2.3", "--dir", dir], {
+        STUB_COSIGN_OUTPUT: output,
+      });
+      expect(result.status).toBe(1);
+      expect(result.err).toContain("did not say one digest: nothing was pulled or started");
+      expect(order(result.calls, /compose (pull|up)/)).toBe(-1);
+    });
+
+    it("upgrades to the checked digests, and keeps the old ones until the backup", () => {
+      const dir = join(folder, "upgrade-digests");
+      mkdirSync(dir);
+      writeFileSync(
+        join(dir, ".libredi-install"),
+        "version=images:sha-1111111\nfrom=source\nstate=complete\n",
+      );
+      writeFileSync(
+        join(dir, ".env"),
+        // No new line at the end, a comment that names a setting, and a value with what sed would read.
+        "# LIBREDI_VERSION=x\nPOSTGRES_PASSWORD=a=b\\1&/\nLIBREDI_VERSION=sha-1111111\nLIBREDI_DIGEST_API=@sha256:old",
+      );
+      const args = ["--source", source, "--images", "sha-2222222", "--dir", dir, "--upgrade"];
+      const refused = install([...args, "--backup-plaintext"], { STUB_UNSIGNED: "worker" });
+      expect(refused.status).toBe(1);
+      expect(order(refused.calls, /compose (pull|stop)|^backup/)).toBe(-1);
+      expect(env(dir)).toMatchObject({
+        LIBREDI_VERSION: "sha-1111111",
+        LIBREDI_DIGEST_API: "@sha256:old",
+      });
+
+      const upgraded = install([...args, "--backup-plaintext"]);
+      // The pull has the new images in its environment, while .env still has the old ones.
+      expect(upgraded.calls).toContain(`pull LIBREDI_VERSION=sha-2222222 api=${digest("api")}`);
+      expect(upgraded.calls).toContain(".env at the pull: LIBREDI_VERSION=sha-1111111");
+      expect(upgraded.calls).toContain(".env at the pull: LIBREDI_DIGEST_API=@sha256:old");
+      expect(order(upgraded.calls, /^backup/)).toBeGreaterThan(
+        order(upgraded.calls, /compose pull/),
+      );
+      expect(env(dir)).toMatchObject({
+        LIBREDI_VERSION: "sha-2222222",
+        LIBREDI_DIGEST_API: digest("api"),
+        LIBREDI_DIGEST_WORKER: digest("worker"),
+        "# LIBREDI_VERSION": "x",
+        POSTGRES_PASSWORD: "a=b\\1&/",
+      });
+      expect(
+        readFileSync(join(dir, ".env"), "utf8").match(/^LIBREDI_(VERSION|DIGEST_\w+)=/gm),
+      ).toHaveLength(9);
+    });
+
+    it("runs them by tag with --skip-signatures, without the digests of before", () => {
+      const dir = join(folder, "skipped");
+      install(["--source", source, "--version", "v1.2.3", "--dir", dir]);
+      expect(env(dir)[setting("api")]).toBe(digest("api"));
+      const result = install([
+        "--source",
+        source,
+        "--version",
+        "v1.2.3",
+        "--dir",
+        dir,
+        "--skip-signatures",
+      ]);
+      expect(result.out).toContain("the signatures of the images were NOT checked");
+      expect(result.calls.filter((call) => call.includes("cosign"))).toEqual([]);
+      for (const image of images) expect(env(dir)[setting(image)]).toBe("");
     });
   });
 });

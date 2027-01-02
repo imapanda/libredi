@@ -6,7 +6,8 @@
  * The tests fail when this file is out of date.
  */
 
-export type CanonicalDocument = Order | OrderResponse | DespatchAdvice | Invoice;
+export type CanonicalDocument =
+  Order | OrderResponse | DespatchAdvice | Invoice | ReceivingAdvice | OrderChange;
 /**
  * Whether a document is the first one, replaces an earlier one with the same number or cancels it. Absent means original.
  */
@@ -340,4 +341,144 @@ export interface TaxSubtotal {
   taxableAmount: Decimal;
   taxAmount: Decimal;
   exemptionReason?: Text;
+}
+/**
+ * What the receiver of a delivery tells its supplier: what was received, what was accepted, and what differs from the despatch advice or the order (canonical document, version 1).
+ */
+export interface ReceivingAdvice {
+  /**
+   * What the document is.
+   */
+  documentType: "receivingAdvice";
+  /**
+   * The version of this schema.
+   */
+  schemaVersion: 1;
+  documentFunction?: DocumentFunction;
+  documentNumber: Identifier;
+  issueDate: Moment;
+  receivedDate?: Moment;
+  /**
+   * The buyer and the supplier of the goods, where they came from (`shipFrom`) and where they were received (`shipTo`), when these are other places.
+   */
+  parties: {
+    buyer: Party;
+    supplier: Party;
+    shipFrom?: Party;
+    shipTo?: Party;
+  };
+  /**
+   * Includes the despatch advices and the orders that were delivered.
+   */
+  references?: Reference[];
+  notes?: Notes;
+  /**
+   * What was received, line by line, a line that is missing included.
+   *
+   * @minItems 1
+   */
+  lines: [ReceivingLine, ...ReceivingLine[]];
+}
+/**
+ * `receivedQuantity` is what arrived, accepted or not: zero for a line that is missing. `acceptedQuantity` is the part of it that the receiver keeps; absent means all of it, so a line with goods that are damaged, expired or of another product always gives it.
+ */
+export interface ReceivingLine {
+  lineNumber: LineNumber;
+  product: Product;
+  despatchedQuantity?: UnsignedQuantity;
+  receivedQuantity: UnsignedQuantity;
+  acceptedQuantity?: UnsignedQuantity;
+  /**
+   * Why the line differs from what was announced, one entry per reason.
+   */
+  discrepancies?: ReceivingDiscrepancy[];
+  /**
+   * The logistic units the goods of the line arrived on.
+   */
+  sscc?: Sscc[];
+  batchNumber?: Identifier;
+  notes?: Notes;
+}
+/**
+ * A quantity that cannot be negative: what was counted or asked for.
+ */
+export interface UnsignedQuantity {
+  value: UnsignedDecimal;
+  unit?: UnitCode;
+}
+/**
+ * A quantity that is missing, was not announced, or is not accepted: `reason` says which, as the quantity is never negative. `note` says what an `other` reason is.
+ */
+export interface ReceivingDiscrepancy {
+  /**
+   * What differs, seen from the receiver.
+   */
+  reason:
+    | "missing"
+    | "excess"
+    | "damaged"
+    | "expired"
+    | "notAnnounced"
+    | "wrongProduct"
+    | "late"
+    | "other";
+  quantity?: UnsignedQuantity;
+  note?: Text;
+}
+/**
+ * A buyer's request to change an order it has already sent, or to cancel it (canonical document, version 1). `documentNumber` is the number of the change, not of the order, and `requestedDeliveryDate` the new date of the whole order.
+ */
+export interface OrderChange {
+  /**
+   * What the document is.
+   */
+  documentType: "orderChange";
+  /**
+   * The version of this schema.
+   */
+  schemaVersion: 1;
+  /**
+   * `change` says what changes and nothing else, each line with its `action`: what it does not mention stays as it was ordered. `replacement` gives the whole order again, as it is now: each line with its quantity and no `action`, and a line that is not in it is no longer ordered. `cancellation` cancels the whole order, and has no line.
+   */
+  changeKind: "change" | "replacement" | "cancellation";
+  documentNumber: Identifier;
+  issueDate: Moment;
+  requestedDeliveryDate?: CalendarDate;
+  currency?: CurrencyCode;
+  /**
+   * The buyer and the supplier of the order, where it is delivered (`shipTo`) and who is invoiced (`invoicee`), when these are not the buyer.
+   */
+  parties: {
+    buyer: Party;
+    supplier: Party;
+    shipTo?: Party;
+    invoicee?: Party;
+  };
+  /**
+   * Includes the order that is changed: at least one reference of type `order`.
+   */
+  references: Reference[];
+  notes?: Notes;
+  /**
+   * The lines that change, or all of them in a replacement. Absent from a cancellation, and from a change of the header alone.
+   *
+   * @minItems 1
+   */
+  lines?: [OrderChangeLine, ...OrderChangeLine[]];
+}
+/**
+ * `lineNumber` is that of the order, or a new one for an added line. `action` says what happens to the line in a `change`. `quantity`, `unitPrice` and `requestedDeliveryDate` are the values after the change; an added line, and a line of a replacement, always has its quantity.
+ */
+export interface OrderChangeLine {
+  lineNumber: LineNumber;
+  /**
+   * What happens to the line, in a `change` only: a line `added` gives its quantity, and the others name a line of the order.
+   */
+  action?: "added" | "changed" | "cancelled" | "unchanged";
+  product: Product;
+  quantity?: UnsignedQuantity;
+  previousQuantity?: UnsignedQuantity;
+  unitPrice?: UnitPrice;
+  requestedDeliveryDate?: CalendarDate;
+  notes?: Notes;
 }
