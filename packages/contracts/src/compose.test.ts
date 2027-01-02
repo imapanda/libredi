@@ -35,7 +35,6 @@ interface Service {
   pid?: string;
   ipc?: string;
   restart?: string;
-  stop_grace_period?: string;
   shm_size?: string;
   oom_score_adj?: number;
   healthcheck?: { test?: string | string[]; disable?: boolean };
@@ -97,7 +96,7 @@ describe("compose.yaml gives every container a limit", () => {
 
   it.each(services)("%s has the time to end what it does before it is killed", (_name, service) => {
     const [, value, unit] = /^(\d+)(s|m)$/.exec(service.stop_grace_period ?? "") ?? [];
-    // The services end the requests in flight within 10 s (service-kit).
+    // A service ends what it has in hand, and closes, within 18 s (docs/operations.md).
     expect(Number(value) * (unit === "m" ? 60 : 1)).toBeGreaterThanOrEqual(20);
   });
 
