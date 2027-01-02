@@ -332,6 +332,10 @@ the SFTP gateway's host keys and the older files come from the last [backup](bac
      --signer ~/backup-signing.key.pub --identity /dev/shm/libredi-backup.key --yes
    ```
 
+If the files cannot be put back in the archive (a full disk, its rights), the database is recovered all
+the same and the script says so: see to it, then run `scripts/pitr-restore.sh --only-archive --archive
+./data/archive` with the same keys.
+
 Two minutes of traffic are missing at most: 100 is far above what one partner is sent in that time.
 Keep `pitr-bucket.env` with `.env`, off the machine.
 
