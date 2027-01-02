@@ -171,7 +171,7 @@ so that a mistake of the caller gets a message rather than a `TypeError`:
 
 - **Expressions are compiled once** per worker, whatever the number of mappings they are in, then
   evaluated with the input, `$root`, `$lookups` and `$index` as bindings. A worker keeps the last 50
-  MB of them, about 2,000, by their text, and the last mappings read, two million characters of
+  MB of them, about 2,500, by their text, and the last mappings read, two million characters of
   them. Parsing the 35 expressions of a mapping takes about 5 ms of a processor, and mapping a small
   order with them 0.4 ms: with a compiled copy for each of the last 32 mappings, a worker that
   served more partners than that parsed one again for each document.

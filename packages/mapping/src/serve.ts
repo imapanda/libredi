@@ -48,14 +48,21 @@ export interface StatsReply {
 }
 
 /**
- * Most memory for the expressions a worker keeps compiled, for all its mappings, in bytes: about 2,000
+ * Most memory for the expressions a worker keeps compiled, for all its mappings, in bytes: about 2,500
  * of them, where parsing one again takes 0.15 ms of a processor. More would fill the 128 MiB of heap
  * of a worker, and the document in hand would fail for the memory of those before it.
+ *
+ * A mapping that weighs more is compiled again for each of its documents, and holds its expressions
+ * while one runs. The largest there can be, of 2,000 fields and 500,000 characters, takes 74 MB: not
+ * beside what is kept, since its expressions take the place of the others as they come.
  */
 const KEPT_BYTES = 50_000_000;
 
-/** What a compiled expression takes, in bytes, from its length: 22 KB for a short one, 80 for 1,000. */
-const weightOf = (source: string): number => 22_000 + 60 * source.length;
+/**
+ * The most a compiled expression takes, in bytes, from its length: measured for a dozen shapes, of
+ * which a long sum (`1+1+1...`) is the heaviest and ordinary ones weigh a third less.
+ */
+const weightOf = (source: string): number => 18_000 + 75 * source.length;
 
 /**
  * Most characters of the mappings a worker keeps read, their expressions apart: several hundred of a

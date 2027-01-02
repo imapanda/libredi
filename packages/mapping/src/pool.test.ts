@@ -666,12 +666,10 @@ describe("expressions shared by the mappings of a worker", () => {
 });
 
 describe("the cache of a worker, for mappings of many fields", () => {
-  const wide = (n: number, count: number, length = 1): Mapping => ({
+  /** As many sums that differ, each followed by a text that changes nothing. */
+  const wide = (n: number, count: number, rest = ""): Mapping => ({
     fields: Object.fromEntries(
-      Array.from({ length: count }, (_, i) => [
-        `f${i}`,
-        { expression: `${n} + ${i}${" ".repeat(length)}` },
-      ]),
+      Array.from({ length: count }, (_, i) => [`f${i}`, { expression: `${n} + ${i}${rest}` }]),
     ),
   });
 
@@ -682,15 +680,38 @@ describe("the cache of a worker, for mappings of many fields", () => {
       // All of them kept, they filled the 128 MiB of the worker after a few.
       for (let n = 1; n <= 12; n++) expect((await pool.run(wide(n, 900), {}))["f1"]).toBe(n + 1);
       expect(await pool.kept()).toMatchObject([{ mappings: 12 }]);
-      // About 2,000 short ones.
-      expect(await expressions()).toBeGreaterThan(1500);
-      expect(await expressions()).toBeLessThan(2500);
+      // About 2,500 short ones.
+      expect(await expressions()).toBeGreaterThan(2000);
+      expect(await expressions()).toBeLessThan(3000);
       // The first one's are long gone: compiled again, and right.
       expect((await pool.run(wide(1, 900), {}))["f899"]).toBe(900);
-      // And fewer of the longest: 80 KB each.
-      for (let n = 1; n <= 5; n++) await pool.run(wide(n, 300, 990), {});
+      // And fewer of the longest: 90 KB each.
+      for (let n = 1; n <= 5; n++) await pool.run(wide(n, 300, " ".repeat(990)), {});
       expect(await expressions()).toBeGreaterThan(400);
       expect(await expressions()).toBeLessThan(700);
+    } finally {
+      await pool.close();
+    }
+  });
+
+  it("leaves room for the largest mapping there can be, in a heap of the default size", {
+    timeout: 60_000,
+  }, async () => {
+    const pool = createMappingPool({
+      size: 1,
+      isolation: "process",
+      limits: { timeoutMs: 20_000 },
+    });
+    try {
+      // All that a worker keeps is taken, by others.
+      for (let n = 1; n <= 3; n++) await pool.run(wide(n, 900), {});
+      // 2,000 fields, and 500,000 characters of the heaviest expressions, but for a few.
+      const largest = wide(7, 2000, "+0".repeat(120));
+      for (let round = 0; round < 3; round++) {
+        expect((await pool.run(largest, {}))["f1999"]).toBe(2006);
+      }
+      // In the same worker, which did not run out of memory and start again.
+      expect((await pool.kept())[0]?.mappings).toBe(4);
     } finally {
       await pool.close();
     }
