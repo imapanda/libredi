@@ -78,7 +78,7 @@ been given. It has a `code`, a `detail`, and the `offset`, `line`, `column`, `se
 | `NOT_TEXT` | A value of a file read as data is not text in its encoding. Written back, it would be another value: read such a file with `values: "bytes"`. |
 | `TOO_MANY_VALUES` | A file read as data has more than `maxValues` elements and components (1,000,000). |
 
-`maxSegmentBytes` (1 MiB) limits one segment: a file that does not use the terminator its ISA
+`maxSegmentBytes` (256 KiB) limits one segment: a file that does not use the terminator its ISA
 declares would otherwise be one segment as long as the file. An input of 2 GiB or more is refused
 with a `RangeError`, by every function: offsets are signed 32-bit integers.
 

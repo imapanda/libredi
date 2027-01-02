@@ -26,7 +26,7 @@ import { type LineColumn, LineIndex } from "./line-index.ts";
 export interface ReadOptions {
   /** How values are read as text. Default `utf-8`. */
   readonly encoding?: Encoding;
-  /** Most bytes of one segment, its terminator included. Default 1 MiB. */
+  /** Most bytes of one segment, its terminator included. Default 256 KiB. */
   readonly maxSegmentBytes?: number;
 }
 
@@ -107,7 +107,7 @@ export interface Interchange {
   locate(offset: number): LineColumn;
 }
 
-export const DEFAULT_MAX_SEGMENT_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_SEGMENT_BYTES = 256 * 1024;
 /** Offsets are kept as signed 32-bit integers. */
 const MAX_INPUT_LENGTH = 0x7fff_ffff;
 

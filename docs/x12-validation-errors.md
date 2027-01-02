@@ -84,9 +84,9 @@ one.
 
 **A segment is too long.** Severity: error.
 
-A segment is longer than the limit (`maxSegmentBytes`, 1 MiB by default). The check stops there.
+A segment is longer than the limit (`maxSegmentBytes`, 256 KiB by default). The check stops there.
 
-Message: The QTX segment is longer than maxSegmentBytes (1048576 bytes): raise it if the segment
+Message: The QTX segment is longer than maxSegmentBytes (262144 bytes): raise it if the segment
 really is that long, or check that the segments end with "~", the terminator that ISA declares.
 
 What to do: The character after the sixteenth element of ISA ends every segment: check that the

@@ -149,6 +149,19 @@ describe("the answer to an interchange", () => {
   });
 });
 
+describe("the group of an answer", () => {
+  it("is between the parties of ISA when the one it answers names no application", () => {
+    const text = interchange(group(set("0001"))).replace("*BUYERAPP*SELLERAPP*", "***");
+    const sent = textOf(answer(text).bytes as Uint8Array);
+    expect(sent).toContain("~GS*QF*SAMPLESELLER*SAMPLEBUYER*");
+  });
+
+  it("has the version of the layout when it gives one", () => {
+    const one = answer(interchange(group(set("0001"))), { layout: { ...layout, version: "Q009" } });
+    expect(textOf(one.bytes as Uint8Array)).toContain("*7*Q*Q009~");
+  });
+});
+
 describe("what it says of the transaction sets", () => {
   it("names the segments and the elements at fault, with the codes of the layout", () => {
     const body = [
@@ -195,9 +208,30 @@ describe("what it says of the transaction sets", () => {
     ]);
   });
 
+  it("tells a missing segment from the one found in its place, whichever fault comes first", () => {
+    // A character that is not allowed is found before the structure is looked at.
+    const body = ["QPT*BUYER*SAMPLE\x07RETAIL", "QLN*1*12*EACH*ITEM-100", "QTL*1"];
+    const lines = told(answer(interchange(group(set("0001", body)))));
+    expect(lines.filter((line) => /^QA[SE]/.test(line))).toEqual([
+      "QAS*QPT*2**S8",
+      "QAE*2**E9",
+      "QAS*QHD*2**S1",
+    ]);
+  });
+
   it("says what is wrong with the transaction set itself", () => {
     const text = interchange(group(set("0001"))).replace("SE*6*0001", "SE*9*0002");
     expect(told(answer(text)).slice(-2)).toEqual(["QAR*NO*T1*T2", "QAZ*NO*1*1*0"]);
+    // Two faults with one code are told once.
+    const errorCodes = { transactionSet: { default: "T9" } };
+    const same = answer(text, { layout: { ...layout, errorCodes } });
+    expect(told(same).slice(-2)).toEqual(["QAR*NO*T9", "QAZ*NO*1*1*0"]);
+  });
+
+  it("says that something in a transaction set is wrong, be it one thing", () => {
+    const body = ORDER.map((segment) => segment.replace("EACH", "PALLET"));
+    const lines = told(answer(interchange(group(set("0001", body)))));
+    expect(lines.slice(-2)).toEqual(["QAR*NO*T5", "QAZ*NO*1*1*0"]);
   });
 
   it("accepts one that only has warnings", () => {

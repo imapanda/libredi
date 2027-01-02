@@ -119,9 +119,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A segment is too long",
     meaning:
-      "A segment is longer than the limit (`maxSegmentBytes`, 1 MiB by default). The check stops there.",
+      "A segment is longer than the limit (`maxSegmentBytes`, 256 KiB by default). The check stops there.",
     message:
-      'The QTX segment is longer than maxSegmentBytes (1048576 bytes): raise it if the segment really is that long, or check that the segments end with "~", the terminator that ISA declares.',
+      'The QTX segment is longer than maxSegmentBytes (262144 bytes): raise it if the segment really is that long, or check that the segments end with "~", the terminator that ISA declares.',
     hint: "The character after the sixteenth element of ISA ends every segment: check that the file really uses it.",
   },
   INVALID_CHARACTER: {

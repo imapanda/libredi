@@ -108,7 +108,7 @@ describe("invalid samples", () => {
     expect(report.valid).toBe(expected.expectedErrors.every((one) => one.severity === "warning"));
   });
 
-  it("has a sample for every code that needs no schema, but the one of a segment of a megabyte", () => {
+  it("has a sample for every code that needs no schema, but the one of a segment that is too long", () => {
     const covered = new Set(
       samples("invalid").flatMap((name) =>
         expectedOf<ExpectedInvalid>("invalid", name).expectedErrors.map((one) => one.code),

@@ -53,6 +53,9 @@ describe("which schema a transaction set is checked against", () => {
     expect(check(file(ORDER, "")).issues.map((issue) => issue.code)).toEqual([
       "MISSING_MANDATORY_ELEMENT",
     ]);
+    expect(check(file(ORDER).replace("GS*QQQ", "GS*")).issues).toMatchObject([
+      { code: "MISSING_MANDATORY_ELEMENT", position: { tag: "GS", element: 1 } },
+    ]);
     const lost = interchange(["ST*Q50*0001", ...ORDER, "SE*7*0001", "GE*1*1"]);
     expect(check(lost).issues.map((issue) => issue.code)).toEqual(["MISSING_ENVELOPE_SEGMENT"]);
   });
@@ -127,6 +130,15 @@ describe("the structure", () => {
     const sellers = Array(7).fill(SELLER);
     expect(wrong([HEADER, BUYER, ...sellers, LINE, "QTL*1"])).toEqual([
       "TOO_MANY_REPETITIONS 7: QPT (loop party) occurs more often than allowed: 6 occurrences, and at most 5 occurrences.",
+    ]);
+  });
+
+  it("names the innermost of the places that are full", () => {
+    const structure = [{ loop: "pair", structure: [{ segment: "QA" }, { segment: "QA" }] }];
+    const schema = schemaOf({ transactionSets: { Q1: { structure } } });
+    expect(wrong(["QA", "QA"], schema)).toEqual([]);
+    expect(wrong(["QA", "QA", "QA"], schema)).toEqual([
+      "TOO_MANY_REPETITIONS 2: QA occurs more often than allowed: 2 occurrences, and at most 1 occurrence.",
     ]);
   });
 
@@ -211,6 +223,16 @@ describe("the elements", () => {
     ]);
     expect(line("QLN*1***:BLUE")).toEqual([
       "MISSING_MANDATORY_ELEMENT 2: Item number (component 1 of QLN04) of the QLN segment is empty.",
+    ]);
+  });
+
+  it("are not called empty when their value is in a component that has no definition", () => {
+    expect(line("QLN*:1*12*EACH*ITEM")).toEqual([
+      "UNEXPECTED_COMPONENT 2: The QLN segment has 2 components in line number (QLN01), which is defined as a simple value.",
+    ]);
+    expect(line("QLN*1*12*EACH*:::X")).toEqual([
+      "MISSING_MANDATORY_ELEMENT 2: Item number (component 1 of QLN04) of the QLN segment is empty.",
+      "UNEXPECTED_COMPONENT 2: The QLN segment has 4 components in item (QLN04), which is defined as 3 components.",
     ]);
   });
 

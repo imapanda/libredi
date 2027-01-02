@@ -3,7 +3,10 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Each test starts Git and the script, which can take seconds on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const script = join(repoRoot, "scripts/check-derived-data.sh");
