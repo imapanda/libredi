@@ -387,6 +387,7 @@ back. Each minute and for each environment, the worker looks for what needs a pe
 | --- | --- | --- |
 | 313 messages to tell of | 30,512 | 3,476 |
 | 36 of them, without the failures | not measured | 595 |
+| the console's list, while 65,000 messages wait for an acknowledgement | 655,079 | 54,926 |
 
 Before, it read every message of these days, and the last move of each one sent: it cost more the more
 traffic, whatever was wrong. Now it starts from the rows that wait: the failed messages, those in

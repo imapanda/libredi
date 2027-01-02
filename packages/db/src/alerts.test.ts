@@ -54,6 +54,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the messages that alert", () => {
           WHERE key = 'production' RETURNING id
         ) SELECT api.record_transition(max(id::text)::uuid, 'received', 'parsed', 'worker') FROM stuck`,
     );
+    // As autovacuum keeps them.
+    await pool.query("ANALYZE");
   }, 120_000);
   afterAll(async () => {
     await pool?.end();
@@ -158,7 +160,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the messages that alert", () => {
     on.query(
       `INSERT INTO api.interchanges (message_id, position, environment_id, direction, sender_id,
           recipient_id, control_reference, acknowledgement_requested)
-        SELECT id, $2, environment_id, direction, 'A', 'B', 'R' || $2, $3
+        SELECT id, $2::integer, environment_id, direction, 'A', 'B', right(id::text, 10) || $2::integer, $3
           FROM api.messages WHERE id = $1`,
       [id, position, requested],
     );
