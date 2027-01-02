@@ -148,7 +148,7 @@ exit "\${STUB_STATUS:-0}"
       expect(readFileSync(file, "utf8")).toBe("# check 3_of_30_read\nmetric 1\n");
       expect(statSync(file).mode & 0o777).toBe(0o644);
       const passed = readFileSync(called, "utf8").trimEnd().split("\n");
-      expect(passed.slice(-5)).toEqual(["dist/check-archive.js", "--read", "--part", "3/30"].slice(-5));
+      expect(passed.slice(-4)).toEqual(["dist/check-archive.js", "--read", "--part", "3/30"]);
       expect(passed).toContain("CHECK_ARCHIVE_METRICS=/tmp/check-archive.prom");
 
       // Found wrong: told all the same. And a quick check has a file of its own.
@@ -175,7 +175,16 @@ exit "\${STUB_STATUS:-0}"
     rmSync(join(install, ".env"));
     const { status, stdout } = check(["--help"]);
     expect(status).toBe(0);
-    for (const option of ["read", "rate", "part", "after", "orphans", "database", "json", "metrics"]) {
+    for (const option of [
+      "read",
+      "rate",
+      "part",
+      "after",
+      "orphans",
+      "database",
+      "json",
+      "metrics",
+    ]) {
       expect(stdout).toContain(`\n  --${option} `);
     }
     expect(stdout).toContain("Exit codes: 0,");

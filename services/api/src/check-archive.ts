@@ -174,7 +174,11 @@ export function prometheus(
   const [k, n] = part.split("/");
   const name = [n === "1" ? "" : `${k}_of_${n}`, read ? "read" : ""].filter(Boolean).join("_");
   const labels = `part="${part}",read="${read}"`;
-  const states = { missing: counts.missing, damaged: counts.damaged, unreadable: counts.unreadable };
+  const states = {
+    missing: counts.missing,
+    damaged: counts.damaged,
+    unreadable: counts.unreadable,
+  };
   return [
     `# check ${name}`,
     "# HELP libredi_archive_check_files Files of the archive that scripts/check-archive.sh found wrong, or that nothing refers to, at its last check of each part.",
@@ -230,7 +234,9 @@ export async function run(
   }
   const metrics = env["CHECK_ARCHIVE_METRICS"];
   if (metrics && args.some((arg) => arg.startsWith("--after") || arg.startsWith("--database"))) {
-    err("check-archive: --metrics tells of whole parts of the archive in use: not with --after or --database.");
+    err(
+      "check-archive: --metrics tells of whole parts of the archive in use: not with --after or --database.",
+    );
     return 2;
   }
   const found = { missing: 0, damaged: 0, unreadable: 0, orphans: 0 };
