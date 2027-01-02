@@ -24,6 +24,7 @@ export type AuditAction =
   | "token.rotate"
   | "partner.create"
   | "partner.update"
+  | "partner.numbering"
   | "endpoint.create"
   | "endpoint.update"
   | "endpoint.test"
@@ -298,6 +299,8 @@ export interface Components {
     PartnerList: PartnerList;
     NewPartner: NewPartner;
     PartnerUpdate: PartnerUpdate;
+    InterchangeNumbering: InterchangeNumbering;
+    NewInterchangeNumbering: NewInterchangeNumbering;
     EndpointKind: EndpointKind;
     Endpoint: Endpoint;
     EndpointList: EndpointList;
@@ -523,6 +526,47 @@ export interface PartnerUpdate {
    * @maxItems 50
    */
   identifiers?: PartnerIdentifier[];
+}
+export interface InterchangeNumbering {
+  /**
+   * Written before the number.
+   */
+  prefix: string;
+  /**
+   * The digits of the number, padded with zeros; 0 for a number as it is.
+   */
+  width: number;
+  /**
+   * The number of the next interchange.
+   */
+  next: number;
+  /**
+   * The next reference as it will be written, such as `IC004712`. Null when the next number
+   * does not fit: no interchange leaves for this partner until it has more digits.
+   *
+   */
+  nextReference: string | null;
+  /**
+   * `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+   * `set`: an administrator set it, and no interchange was numbered since. `used`:
+   * interchanges were numbered, or the counter was written in the database by hand or by a
+   * restore, and the next number only goes forward.
+   *
+   */
+  state: "unset" | "set" | "used";
+}
+export interface NewInterchangeNumbering {
+  /**
+   * At most 14 characters with the number.
+   */
+  prefix: string;
+  width: number;
+  /**
+   * The number of the next interchange; the one it has when this is left out. Needed while the
+   * state is `unset`.
+   *
+   */
+  next?: number;
 }
 export interface Endpoint {
   id: string;

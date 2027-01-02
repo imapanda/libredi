@@ -151,6 +151,13 @@ own.
   reads flow folders: `LIBREDI_FLOW_FOLDERS` or `LIBREDI_FLOWS_DIR` left in `.env` is a note,
   their flows to import first ([upgrades](upgrades.md#flows-from-files-to-the-database-452)).
   The command counts the flows enabled in production: none is a problem.
+- **The numbers of the interchanges**: a partner that received interchanges from another EDI
+  provider refuses a number that it has already. Set its next number in production before the first
+  interchange leaves, after the provider's last one ([numbers of the
+  interchanges](console.md#numbers-of-the-interchanges)): a box to tick, as only you know what the
+  provider sent. The command names the partners of production that nobody set a number for, whose
+  first interchange would be number 1, as notes: set 1 for one that received none. A partner whose
+  next number no longer fits is a problem: nothing leaves for it.
 - **The intake of the connectors**: `intake.environment` of `config/connectors/connectors.json`
   must be `production`, or the partners' files are recorded in test, and never reach the ERP.
 - **Tokens** ([API tokens](operations.md#api-tokens)): one that expires within 30 days is a note

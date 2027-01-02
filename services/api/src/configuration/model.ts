@@ -49,6 +49,35 @@ export interface Partner {
   readonly updatedAt: Date;
 }
 
+/** How the references (UNB 0020) of the interchanges to a partner are written, and the next one. */
+export interface InterchangeNumbering {
+  /** Before the number: capital letters and digits. */
+  readonly prefix: string;
+  /** The digits of the number, padded with zeros; 0 for a number as it is. */
+  readonly width: number;
+  readonly next: number;
+  /**
+   * `unset`: nobody set it and no interchange left, the first will be 1. `set`: an administrator set
+   * it, and no number was given since. `used`: numbers were given, and only go forward.
+   */
+  readonly state: "unset" | "set" | "used";
+}
+
+/** The longest reference of an interchange: an..14 (ISO 9735). */
+const REFERENCE_LENGTH = 14;
+
+/** The reference of the next interchange; null when it does not fit, and none can leave. */
+export function nextReference({
+  prefix,
+  width,
+  next,
+}: Pick<InterchangeNumbering, "prefix" | "width" | "next">): string | null {
+  const digits = String(next);
+  if (width > 0 && digits.length > width) return null;
+  const reference = prefix + digits.padStart(width, "0");
+  return reference.length > REFERENCE_LENGTH ? null : reference;
+}
+
 export type EndpointKind =
   | "sftp-folder"
   | "sftp-remote"

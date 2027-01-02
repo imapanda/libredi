@@ -79,6 +79,7 @@ const (
 	AuditActionMessageRefused       AuditAction = "message.refused"
 	AuditActionMessageReplay        AuditAction = "message.replay"
 	AuditActionPartnerCreate        AuditAction = "partner.create"
+	AuditActionPartnerNumbering     AuditAction = "partner.numbering"
 	AuditActionPartnerUpdate        AuditAction = "partner.update"
 	AuditActionSampleValidate       AuditAction = "sample.validate"
 	AuditActionSpecificationDelete  AuditAction = "specification.delete"
@@ -131,6 +132,8 @@ func (e AuditAction) Valid() bool {
 	case AuditActionMessageReplay:
 		return true
 	case AuditActionPartnerCreate:
+		return true
+	case AuditActionPartnerNumbering:
 		return true
 	case AuditActionPartnerUpdate:
 		return true
@@ -399,6 +402,27 @@ const (
 func (e HealthStatus) Valid() bool {
 	switch e {
 	case HealthStatusOk:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for InterchangeNumberingState.
+const (
+	InterchangeNumberingStateSet   InterchangeNumberingState = "set"
+	InterchangeNumberingStateUnset InterchangeNumberingState = "unset"
+	InterchangeNumberingStateUsed  InterchangeNumberingState = "used"
+)
+
+// Valid indicates whether the value is a known member of the InterchangeNumberingState enum.
+func (e InterchangeNumberingState) Valid() bool {
+	switch e {
+	case InterchangeNumberingStateSet:
+		return true
+	case InterchangeNumberingStateUnset:
+		return true
+	case InterchangeNumberingStateUsed:
 		return true
 	default:
 		return false
@@ -1376,6 +1400,34 @@ type Health struct {
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
 
+// InterchangeNumbering defines model for InterchangeNumbering.
+type InterchangeNumbering struct {
+	// Next The number of the next interchange.
+	Next int `json:"next"`
+
+	// NextReference The next reference as it will be written, such as `IC004712`. Null when the next number
+	// does not fit: no interchange leaves for this partner until it has more digits.
+	NextReference *string `json:"nextReference"`
+
+	// Prefix Written before the number.
+	Prefix string `json:"prefix"`
+
+	// State `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+	// `set`: an administrator set it, and no interchange was numbered since. `used`:
+	// interchanges were numbered, or the counter was written in the database by hand or by a
+	// restore, and the next number only goes forward.
+	State InterchangeNumberingState `json:"state"`
+
+	// Width The digits of the number, padded with zeros; 0 for a number as it is.
+	Width int `json:"width"`
+}
+
+// InterchangeNumberingState `unset`: nobody set it and no interchange was numbered, so the first one will be 1.
+// `set`: an administrator set it, and no interchange was numbered since. `used`:
+// interchanges were numbered, or the counter was written in the database by hand or by a
+// restore, and the next number only goes forward.
+type InterchangeNumberingState string
+
 // Mapping defines model for Mapping.
 type Mapping struct {
 	CreatedAt     time.Time `json:"createdAt"`
@@ -1788,6 +1840,17 @@ type NewFlowSyntax string
 
 // NewFlowValidation defines model for NewFlow.Validation.
 type NewFlowValidation string
+
+// NewInterchangeNumbering defines model for NewInterchangeNumbering.
+type NewInterchangeNumbering struct {
+	// Next The number of the next interchange; the one it has when this is left out. Needed while the
+	// state is `unset`.
+	Next *int `json:"next,omitempty"`
+
+	// Prefix At most 14 characters with the number.
+	Prefix string `json:"prefix"`
+	Width  int    `json:"width"`
+}
 
 // NewMapping defines model for NewMapping.
 type NewMapping struct {
