@@ -1,0 +1,75 @@
+# Point-in-time recovery (docs/point-in-time-recovery.md): scripts/test-pitr.sh, on a real PostgreSQL
+# and an S3-compatible server, on a pull request that changes what it is made of, every week (a new
+# PostgreSQL image or Docker can break it with no change here) and by hand; and every week and by hand
+# the drill on a whole installation, e2e/pitr-drill.sh, which builds its images and runs for fifteen
+# minutes. See docs/ci-cd.md.
+name: Point-in-time recovery
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/pitr.yml"
+      - "compose.pitr.yaml"
+      - "compose.yaml"
+      - "infra/postgres/**"
+      - "scripts/pitr-*.sh"
+      - "scripts/test-pitr.sh"
+      - "scripts/init-env.sh"
+      # What scripts/pitr-carry.sh copies, and the functions its test calls.
+      - "packages/db/migrations/**"
+  schedule:
+    - cron: "17 4 * * 0"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pitr:
+    name: Point-in-time recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lose data in every way, and recover exactly the rows of each time
+        run: scripts/test-pitr.sh
+
+  drill:
+    name: Recovery drill on an installation
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Undo a mistake, then lose the machine while orders arrive
+        run: |
+          set -o pipefail
+          e2e/pitr-drill.sh 2>&1 | tee drill.log
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "## Recovery drill"
+            echo
+            echo '```text'
+            sed -n '/^OK: point-in-time recovery drill/,$p' drill.log
+            grep '^FAILED' drill.log || true
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"

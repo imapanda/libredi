@@ -61,6 +61,7 @@ const GUIDE_ORDER = [
   "health-dashboards",
   "monitoring",
   "backup",
+  "point-in-time-recovery",
   "disaster-recovery",
   "upgrades",
   "release-checklist",

@@ -28,6 +28,7 @@
 | [Monitoring and alerts](monitoring.md) | Prometheus, Alertmanager and node_exporter on the machine (`compose.monitoring.yaml`): the receivers, the dead man's switch, what tells you what |
 | [Upgrades and migrations](upgrades.md) | Policy: versions, supported upgrade paths, how to run an upgrade, and the rules changes follow (database migrations, contracts, configuration) |
 | [Backup and restore](backup.md) | Back up and restore the database of the stack and the archive, with the checks the scripts make |
+| [Point-in-time recovery](point-in-time-recovery.md) | Optional: lose a minute instead of a day. Archive the log of PostgreSQL, and recover to any second |
 | [Disaster recovery](disaster-recovery.md) | The machine is lost: what to keep off it, the steps on a new one, what is lost, and the timed drill |
 | [Development](development.md) | Build, test and run the repository: tooling, monorepo layout, images, Compose |
 | [CI/CD](ci-cd.md) | What the CI checks on every pull request, the required checks, how images and releases are published, and the protection of `main` |

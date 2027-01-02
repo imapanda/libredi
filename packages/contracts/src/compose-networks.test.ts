@@ -81,6 +81,9 @@ const OVERLAYS: Readonly<Record<string, Topology>> = {
   "compose.as2.yaml": WITH_AS2,
   "compose.images.yaml": STACK,
   "compose.monitoring.yaml": MONITORED,
+  // The log of PostgreSQL goes to a folder of the machine, and from there to a bucket by a script of
+  // the machine: the database gains no network.
+  "compose.pitr.yaml": STACK,
   "compose.shadow.yaml": SHADOW,
 };
 

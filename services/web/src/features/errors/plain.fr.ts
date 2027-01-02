@@ -1,6 +1,7 @@
 /** The words of the worker's own codes, in French (WORKER_TITLES of plain.ts). */
 export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
   PROCESSING_STOPPED: "Traitement arrêté : le worker a abandonné après ses nouvelles tentatives",
+  RECOVERED: "De retour après une restauration de la base : vérifiez s’il a été livré",
   ERP_FILE_NOT_WRITTEN: "Le fichier de l’ERP ne peut pas être écrit à partir de ce message",
   EINVOICE_NOT_WRITTEN:
     "La facture électronique n’est pas écrite\u00A0: il manque des données, ou des montants ne concordent pas",

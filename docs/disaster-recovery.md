@@ -100,6 +100,9 @@ address, and nothing reaches a database that is not restored yet.
    rm /dev/shm/libredi-backup.key
    ```
 
+   Where [point-in-time recovery](point-in-time-recovery.md#a-lost-machine) was on, go on from the
+   backup to the last minutes now, before anything starts.
+
 5. **Review the numbering before starting.** `restore.sh` names any counter that the advance put
    past its width (widen it, or it refuses to number), and the partners that send interchanges
    but had no counter at the backup. A partner without a counter of a kind (the list below, with
@@ -155,8 +158,9 @@ Everything that happened after the last backup that reached another machine:
   backup left them, so the rows written after it are numbered again, differently. The messages
   keep their ids, which are not numbers counted by the database.
 
-A backup every night loses up to a day. Backing up more often, or point-in-time recovery of
-PostgreSQL, loses less ([backup](backup.md#not-yet)).
+A backup every night loses up to a day. With [point-in-time recovery](point-in-time-recovery.md)
+copied to a bucket, what is lost is the last two minutes
+([a lost machine](point-in-time-recovery.md#a-lost-machine)).
 
 ## The drill
 
@@ -164,7 +168,7 @@ PostgreSQL, loses less ([backup](backup.md#not-yet)).
 machines:
 
 ```bash
-flock /home/ubuntu/.cache/libredi/heavy.lock e2e/disaster-drill.sh --messages 20000
+e2e/disaster-drill.sh --messages 20000
 ```
 
 1. `install.sh` installs the old machine from the checkout, with the SFTP gateway.

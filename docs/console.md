@@ -193,8 +193,10 @@ Everyone sees it; a token sees only the messages of its environments (#122).
   worker gave up after its retries) says so, and is sent back this way once the cause is fixed.
   Operators replay in test; in production, admins of production, with promoted versions only.
   Replaying a delivered message, or one whose replay went through, delivers its file again, which
-  the panel asks to confirm and the api requires (`deliverAgain`). The original keeps its state and
-  history, and the replay is in the audit log.
+  the panel asks to confirm and the api requires (`deliverAgain`). After a
+  [recovery of the database](point-in-time-recovery.md#what-a-recovery-keeps), a message that had been
+  deleted is back as `RECOVERED`: look whether it was delivered before you replay it. The original
+  keeps its state and history, and the replay is in the audit log.
 
 Four tabs follow; the arrow keys, Home and End move between them.
 
