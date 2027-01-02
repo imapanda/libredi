@@ -37,6 +37,7 @@ import { type Delivery, type Job, PermanentError, type SqlClient, sendJob } from
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
+import { documentsOfErpFile, whichDocument } from "./canonical.ts";
 import { advance, inParallel, places } from "./in-parallel.ts";
 import {
   DELIVER_QUEUE,
@@ -218,14 +219,16 @@ const AFTER_FAILURE_SECONDS = 5;
 /** Seconds before a job that found no room for its file comes back. */
 const WITHOUT_ROOM_SECONDS = 10;
 
-/** A mapping that fails on a document, with its name. */
+/** A mapping that fails on a document: its name, and the hash of the document. */
 class DocumentNotMapped extends Error {
   readonly mapping: string;
+  readonly document: string;
   readonly reason: MappingFailed;
 
-  constructor(mapping: string, reason: MappingFailed) {
+  constructor(mapping: string, document: string, reason: MappingFailed) {
     super(reason.message);
     this.mapping = mapping;
+    this.document = document;
     this.reason = reason;
   }
 }
@@ -688,9 +691,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       flow.format.files.length === 1
         ? (flow.format.files[0]?.name as string)
         : (message.fileName ?? flow.format.files[0]?.name ?? "file");
-    let documents: unknown[];
+    let read: unknown[];
     try {
-      documents =
+      read =
         flow.format.format === "csv"
           ? readCsv(flow.format, { [name]: bytes })
           : readFixedWidth(flow.format, { [name]: bytes });
@@ -706,28 +709,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, message.id, "received", "parsed", { component });
-    if (documents.length === 0) {
+    if (read.length === 0) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
       });
       return;
     }
-    if (documents.length > mostMessages) {
+    if (read.length > mostMessages) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: {
           code: "TOO_MANY_DOCUMENTS",
-          message: `The ERP file holds ${documents.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
+          message: `The ERP file holds ${read.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
         },
       });
       return;
     }
+    const { documents, error } = documentsOfErpFile(flow, read);
     const records = await inParallel(documents, WRITES_AT_ONCE, async (document) => {
       const canonical = json(document);
       return { sha256: await archive.put(canonical), size: canonical.length };
     });
+    // Recorded whatever the check says: the console shows the document at fault.
     await store.setDocuments(client, message.id, "canonical", records);
+    if (error !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error });
+      return;
+    }
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
     await next(client, job, "message.map", { documents: archived }, archived.length);
@@ -1191,7 +1200,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
         current = await calling(() => translator.runMapping(mapping, input, signal), signal);
       } catch (error) {
         if (!(error instanceof MappingFailed)) throw error;
-        throw new DocumentNotMapped(mapping.name, error);
+        throw new DocumentNotMapped(mapping.name, document, error);
       }
     }
     return current;
@@ -1230,13 +1239,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return mapDocument(flow, document, signal);
       }
     };
-    const notMapped = async ({ mapping, reason }: DocumentNotMapped): Promise<void> => {
+    const notMapped = async (failed: DocumentNotMapped): Promise<void> => {
+      const { mapping, document, reason } = failed;
       const field = reason.field === null ? "" : ` in ${reason.field}`;
+      // Its place among those of the whole file, whichever job of the message maps it.
+      const which = whichDocument(documents.indexOf(document), documents.length);
       await moved(client, message.id, "validated", "failed", {
         component,
         error: {
           code: reason.code,
-          message: `The mapping "${mapping}" failed${field}: ${reason.message}`.slice(0, 2000),
+          message: `The mapping "${mapping}" failed${which}${field}: ${reason.message}`.slice(
+            0,
+            2000,
+          ),
         },
       });
     };

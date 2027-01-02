@@ -81,7 +81,13 @@ beforeAll(async () => {
         JSON.stringify(
           failing
             ? { code: "FIELD_FAILED", field: "lines", detail: "The expression failed." }
-            : { output: { sha256: "0".repeat(64), size: 2 } },
+            : {
+                output: { sha256: "0".repeat(64), size: 2 },
+                // A translator that checks says so; "e" is one of an earlier release (#638).
+                ...(body.input.sha256 === "e".repeat(64)
+                  ? {}
+                  : { canonical: { documentType: "invoice", schemaVersion: 1 } }),
+              },
         ),
       );
     });
@@ -127,6 +133,37 @@ describe("the translator over HTTP", () => {
       { mapping: document, input: { sha256: "b".repeat(64) } },
     ]);
     expect(written).toBe(1);
+  });
+
+  describe("for a mapping that gives a canonical document (#638)", () => {
+    const giving = (documentType: string, direction = "inbound") =>
+      ({
+        ...document,
+        flow: { direction, canonical: { documentType, schemaVersion: 1 } },
+      }) as unknown as Mapping;
+    const answer = (mapping: Mapping, input: string) =>
+      new HttpTranslator(url).runMapping(mapping, input.repeat(64));
+
+    it("takes an answer that says it was checked", async () => {
+      await expect(answer(giving("invoice"), "a")).resolves.toBe("0".repeat(64));
+    });
+
+    it("tries again, and never goes on, when the answer does not say so", async () => {
+      for (const [mapping, input] of [
+        [giving("invoice"), "e"],
+        [giving("order"), "a"],
+      ] as const) {
+        const error = await answer(mapping, input).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(PermanentError);
+        expect(error).not.toBeInstanceOf(MappingFailed);
+        expect((error as Error).message).toContain("did not check the canonical document");
+      }
+    });
+
+    it("asks nothing of a mapping that gives something else", async () => {
+      await expect(answer(giving("invoice", "outbound"), "e")).resolves.toBe("0".repeat(64));
+    });
   });
 
   it("says that a mapping failed on a document, which no retry would change", async () => {

@@ -11,8 +11,26 @@ const example = fileURLToPath(
 );
 const TOKEN = "libredi_0000000000000001_fictitious-token-for-the-tests-only-xxxx";
 
+/** A document whose file the instance keeps damaged. */
+const NOT_JSON = Symbol("not JSON");
+
+/** A message of the instance: its flow, and its documents, kept or not. */
+interface Message {
+  readonly id: string;
+  readonly environment?: string;
+  readonly state?: string;
+  /** The flow that mapped it: null for an acknowledgement, which no mapping reads. */
+  readonly flow: string | null;
+  /** Retention removed it between the list and its history. */
+  readonly gone?: true;
+  readonly documents: readonly { edifact?: unknown; canonical?: unknown; gone?: true }[];
+}
+
 /** The flows of an environment: the chain of mapping versions of each, as `"1.2"`. */
-type Flows = Record<string, { enabled?: boolean; runs: string[] }[]>;
+type Flows = Record<
+  string,
+  { enabled?: boolean; direction?: "inbound" | "outbound"; runs: string[] }[]
+>;
 
 /**
  * An instance's api that stores mappings, their versions as given by mapping id. Its flows run
@@ -26,6 +44,7 @@ async function instance(
       runs: list.flatMap((v, i) => (v.status === "promoted" ? [`${id}.${i + 1}`] : [])),
     })),
   },
+  messages: Message[] = [],
 ) {
   const calls: string[] = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -51,16 +70,19 @@ async function instance(
     const environment = /^\/api\/environments\/([^/]+)\/flows$/.exec(url.pathname)?.[1];
     if (environment !== undefined) {
       return json(200, {
-        items: (flows[environment] ?? []).map(({ enabled = true, runs }, i) => ({
-          id: `${environment}-${i}`,
-          environment,
-          name: `Flow ${i}`,
-          enabled,
-          mappings: runs.map((run) => {
-            const [mappingId, version] = run.split(".");
-            return { mappingId, version: Number(version) };
+        items: (flows[environment] ?? []).map(
+          ({ enabled = true, direction = "outbound", runs }, i) => ({
+            id: `${environment}-${i}`,
+            environment,
+            name: `Flow ${i}`,
+            enabled,
+            direction,
+            mappings: runs.map((run) => {
+              const [mappingId, version] = run.split(".");
+              return { mappingId, version: Number(version) };
+            }),
           }),
-        })),
+        ),
       });
     }
     if (url.pathname === "/api/mappings") {
@@ -85,6 +107,42 @@ async function instance(
           promotedAt: v.status === "promoted" ? "2030-10-15T09:00:00Z" : null,
         })),
       });
+    }
+    if (url.pathname === "/api/messages") {
+      const [environment, state] = ["environment", "state"].map((n) => url.searchParams.get(n));
+      const items = messages
+        .filter((m) => m.state === "moving" || (m.environment ?? "production") === environment)
+        .filter((m) => m.state === "moving" || (m.state ?? "delivered") === state)
+        .map(({ id }) => ({ id }))
+        .slice(0, Number(url.searchParams.get("limit")));
+      return json(200, { items, nextCursor: null });
+    }
+    const [, message, what, sha256] =
+      /^\/api\/messages\/([^/]+)\/(history|files)\/?(.*)$/.exec(url.pathname) ?? [];
+    const found = messages.find((m) => m.id === message);
+    const shaOf = (position: number, form: string) =>
+      `${position}${form === "edifact" ? "e" : "c"}`.padEnd(64, "0");
+    if (found !== undefined && what === "history" && !found.gone) {
+      const form = (position: number, name: "edifact" | "canonical", value: unknown) =>
+        value === undefined ? null : { sha256: shaOf(position, name), size: 1 };
+      return json(200, {
+        processedWith: found.flow && { flow: { id: found.flow, name: "A flow" }, mappings: [] },
+        documents: found.documents.map((document, i) => ({
+          position: i + 1,
+          edifact: form(i + 1, "edifact", document.edifact),
+          canonical: form(i + 1, "canonical", document.canonical),
+        })),
+      });
+    }
+    for (const [i, document] of (found?.documents ?? []).entries()) {
+      for (const name of ["edifact", "canonical"] as const) {
+        if (sha256 === shaOf(i + 1, name) && document.gone === undefined) {
+          const value = document[name];
+          return new Response(value === NOT_JSON ? "{" : JSON.stringify(value), {
+            headers: { "content-type": "application/octet-stream" },
+          });
+        }
+      }
     }
     return json(404, { type: "about:blank", title: "Not Found", status: 404 });
   }) as typeof globalThis.fetch;
@@ -142,6 +200,8 @@ describe("libredi recheck", () => {
       "/api/mappings",
       "/api/mappings/1/versions",
       "/api/mappings/2/versions",
+      "/api/environments",
+      ...Array.from({ length: 6 }, () => "/api/messages"),
     ]);
   });
 
@@ -293,7 +353,7 @@ describe("libredi recheck", () => {
       "the output is the one expected (1 fixture), but this release refuses 1 as a fixture",
     );
     expect(ran.out).toMatch(
-      /FIXTURE_INVALID: input must NOT have additional properties \(colour\)/,
+      /FIXTURE_INVALID: input\.colour: it is not a property a canonical order has there/,
     );
   });
 
@@ -319,5 +379,240 @@ describe("libredi recheck", () => {
     expect(withoutTrailingSlashes(many)).toBe(many);
     expect(withoutTrailingSlashes(`${many}${"/".repeat(200_000)}`)).toBe(many);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  describe("the messages mapped lately (#638)", () => {
+    const folder = new URL("../../../examples/flows/", import.meta.url);
+    const mappingOf = async (path: string) =>
+      parse(await readFile(new URL(path, folder), "utf8")) as {
+        fixtures: { input: Record<string, unknown> }[];
+      };
+    /**
+     * The recheck of an instance whose mappings each have one version, retired, then one that the
+     * flow `production-0` runs, in the order given, or the flows given.
+     */
+    const recheckMessages = async (
+      direction: "inbound" | "outbound",
+      messages: Message[],
+      documents: Record<string, unknown>,
+      { args = [], flows }: { args?: string[]; flows?: Flows } = {},
+    ) => {
+      const versions = Object.fromEntries(
+        Object.entries(documents).map(([id, document]) => [
+          id,
+          [
+            { status: "retired", document },
+            { status: "promoted", document },
+          ],
+        ]),
+      );
+      const runs = Object.keys(documents).map((id) => `${id}.2`);
+      const { fetch, calls } = await instance(
+        versions,
+        flows ?? { test: [], production: [{ direction, runs }] },
+        messages,
+      );
+      const ran = await cli(["recheck", "--api", "https://edi.example.test/api", ...args], {
+        env: { LIBREDI_API_TOKEN: TOKEN },
+        fetch,
+      });
+      return { ...ran, calls };
+    };
+    const flow = "production-0";
+    const order = async () => {
+      const mapping = await mappingOf("orders-to-csv/orders.mapping.yaml");
+      return { mapping, tree: mapping.fixtures[0]?.input as Record<string, unknown> };
+    };
+
+    it("finds the message whose canonical document this release refuses, which no fixture shows", async () => {
+      const invoices = await mappingOf("csv-to-invoic/customer-invoice.mapping.yaml");
+      const partner = await mappingOf("csv-to-invoic/invoic.mapping.yaml");
+      const good = invoices.fixtures[0]?.input as Record<string, Record<string, unknown>>;
+      const late = { ...good, header: { ...good["header"], invoiceDate: "30/10/2030" } };
+      const ran = await recheckMessages(
+        "outbound",
+        [
+          { id: "aaaa", flow, documents: [{ canonical: good }, { canonical: late }] },
+          { id: "bbbb", flow, state: "acknowledged", documents: [{ canonical: good }] },
+        ],
+        { "1": invoices, "2": partner },
+      );
+      expect(ran.status).toBe(1);
+      expect(ran.out).toContain("Result: the 2 versions that enabled flows run pass");
+      expect(ran.out).toContain("Messages: 3 documents of 2 messages mapped lately");
+      expect(ran.out).toMatch(
+        /\nFAIL message aaaa \(production, flow Flow 0\), document 2: CANONICAL_INVALID in issueDate: it is "30\/10\/2030", and must be a date/,
+      );
+      expect(ran.out).not.toContain("FAIL message bbbb");
+      expect(ran.out).toContain("Result: 1 message mapped lately would fail on this release");
+    });
+
+    it("runs an inbound message from the tree of its EDIFACT file, in every environment", async () => {
+      const { mapping, tree } = await order();
+      const flows: Flows = { test: [{ direction: "inbound", runs: ["1.2"] }], production: [] };
+      const message: Message = {
+        id: "cccc",
+        environment: "test",
+        state: "mapped",
+        flow: "test-0",
+        documents: [{ edifact: tree, canonical: { not: "read" } }],
+      };
+      const ran = await recheckMessages("inbound", [message], { "1": mapping }, { flows });
+      expect([ran.status, ran.err]).toEqual([0, ""]);
+      expect(ran.out).toContain("Messages: 1 documents of 1 messages mapped lately");
+      expect(ran.out).not.toContain("Not seen in these messages");
+      expect(ran.out).not.toContain("Warning");
+      // A mapping that fails on the document, on this engine, is found too.
+      const { BGM: _, ...damaged } = tree;
+      const failed = await recheckMessages(
+        "inbound",
+        [{ ...message, documents: [{ edifact: damaged }] }],
+        { "1": mapping },
+        { flows },
+      );
+      expect(failed.status).toBe(1);
+      expect(failed.out).toMatch(
+        /FAIL message cccc \(test, flow Flow 0\), document 1: [A-Z_]+ in /,
+      );
+    });
+
+    it("reads a canonical document that an ERP file gave without its type", async () => {
+      const ordrsp = await mappingOf("csv-to-ordrsp/ordrsp.mapping.yaml");
+      const { documentType: _, schemaVersion: __, ...read } = ordrsp.fixtures[0]?.input ?? {};
+      const ran = await recheckMessages(
+        "outbound",
+        [
+          { id: "dddd", flow, documents: [{ canonical: read }] },
+          { id: "eeee", flow, documents: [{ canonical: { ...read, responseStatus: "maybe" } }] },
+        ],
+        { "1": ordrsp },
+      );
+      expect(ran.out).not.toContain("FAIL message dddd");
+      expect(ran.out).toMatch(
+        /FAIL message eeee \(.+\), document 1: CANONICAL_INVALID in responseStatus/,
+      );
+    });
+
+    it("says what it left out, and that it checked no message", async () => {
+      const { mapping, tree } = await order();
+      const input = { edifact: tree };
+      const flows: Flows = {
+        production: [
+          { direction: "inbound", runs: ["1.2"] },
+          { direction: "inbound", runs: ["1.2"], enabled: false },
+        ],
+      };
+      const ran = await recheckMessages(
+        "inbound",
+        [
+          { id: "ffff", flow: "production-1", documents: [input] },
+          { id: "gggg", flow, documents: [{ ...input, gone: true }, { canonical: {} }] },
+          { id: "hhhh", flow, documents: [input], gone: true },
+        ],
+        { "1": mapping },
+        { flows },
+      );
+      expect([ran.status, ran.err]).toEqual([0, ""]);
+      expect(ran.out).toContain("Messages: 0 documents of 1 messages");
+      expect(ran.out).toContain(
+        "Left out: 1 messages whose flow is disabled, gone, or runs a draft.",
+      );
+      expect(ran.out).toContain(
+        "Left out: 3 documents or messages that the instance no longer keeps.",
+      );
+      expect(ran.out).toContain("Warning: no message could be checked");
+    });
+
+    it("runs a message through what its flow runs now, and names the flows it saw none of", async () => {
+      // Mapped by version 1 at the time: the flow runs 2 since, which takes what 1 refused.
+      const { mapping, tree } = await order();
+      const flows: Flows = {
+        production: [
+          { direction: "inbound", runs: ["1.2"] },
+          { direction: "inbound", runs: ["1.2"] },
+        ],
+      };
+      const ran = await recheckMessages(
+        "inbound",
+        [{ id: "iiii", flow, documents: [{ edifact: tree }] }],
+        { "1": mapping },
+        { flows },
+      );
+      expect(ran.status).toBe(0);
+      expect(ran.out).toContain("Messages: 1 documents of 1 messages");
+      expect(ran.out).toContain(
+        "Not seen in these messages: flow production-1 (production, Flow 1), checked on its fixtures only.",
+      );
+    });
+
+    it("counts a message that moves between two lists once, and reads 100 of its documents", async () => {
+      const { mapping, tree } = await order();
+      const documents = Array.from({ length: 103 }, () => ({ edifact: tree }));
+      // In the three lists of the two environments, which the instance of this test answers alike.
+      const ran = await recheckMessages(
+        "inbound",
+        [{ id: "jjjj", state: "moving", flow, documents }],
+        { "1": mapping },
+        { args: ["--timeout", "20000"] },
+      );
+      expect(ran.out).toContain("Messages: 100 documents of 1 messages");
+      expect(ran.out).toContain("Left out: 3 documents beyond the first 100 of their message.");
+    });
+
+    it("gives the acknowledgements no place among the messages it checks (audit)", async () => {
+      const { mapping, tree } = await order();
+      const contrls = ["c1", "c2", "c3"].map((id): Message => ({ id, flow: null, documents: [] }));
+      const mapped = ["m1", "m2", "m3"].map(
+        (id): Message => ({ id, flow, documents: [{ edifact: tree }] }),
+      );
+      const ran = await recheckMessages(
+        "inbound",
+        [...contrls, ...mapped],
+        { "1": mapping },
+        { args: ["--messages", "2"] },
+      );
+      expect(ran.status).toBe(0);
+      expect(ran.out).toContain("Messages: 2 documents of 2 messages");
+      expect(ran.out).not.toContain("Left out");
+      expect(ran.calls).not.toContain("/api/messages/m3/history");
+    });
+
+    it("names the message whose file is damaged, and the flow whose chain gives no canonical document", async () => {
+      const ordrsp = await mappingOf("csv-to-ordrsp/ordrsp.mapping.yaml");
+      const flows: Flows = {
+        production: [{ runs: ["1.2"] }, { direction: "inbound", runs: ["1.2"] }],
+      };
+      const ran = await recheckMessages(
+        "outbound",
+        [
+          { id: "kkkk", flow, documents: [{ canonical: NOT_JSON }] },
+          { id: "llll", flow: "production-1", documents: [{ edifact: {} }] },
+        ],
+        { "1": ordrsp },
+        { flows },
+      );
+      expect(ran.status).toBe(1);
+      expect(ran.out).toMatch(
+        /FAIL message kkkk \(.+\), document 1: the document the instance keeps is not JSON/,
+      );
+      expect(ran.out).toMatch(
+        /FAIL message llll \(production, flow Flow 1\): FLOW_NOT_CONFIGURED: mapping ".+" is outbound, and number 1 of an inbound flow gives the canonical document/,
+      );
+      expect(ran.out).toContain("Result: 2 messages mapped lately would fail");
+    });
+
+    it("leaves the messages alone with --messages 0, and takes at most a page", async () => {
+      const { mapping } = await order();
+      const only = (...args: string[]) =>
+        recheckMessages("inbound", [], { "1": mapping }, { args });
+      const ran = await only("--messages", "0");
+      expect(ran.status).toBe(0);
+      expect(ran.out).not.toContain("Messages:");
+      expect(ran.out).toContain("Warning: no message was checked (--messages 0)");
+      expect(ran.calls).not.toContain("/api/messages");
+      for (const wrong of ["101", "-1", "ten", "1.5", "007"]) {
+        expect([wrong, (await only(`--messages=${wrong}`)).status]).toEqual([wrong, 2]);
+      }
+    });
   });
 });

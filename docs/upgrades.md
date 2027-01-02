@@ -129,6 +129,17 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
+- **Canonical documents** (#638): a message whose canonical document breaks its schema now fails
+  with `CANONICAL_INVALID` instead of going on, for example an invoice without its VAT per rate or a
+  date the ERP writes `25/10/2030`. A mapping that gives such documents today stops working on them
+  after the upgrade, and its fixtures may not show it. `libredi recheck` (step 2 of a git checkout)
+  runs the last messages of the instance through their mappings again and lists those this version
+  would refuse. Correct the mappings it names, promote them, and run it until it passes. There is
+  no setting to keep the former behaviour. A flow whose mappings do not meet on one canonical
+  document (each `flow.direction` and `flow.canonical` in its place, as `libredi flow import`
+  requires) now fails its messages with `FLOW_NOT_CONFIGURED`; the recheck finds those too.
+  In a rolling upgrade, upgrade the translator before the worker: the new worker takes no canonical
+  document from a translator that does not check it, and tries again until it meets one that does.
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that
   ends with a space or a dot, runs no more: the `file-names` check lists them
   ([checks](#checks-before-an-upgrade)). Fix them in test and promote the flow.
@@ -194,8 +205,11 @@ the folder of the stack:
    `mapped`, in `api.transitions`). Every version that an enabled flow runs must pass: one that
    fails would map its messages differently after the upgrade. Fix it in test, promote the flow with
    the new version, and run the check again. The versions that no flow runs any more are listed
-   apart, as warnings: only the replay of an old message runs them. A release that changes the
-   engine is best upgraded all at once, not one service at a time.
+   apart, as warnings: only the replay of an old message runs them. The command then runs the last
+   messages of each environment (50 in each state; `--messages` changes it) through what their flow
+   runs now, up to their canonical document, and lists those this version would refuse, and what it
+   could not check. A release that changes the engine is best upgraded all at once, not one service
+   at a time.
 3. **Build its images**: `docker compose build`. Nothing restarts yet.
 4. **Stop the services that take files, then back up** with the scripts of the new version, which
    run age from its image; PostgreSQL keeps running for the backup. Nothing is received from here

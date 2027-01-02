@@ -52,6 +52,37 @@ SSCC. Everything in them is fictitious.
 - **References** link documents (`order`, `despatchAdvice`, ...); the `api` follows them to
   chain an order, its response, its despatch advice and its invoice.
 
+## Where a document is checked
+
+Every canonical document of every message is checked against its schema **where it is produced**,
+before anything reads it (#638):
+
+| The document is produced by | Checked by |
+| --- | --- |
+| A mapping whose `flow.direction` is `inbound`: a partner's message, or the rows of an ERP file | The process that runs the mapping, of the translator or of a worker without it, before the output is written. The limits of the document hold for its check too |
+| The ERP format, in an outbound flow without an ERP mapping | The worker, as it reads the file. `documentType` and `schemaVersion` may be left out of such a file: the mapping that reads the document names them |
+| Either of them, in `libredi convert` | The command, in the same place |
+| The fixtures of a mapping (`expected` inbound, `input` outbound) | `libredi test`, `libredi recheck` and the promotion of a flow |
+
+They all use one check, [`canonical-check.ts`](../../packages/contracts/src/canonical-check.ts), so
+that a document that promotion accepts is one that production accepts. An invalid document fails
+its message with the code `CANONICAL_INVALID`, and nothing of the file is sent:
+
+```text
+The mapping "ERP customer invoices (CSV) to canonical invoice" failed (document 2 of 2) in
+taxSubtotals: it is missing, and a canonical invoice needs it
+(contracts/canonical/v1/invoice.schema.json, rule required)
+```
+
+The error names the first problem: its place in the document (`lines[2].unitPrice`), the rule of
+the schema that is broken (its JSON Schema keyword) and the schema. There is no setting to turn the
+check off: an instance that could would send the invoices it exists to stop.
+
+It runs for every message, so it is counted: each document is checked once, in the memory it is
+already in, without a copy, and the check stops at the first problem. Nothing is compiled when it
+runs: the validators are code, generated with the types (below), which also works in the process of
+the mappings, where no code may be made from text.
+
 ## Versioning
 
 A document says which schema it follows: `"documentType": "order", "schemaVersion": 1`. The
@@ -72,9 +103,9 @@ schemas of a version live in `contracts/canonical/v<N>/` and their `$id` contain
 
 ## TypeScript types
 
-The types are generated from the schemas into
-[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts) and imported as
-`@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
+The types, and the validators of the check, are generated from the schemas into
+[`packages/contracts`](../../packages/contracts/src/generated/canonical-v1.ts). The types are
+imported as `@libredi/contracts/canonical/v1` (a version 2 will get its own path, so both can coexist):
 
 ```ts
 import type { Order } from "@libredi/contracts/canonical/v1";

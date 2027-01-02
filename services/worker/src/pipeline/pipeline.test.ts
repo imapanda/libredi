@@ -428,15 +428,53 @@ describe("the pipeline of the worker", () => {
     expect(await deliveries()).toEqual([]);
   });
 
-  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
-    // An order whose date the mapping does not find (here, a qualifier that is not in the file): the
-    // CSV format requires ORDER_DATE, and sending the job again would fail the same way.
-    const base = (await ordersFlow()).mappings[0] as unknown as {
+  it("fails a message whose canonical document is not valid, before the next mapping reads it (#638)", async () => {
+    // An order whose date the mapping does not find: here, a qualifier that is not in the file.
+    const [partner] = (await ordersFlow()).mappings as unknown as {
       fields: Record<string, { expression: string }>;
-    };
-    const mapping = structuredClone(base);
+    }[];
+    const mapping = structuredClone(partner) as NonNullable<typeof partner>;
     mapping.fields["issueDate"] = { expression: '(DTM[e1.c1 = "999"].e1.c2)' };
-    flow = await ordersFlow([mapping as unknown as InboundFlow["mappings"][number]]);
+    const next = { name: "ERP rows", version: 1, fields: { rows: { expression: "lines" } } };
+    flow = await ordersFlow([mapping, next] as unknown as InboundFlow["mappings"]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new LocalTranslator(archive);
+    const outcomes = await work(translator);
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done"]);
+    expect(translator.calls).toBe(1);
+    const last = store.transitions.get(id)?.at(-1);
+    expect(last).toMatchObject({
+      from: "validated",
+      to: "failed",
+      error: {
+        code: "CANONICAL_INVALID",
+        message: `The mapping "${flow.mappings[0]?.name}" failed in issueDate: it is missing, and a canonical order needs it (contracts/canonical/v1/order.schema.json, rule required)`,
+      },
+    });
+    expect(await deliveries()).toEqual([]);
+    const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+    expect(letters.rows).toEqual([]);
+  });
+
+  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
+    // An ERP mapping that gives no order date (#638 refuses a canonical order without one): the CSV
+    // format requires ORDER_DATE, and sending the job again would fail the same way.
+    const [partner] = (await ordersFlow()).mappings;
+    const erp = {
+      name: "ERP rows",
+      version: 1,
+      flow: {
+        direction: "outbound",
+        message: { syntax: "csv", type: "orders" },
+        canonical: { documentType: "order", schemaVersion: 1 },
+      },
+      fields: Object.fromEntries(
+        ["documentType", "schemaVersion", "documentNumber", "currency", "parties", "lines"].map(
+          (name) => [name, { expression: name }],
+        ),
+      ),
+    };
+    flow = await ordersFlow([partner, erp] as unknown as InboundFlow["mappings"]);
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const outcomes = await work();
     expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);

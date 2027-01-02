@@ -541,13 +541,13 @@ importers:
 
   packages/mapping:
     dependencies:
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       jsonata:
         specifier: 'catalog:'
         version: 2.3.3
     devDependencies:
-      '@libredi/contracts':
-        specifier: workspace:*
-        version: link:../contracts
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
@@ -829,6 +829,9 @@ importers:
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@libredi/mapping':
         specifier: workspace:*
         version: link:../../packages/mapping
@@ -957,6 +960,9 @@ importers:
       '@libredi/archive':
         specifier: workspace:*
         version: link:../../packages/archive
+      '@libredi/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@libredi/db':
         specifier: workspace:*
         version: link:../../packages/db

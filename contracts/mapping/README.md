@@ -34,6 +34,9 @@ flow:
 - `message` is whatever is on the other side: a partner message (`edifact`, `x12`) or a file of
   the ERP (`csv`, `fixed-width`, `json`, `xml`). `type` and `version` name it, for example
   `ORDERS` and `D.96A`.
+- The canonical document is checked on every message, not only on the fixtures: an `inbound`
+  mapping that gives an invalid one fails its message with `CANONICAL_INVALID`
+  ([where a document is checked](../canonical/README.md#where-a-document-is-checked)).
 - `canonical` names the document and the version of its schema, so a mapping keeps working when
   a version 2 appears.
 
