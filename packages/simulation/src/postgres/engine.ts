@@ -231,6 +231,8 @@ export class Database {
   readonly simulation: Simulation;
   /** Told of the rows each commit changed, before anyone else sees them. */
   onCommit: (changes: readonly Change[], session: string) => void = () => {};
+  /** The triggers that wait for the end of a transaction: they may write too. */
+  beforeCommit: (tx: Transaction) => void = () => {};
   /** Runs the statements of the services: a test changes it to plant a bug. */
   interpret: Interpreter;
   readonly #tables = new Map<string, Map<string, unknown>>();
@@ -314,7 +316,7 @@ export class Database {
 
   async execute(session: Session, text: string, values: readonly unknown[] = []): Promise<Result> {
     if (session.closed) throw new DatabaseError("57P01", "the connection is closed");
-    const control = await this.#control(session, text.trim());
+    const control = await this.#control(session, text.trim(), values);
     if (control !== undefined) return control;
     const open = session.transaction;
     if (open !== undefined) {
@@ -352,7 +354,11 @@ export class Database {
   }
 
   /** The statements of transactions and settings; undefined for any other. */
-  async #control(session: Session, text: string): Promise<Result | undefined> {
+  async #control(
+    session: Session,
+    text: string,
+    values: readonly unknown[],
+  ): Promise<Result | undefined> {
     const tx = session.transaction;
     const savepoint = /^(SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT) (\w+)$/.exec(text);
     if (savepoint !== null) {
@@ -407,6 +413,11 @@ export class Database {
       if (tx !== undefined) tx.lockTimeoutMs = Number(timeout[1] ?? 0) * 1000;
       return NO_ROWS;
     }
+    // A statement of the model lasts as long as it waits for locks.
+    if (text === "SELECT set_config('statement_timeout', $1, true)") {
+      if (tx !== undefined) tx.lockTimeoutMs = Number(values[0]);
+      return NO_ROWS;
+    }
     const listen = /^LISTEN "([^"]+)"$/.exec(text);
     if (listen !== null) {
       session.channels.add(listen[1] as string);
@@ -416,6 +427,7 @@ export class Database {
   }
 
   #commit(tx: Transaction, session: string): void {
+    this.beforeCommit(tx);
     const changes: Change[] = [];
     for (const [name, rows] of tx.writes) {
       const committed = this.committed(table<unknown>(name));

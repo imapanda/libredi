@@ -12,7 +12,7 @@ const rows = (found: Record<string, unknown>[]): Result => ({
   rowCount: found.length,
 });
 
-/** pgmq.send, with the trigger that notifies who listens. */
+/** pgmq.send: who listens is told once the transaction commits. */
 export async function send(
   tx: Transaction,
   queue: string,
@@ -28,25 +28,28 @@ export async function send(
     readCount: 0,
     visibleAt: now + delaySeconds * 1000,
     enqueuedAt: now,
+    lastReadAt: null,
     message,
     headers,
   });
-  // The trigger updates the row of the queue when it is due: a sender that finds it so waits for
-  // another that has just updated it, until that one commits, then finds it is no longer due.
-  const due = () => {
-    const throttle = tx.get(throttles, queue);
-    const elapsed = tx.database.clock() - (throttle?.lastNotifiedAt ?? 0);
-    return throttle !== undefined && elapsed >= throttle.everyMs ? throttle : undefined;
-  };
-  if (due() !== undefined) {
-    await tx.lock(throttles, queue, "no key update");
-    const throttle = due();
-    if (throttle !== undefined) {
-      tx.put(throttles, queue, { ...throttle, lastNotifiedAt: tx.database.clock() });
-      tx.notifications.push(`pgmq.q_${queue}.INSERT`);
-    }
-  }
   return id;
+}
+
+/**
+ * api.notify_queue_listeners, the trigger of a queue that waits for the end of the transaction: it
+ * tells who listens that a job was sent, at most once in a while, and never waits for another.
+ */
+export function notifyListeners(tx: Transaction): void {
+  for (const [queue, throttle] of tx.database.committed(throttles)) {
+    const table = jobsOf(queue);
+    const before = tx.database.committed(table);
+    const written = [...(tx.writes.get(table.name) ?? [])];
+    if (!written.some(([id, job]) => job !== undefined && !before.has(id))) continue;
+    const now = tx.database.clock();
+    if (now - throttle.lastNotifiedAt < throttle.everyMs) continue;
+    tx.put(throttles, queue, { ...throttle, lastNotifiedAt: now });
+    tx.notifications.push(`pgmq.q_${queue}.INSERT`);
+  }
 }
 
 /** pgmq.read: the oldest jobs that are due and that nobody is changing. */
@@ -57,11 +60,71 @@ export function read(tx: Transaction, queue: string, seconds: number, most: numb
   for (const job of tx.all(table).sort((a, b) => a.id - b.id)) {
     if (taken.length === most) break;
     if (job.visibleAt > now || !tx.tryLock(table, String(job.id), "update")) continue;
-    const leased = { ...job, readCount: job.readCount + 1, visibleAt: now + seconds * 1000 };
+    const visibleAt = now + seconds * 1000;
+    const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: now };
     tx.put(table, String(job.id), leased);
     taken.push(leased);
   }
   return taken;
+}
+
+/** The header that names the group of a job, as a partner or an endpoint. */
+const groupOf = (job: JobRow): string => String(job.headers?.["x-pgmq-group"] ?? "");
+
+/** Whether someone took the job before, and did not give it back as it was. */
+const wasRead = (job: JobRow): boolean => job.lastReadAt !== null;
+
+/** What a claim of @libredi/queue asks: see `claimStatement` in packages/queue/src/claims.ts. */
+export interface Claim {
+  readonly leaseSeconds: number;
+  readonly most: number;
+  /** The last group served, and what `vt` is above, for the jobs read before and the fresh ones. */
+  readonly after: { readonly read: string; readonly fresh: string };
+  readonly above: { readonly read: number; readonly fresh: number };
+  readonly readFirst: boolean;
+}
+
+/** The index the claims walk orders the groups by their bytes (COLLATE "C"). */
+const byGroup = (a: JobRow, b: JobRow) =>
+  Buffer.compare(Buffer.from(groupOf(a)), Buffer.from(groupOf(b)));
+
+/** The claim: fresh jobs in turn between groups, or one job read before, alone. */
+export function claim(
+  tx: Transaction,
+  queue: string,
+  asked: Claim,
+): (JobRow & { readonly again: boolean })[] {
+  const table = jobsOf(queue);
+  const now = tx.database.clock();
+  const ready = (kind: "read" | "fresh") => {
+    const due = tx
+      .all(table)
+      .filter((job) => wasRead(job) === (kind === "read"))
+      .filter((job) => job.visibleAt > asked.above[kind] && job.visibleAt <= now)
+      .sort((a, b) => byGroup(a, b) || a.visibleAt - b.visibleAt || a.id - b.id);
+    const last = Buffer.from(asked.after[kind]);
+    const isNext = (job: JobRow) => Buffer.compare(Buffer.from(groupOf(job)), last) > 0;
+    const most = kind === "read" ? 1 : asked.most;
+    for (const side of [due.filter(isNext), due.filter((job) => !isNext(job))]) {
+      const locked: JobRow[] = [];
+      for (const job of side) {
+        if (locked.length === most) break;
+        if (tx.tryLock(table, String(job.id), "update")) locked.push(job);
+      }
+      if (locked.length > 0) return locked;
+    }
+    return [];
+  };
+  const [first, second] = asked.readFirst
+    ? (["read", "fresh"] as const)
+    : (["fresh", "read"] as const);
+  const found = ready(first);
+  return (found.length > 0 ? found : ready(second)).map((job) => {
+    const visibleAt = now + asked.leaseSeconds * 1000;
+    const leased = { ...job, readCount: job.readCount + 1, visibleAt, lastReadAt: now };
+    tx.put(table, String(job.id), leased);
+    return { ...leased, again: wasRead(job) };
+  });
 }
 
 /** A job as the reader that holds it sees it once locked; undefined when it holds it no more. */
@@ -90,32 +153,65 @@ export async function remove(
   return job;
 }
 
-/** UPDATE ... SET vt = ... WHERE msg_id = $1 AND read_ct = $2; `uncount` gives the reading back. */
-export async function delay(
+/** UPDATE ... WHERE msg_id = $1 AND read_ct = $2: whether the job was held, and changed. */
+export async function change(
+  tx: Transaction,
+  queue: string,
+  id: string,
+  readCount: number,
+  changed: (job: JobRow, now: number) => Partial<JobRow>,
+): Promise<boolean> {
+  const job = await held(tx, queue, id, readCount);
+  if (job === undefined) return false;
+  tx.put(jobsOf(queue), id, { ...job, ...changed(job, tx.database.clock()) });
+  return true;
+}
+
+/** Puts the job off; `uncount` gives the reading back. */
+export const delay = (
   tx: Transaction,
   queue: string,
   id: string,
   readCount: number,
   seconds: number,
   uncount = false,
-): Promise<boolean> {
-  const job = await held(tx, queue, id, readCount);
-  if (job === undefined) return false;
-  tx.put(jobsOf(queue), id, {
-    ...job,
-    visibleAt: tx.database.clock() + seconds * 1000,
+): Promise<boolean> =>
+  change(tx, queue, id, readCount, (job, now) => ({
+    visibleAt: now + seconds * 1000,
     readCount: uncount ? job.readCount - 1 : job.readCount,
-  });
-  return true;
-}
+  }));
 
 const READ = /^SELECT .* FROM pgmq\.read\(\$1, (\$2|\d+), (\$3|\d+)\)$/;
 const SEND =
   /^SELECT pgmq\.send\(\$1, \$2::jsonb(, \$3::jsonb)?(?:, \$[34]::integer)?\)(?:::text AS (\w+))?$/;
 const FENCED_DELETE =
   /^DELETE FROM pgmq\."q_(\w+)" WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
-const FENCED_DELAY =
-  /^UPDATE pgmq\."q_(\w+)" SET vt = clock_timestamp\(\) \+ make_interval\(secs => \$3\) WHERE msg_id = \$1::bigint AND read_ct = \$2 RETURNING msg_id$/;
+const CLAIM = /^WITH read_next AS .* UPDATE pgmq\."q_(\w+)" AS job SET vt = /;
+const BOUNDS = /^SELECT \(WITH RECURSIVE heads AS .* FROM pgmq\."q_(\w+)" .* AS fresh$/;
+/** The changes of a job, by what they set: $3 is what each asks more. */
+const CHANGES: Readonly<
+  Record<string, (job: JobRow, now: number, asked: unknown) => Partial<JobRow>>
+> = {
+  "vt = clock_timestamp() + make_interval(secs => $3)": (_, now, seconds) => ({
+    visibleAt: now + Number(seconds) * 1000,
+  }),
+  "vt = least(enqueued_at, clock_timestamp()), read_ct = read_ct - 1, last_read_at = CASE WHEN read_ct > 1 THEN last_read_at END":
+    (job, now) => ({
+      visibleAt: Math.min(job.enqueuedAt, now),
+      readCount: job.readCount - 1,
+      lastReadAt: job.readCount > 1 ? job.lastReadAt : null,
+    }),
+  "vt = clock_timestamp(), headers = coalesce(headers, '{}') || jsonb_build_object('x-libredi-timeouts', $3::integer)":
+    (job, now, timeouts) => ({
+      visibleAt: now,
+      headers: { ...job.headers, "x-libredi-timeouts": Number(timeouts) },
+    }),
+};
+const FENCED_CHANGE =
+  /^UPDATE pgmq\."q_(\w+)" SET (.+) WHERE msg_id = \$1::bigint AND read_ct = \$2( RETURNING msg_id)?$/;
+/** A moment as the bounds of a claim are given: text, which the claim is given back. */
+const moment = (value: unknown): number =>
+  value === "-infinity" ? Number.NEGATIVE_INFINITY : Number(value);
 
 /** A statement of @libredi/queue or of the api on a queue; undefined when it is none of them. */
 export async function pgmqStatement(
@@ -135,6 +231,7 @@ export async function pgmqStatement(
         msg_id: String(job.id),
         read_ct: job.readCount,
         message: structuredClone(job.message),
+        ...(text.includes("AS job_group") ? { job_group: groupOf(job) } : {}),
       })),
     );
   }
@@ -156,12 +253,48 @@ export async function pgmqStatement(
     const job = await remove(tx, deleting[1] as string, String(values[0]), Number(values[1]));
     return rows(job === undefined ? [] : [{ msg_id: String(job.id) }]);
   }
-  const delaying = FENCED_DELAY.exec(text);
-  if (delaying !== null) {
-    const queue = delaying[1] as string;
+  const changing = FENCED_CHANGE.exec(text);
+  const changed = CHANGES[changing?.[2] ?? ""];
+  if (changing !== null && changed !== undefined) {
+    const queue = changing[1] as string;
     const id = String(values[0]);
-    const done = await delay(tx, queue, id, Number(values[1]), Number(values[2]));
-    return rows(done ? [{ msg_id: id }] : []);
+    const done = await change(tx, queue, id, Number(values[1]), (job, now) =>
+      changed(job, now, values[2]),
+    );
+    return rows(done && changing[3] !== undefined ? [{ msg_id: id }] : []);
+  }
+  const claiming = CLAIM.exec(text);
+  if (claiming !== null) {
+    const now = tx.database.clock();
+    const jobs = claim(tx, claiming[1] as string, {
+      leaseSeconds: Number(values[0]),
+      most: Number(values[1]),
+      after: { read: String(values[2]), fresh: String(values[3]) },
+      above: { read: moment(values[4]), fresh: moment(values[5]) },
+      readFirst: values[6] === true,
+    });
+    return rows(
+      jobs.map((job, i) => ({
+        msg_id: String(job.id),
+        read_ct: job.readCount,
+        message: structuredClone(job.message),
+        job_group: groupOf(job),
+        timeouts: (job.headers?.["x-libredi-timeouts"] ?? null)?.toString() ?? null,
+        age: (now - job.enqueuedAt) / 1000,
+        again: job.again,
+        place: i + 1,
+      })),
+    );
+  }
+  const bounding = BOUNDS.exec(text);
+  if (bounding !== null) {
+    const now = tx.database.clock();
+    const earliest = (read: boolean) => {
+      const jobs = tx.all(jobsOf(bounding[1] as string));
+      const moments = jobs.filter((job) => wasRead(job) === read).map((job) => job.visibleAt);
+      return String(Math.min(now, ...moments) - 0.001);
+    };
+    return rows([{ read: earliest(true), fresh: earliest(false) }]);
   }
   return undefined;
 }
