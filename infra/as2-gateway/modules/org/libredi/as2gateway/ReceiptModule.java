@@ -54,6 +54,9 @@ public class ReceiptModule extends BaseProcessorModule implements StorageModule 
         if (problem == null && absent(mdn, AS2MessageMDN.MDNA_MIC)) {
             problem = "it has no MIC";
         }
+        if (problem == null && msg.getCalculatedMIC() == null) {
+            problem = "there is no MIC of the message to compare its own with";
+        }
         if (problem == null && !bare(msg.getMessageID()).equals(bare(mdn.getAttribute(AS2MessageMDN.MDNA_ORIG_MESSAGEID)))) {
             problem = "it names another message";
         }

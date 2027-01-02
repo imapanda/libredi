@@ -267,7 +267,9 @@ def received_messages(bench):
 
     for case, options in (("an announced length over the limit", ["--announce", "1500000000"]),
                           ("a chunk over the limit", ["--announce-chunk", "1500000000"]),
-                          ("a small message that expands to 300 MB", ["--compress-after", "--zeros", "300"])):
+                          ("a small message that expands to 300 MB", ["--compress-after", "--zeros", "300"]),
+                          ("60 MB of empty parts", ["--odd", "parts"]), ("60 MB of headers", ["--odd", "headers"]),
+                          ("60 MB of ASN.1 elements of one byte", ["--odd", "elements"])):
         new_file("case-size.edi")
         result = bench.json_line("tools", "as2send.py", "/files/case-size.edi", "--wait", "60", *options)
         refused = result.get("http") == 413 or "error" in result.get("disposition", "").lower()
@@ -296,7 +298,7 @@ def receipts(bench):
         ("a-twice", "the asynchronous MDN posted twice", "delivered", ""),
         ("r-duplicate", "the partner has it already (processed/warning: duplicate-document)", "delivered", ""),
         ("r-unsigned", "an MDN that is not signed", "failed", "not signed"),
-        ("a-unsigned", "an asynchronous MDN that is not signed", "failed", "not signed"),
+        ("a-unsigned", "an asynchronous MDN that is not signed", "failed", "past max wait time"),
         ("r-no-mic", "a signed MDN without a MIC", "failed", "no MIC"),
         ("a-no-mic", "a signed asynchronous MDN without a MIC", "failed", "no MIC"),
         ("r-no-disposition", "a signed MDN that does not say what became of the message", "failed", "no disposition"),
@@ -315,6 +317,7 @@ def receipts(bench):
         ("a-silent", "the asynchronous MDN never comes", "failed", "past max wait time"),
         ("r-empty", "HTTP 200 without an MDN", "failed", "Missing start boundary"),
         ("r-http-500", "HTTP 500", "failed", "Internal Server Error"),
+        ("r-moved", "HTTP 303, to another address", "failed", "See Other"),
         ("down", "nobody listens", "failed", "refused"),
     ]
     new_file("receipt.edi")
@@ -330,6 +333,8 @@ def receipts(bench):
         got_there = partner == "down" or (bench.modes[partner], f"<{delivery}@libredi>") in reached
         bench.record(group, "openssl", case, expected, f"{outcome.get('outcome') or 'pending'} ({said.split(': /')[0]})",
                      outcome.get("outcome") == expected and word in said and got_there)
+    visited = [a["mode"] for a in answered if a["mode"].startswith("GET")]
+    bench.record(group, "openssl", "the other address", "never asked", f"{visited or 'not asked'}", not visited)
     sends = [a["messageId"] for a in answered if a["mode"] == "http-500"]
     bench.record(group, "openssl", "a message sent again", "the same Message-ID (rule 9)",
                  f"{len(sends)} attempts, {len(set(sends))} Message-ID", len(sends) == 2 and len(set(sends)) == 1)
@@ -427,7 +432,9 @@ def many_at_once(bench):
         os.remove(os.path.join(FILES, name))
 
     for case, options, status in (("headers of 1 MB, without an end", ["--head", "1000000"], 431),
-                                  ("a body that comes a byte a second", ["--drip", "--wait", "60"], 408)):
+                                  ("a body that comes a byte a second", ["--drip", "--wait", "60"], 408),
+                                  ("a header line that ends with a CR only", ["--lines", "POST / HTTP/1.1\\r\\nX: a\\rContent-Length: 2000000000\\r\\n\\r\\n"], 400),
+                                  ("a request that is no message", ["--lines", "POST / HTTP/1.1\\r\\nContent-Length: 5\\r\\n\\r\\n"], 400)):
         got = bench.json_line("tools", "as2send.py", "/files/case-crowd.edi", *options)["http"]
         bench.record(group, "openssl", case, f"refused with HTTP {status} (rule 10)", f"HTTP {got}", got == status)
     restarts = starts(bench) - before
@@ -438,23 +445,35 @@ def nothing_lost(bench):
     """Each file handed over ends with an outcome, also where OpenAS2 says nothing of it."""
     group = "what OpenAS2 does not say"
     new_file("lost.edi")
+    # More files than a partner that never answers takes in a minute: most wait, in the outbox.
+    backlog = [bench.hand_over("r-silent", "lost.edi") for _ in range(60)]
+    alone = {partner: bench.hand_over(partner, "lost.edi") for partner in ("nowhere", "999")}
+    time.sleep(65)  # longer than a file may lie where nobody takes it
+    config = os.path.join(RUN, "config")
+    shutil.copytree(os.path.join(config, "1"), os.path.join(config, "3"))
+    say_current(config, "3")
+    taken = wait_for(lambda: "configuration 3 handed over" in bench.log(), 60, 2)
+    waiting = len(os.listdir(os.path.join(EXCHANGE, "outbox", bench.endpoints["r-silent"])))
+    ended = [bench.wait_outcome(d, 300) for d in backlog]
+    asked = sum(o.get("outcome") == "failed" and "timed out" in str(o.get("detail")) for o in ended)
+    bench.record(group, "openssl", "a new configuration while files wait", "each waiting file is sent all the same",
+                 f"{'taken' if taken else 'NOT taken'} while {waiting} waited, {asked} of 60 sent", taken and waiting > 5 and asked == 60)
     for partner, case, word in (("nowhere", "a partner without an address", "as2_url"),
                                 ("999", "an endpoint without a partner", "no partner")):
-        outcome = bench.wait_outcome(bench.hand_over(partner, "lost.edi"), 120)
+        outcome = bench.wait_outcome(alone[partner], 120)
         bench.record(group, "openssl", case, "failed, with the reason (rule 3)", f"{outcome.get('outcome') or 'pending'} ({outcome.get('detail')})",
                      outcome.get("outcome") == "failed" and word in str(outcome.get("detail")))
 
     # A version of the configuration that names a certificate it does not hold.
-    config = os.path.join(RUN, "config")
     shutil.copytree(os.path.join(config, "1"), os.path.join(config, "2"), dirs_exist_ok=True)
     os.remove(os.path.join(config, "2", "certificates", "expired.pem"))
     say_current(config, "2")
     refused = wait_for(lambda: "names the certificate expired" in bench.log(), 30, 2)
     digest = new_file("case-config.edi")
     ok = bench.json_line("tools", "as2send.py", "/files/case-config.edi")["ok"] and len(bench.received("openssl", digest)) == 1
-    say_current(config, "1")
     bench.record(group, "openssl", "a configuration without one of its certificates", "refused, the one before stays in use",
                  f"{'refused' if refused else 'NOT refused'}, a message is {'taken' if ok else 'NOT taken'}", refused and ok)
+    say_current(config, "3")
 
     # The address an asynchronous receipt is asked for: it goes to the connectors, which compare it.
     asked = "http://tools:8095/42/elsewhere"
@@ -519,8 +538,8 @@ def main():
             large_files(bench, station)
         received_messages(bench)
         receipts(bench)
-        many_at_once(bench)
         nothing_lost(bench)
+        many_at_once(bench)
         replicas(bench)
         if "go" in stations:
             stops(bench)

@@ -55,7 +55,7 @@ public class OutboxModule extends AS2DirectoryPollingModule {
     @Override
     protected Message processDocument(File file, String name) throws OpenAS2Exception, FileNotFoundException {
         Message message = super.processDocument(file, name);
-        why.set(message.getLogMsg());
+        why.set(message == null ? null : message.getLogMsg());
         return message;
     }
 
@@ -77,14 +77,29 @@ public class OutboxModule extends AS2DirectoryPollingModule {
             }
             try {
                 deliveries.open(delivery, folder.getFileName().toString());
-                super.processSingleFile(file, key);
+                try {
+                    super.processSingleFile(file, key);
+                } finally {
+                    deliveries.settle(delivery, "failed", "it did not go through: " + why.get());
+                    why.remove();
+                }
             } finally {
                 Room.SENDING.give(room);
-                deliveries.settle(delivery, "failed", "it was not sent: " + why.get());
-                why.remove();
             }
-        } catch (IOException e) {
-            LOG.error("The file {} can be neither sent nor put aside: {}", file, e.toString());
+        } catch (IOException e) { // it stays in the outbox, and is looked at again
+            LOG.error("The file {} waits: {}", file, e.toString());
+            pause();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** A disk that takes nothing is not asked every second for each file. */
+    private void pause() {
+        try {
+            for (int i = 0; i < 10 && !isStopping(); i++) {
+                Thread.sleep(1000);
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

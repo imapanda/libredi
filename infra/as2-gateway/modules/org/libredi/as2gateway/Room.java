@@ -9,8 +9,7 @@ import org.openas2.OpenAS2Exception;
  * The memory promised to the messages being handled. OpenAS2 holds a message in memory several times
  * over while it signs, encrypts or checks it: a message starts when there is room for that, and waits
  * otherwise, on the disk. Messages received and sent each have their part of the heap, so that a
- * partner that is slow to answer never keeps the others from sending to us. A small message goes past
- * a large one that waits.
+ * partner that is slow to answer never keeps the others from sending to us.
  */
 final class Room {
     /** What OpenAS2 takes before any message, with a few hundred partners. */
@@ -18,17 +17,19 @@ final class Room {
     /** How many times its size a content takes at most: measured with the largest ones, see README.md. */
     private static final int RECEIVED = 6;
     private static final int SENT = 4;
-    static final Room RECEIVING = new Room(RECEIVED);
-    static final Room SENDING = new Room(SENT);
+    /** In the order they came: none holds its room longer than it takes to read it. */
+    static final Room RECEIVING = new Room(RECEIVED, true);
+    /** A small message goes past a large one that waits: a partner may take minutes to answer. */
+    static final Room SENDING = new Room(SENT, false);
 
     private final int copies;
     private final int all;
     private final Semaphore free;
 
-    private Room(int copies) {
+    private Room(int copies, boolean inOrder) {
         this.copies = copies;
         this.all = (int) Math.max(1, (Runtime.getRuntime().maxMemory() - AT_REST) / (RECEIVED + SENT) * copies / 1024);
-        this.free = new Semaphore(all);
+        this.free = new Semaphore(all, inOrder);
     }
 
     /** Refuses settings under which the largest message would fill the heap. */

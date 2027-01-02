@@ -34,10 +34,17 @@ python3 matrix.py --stations openssl,go    # some of them
 - receipts that must not count as a delivery: not signed, without a MIC, with another MIC, without a
   disposition, naming another message, signed with another key or an expired certificate, negative,
   none at all (synchronous or asynchronous), lost on their way, HTTP errors, nobody there;
+- more than the gateway has memory for: ten files of 50 MB at once, both ways, connections that
+  announce a body and send nothing, headers without an end, a body that comes too slowly, 60 MB of
+  the smallest parts, headers or elements there are;
+- what OpenAS2 says nothing of: a partner without an address, an endpoint without a partner, a
+  configuration that lacks one of its certificates, a new configuration while files wait;
+- replicas that only receive, one of them with a disk that is nearly full;
 - the gateway stopped (SIGTERM, SIGKILL) in the middle of a 50 MB transfer, both ways.
 
-Every rule that Libredi sets or adds to OpenAS2 has its case here, which fails when OpenAS2's
-default comes back: a new version of OpenAS2 is taken once the matrix passes on it.
+A case that expects a failed delivery names its cause, and checks that the partner had the message:
+a station that is down does not pass for a refusal. A new version of OpenAS2 is taken once the matrix
+passes on it.
 
 The CI runs it with the stations `openssl`, `go` and `phase2` when this folder, the gateway or the
 Go station changes (job "AS2 interoperability matrix"). `mendelson` is left to the runs by hand:

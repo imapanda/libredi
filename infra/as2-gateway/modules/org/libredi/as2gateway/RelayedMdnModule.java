@@ -47,7 +47,7 @@ public class RelayedMdnModule extends MDNSenderModule {
         msg.setData(NOTHING); // the content is in the inbox, and the receipt says the rest
         Map<String, Object> queued = new HashMap<>();
         queued.put(ResenderModule.OPTION_RESEND_METHOD, SenderModule.DO_SENDMDN);
-        queued.put(ResenderModule.OPTION_RETRIES, "-1"); // the first time is not a second one
+        queued.put(ResenderModule.OPTION_RETRIES, String.valueOf(-ResendModule.RECEIPTS));
         queued.put(ResendModule.NOW, true);
         getSession().getProcessor().handle(ResenderModule.DO_RESEND, msg, queued);
         try {

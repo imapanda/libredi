@@ -40,6 +40,7 @@ partners() {
 51  r-no-disposition  http://tools:8090/no-disposition  cert=openssl timeout=5000
 52  r-lost       http://tools:8090/lost              cert=openssl timeout=5000
 53  r-duplicate  http://tools:8090/duplicate         cert=openssl timeout=5000
+55  r-moved      http://tools:8090/moved             cert=openssl timeout=5000
 54  nowhere      -                                   cert=openssl
 61  a-good       http://tools:8090/async-good        cert=openssl async
 62  a-twice      http://tools:8090/async-good-twice  cert=openssl async

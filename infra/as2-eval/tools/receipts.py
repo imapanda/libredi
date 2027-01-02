@@ -62,6 +62,11 @@ class Handler(capture.Handler):
                 self.close_connection = True
                 return self.connection.shutdown(socket.SHUT_RDWR)
             return self.answer(200, *MODES["repeated"](message_id, self.headers.get("AS2-To", ""), ""))
+        if mode == "moved":  # elsewhere, where the gateway must not go
+            self.send_response(303)
+            self.send_header("Location", "http://tools:8090/elsewhere")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         if mode == "http-500":
             return self.answer(500)
         if mode in ("empty", "silent-async"):  # accepted, and no receipt ever comes
@@ -76,6 +81,11 @@ class Handler(capture.Handler):
         for _ in range(2 if mode.endswith("-twice") else 1):
             time.sleep(1)
             self.post_mdn(content_type, report)
+
+    def do_GET(self):
+        with lock, open(LOG, "a", encoding="utf-8") as log:
+            log.write(json.dumps({"mode": "GET " + self.path}) + "\n")
+        self.answer(200)
 
     def post_mdn(self, content_type, report):
         host = self.headers["Receipt-Delivery-Option"].removeprefix("http://").split("/")[0]

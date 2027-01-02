@@ -74,8 +74,8 @@ services:
       <<: *settings
       AS2_SENDS: "false"
       AS2_MIN_FREE_BYTES: "1000000000000000000"
-    healthcheck:
-      disable: true # it says that it cannot work, and it is right
+    healthcheck: # its own says that it cannot work, and it is right
+      test: ["CMD", "true"]
 
   gosync:
     <<: *go

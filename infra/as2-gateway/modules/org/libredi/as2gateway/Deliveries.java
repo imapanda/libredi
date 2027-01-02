@@ -47,7 +47,8 @@ final class Deliveries {
             Message.MSG_STATE_MDN_ASYNC_RECEIVE_FAIL, "failed",
             Message.MSG_STATE_MSG_SENT_MDN_PROCESSING_ERROR, "failed");
     private static final Duration QUIET = Duration.ofMinutes(1);
-    private static final Duration KEPT = Duration.ofHours(1);
+    /** Longer than OpenAS2 takes to stop its pollers and start them again with a new configuration. */
+    private static final Duration RELOAD = Duration.ofMinutes(2);
 
     /** The ones of this process; null on a replica that only receives. */
     private static volatile Deliveries current;
@@ -59,8 +60,10 @@ final class Deliveries {
     private final Map<String, Open> open = new ConcurrentHashMap<>();
     /** Outcomes the disk refused. */
     private final Map<String, Map<String, Object>> unsaved = new ConcurrentHashMap<>();
-    /** The folders of the outbox that are polled. */
+    /** The folders of the outbox that are polled, and since when the others are not any more. */
     private final Set<Path> polled = ConcurrentHashMap.newKeySet();
+    private final Map<Path, Instant> left = new ConcurrentHashMap<>();
+    private final Instant began = Instant.now();
 
     private record Open(Map<String, Object> fields, Instant touched) {
     }
@@ -86,6 +89,16 @@ final class Deliveries {
     private void recover() throws IOException {
         Set<String> pending = pending();
         Set<String> cutOff = new HashSet<>(pending);
+        Set<String> waiting = new HashSet<>(); // what was not taken yet is sent as if nothing had happened
+        for (Path folder : list(outbox)) {
+            for (Path file : list(folder)) {
+                Matcher name = HANDED_OVER.matcher(file.getFileName().toString());
+                if (name.matches()) {
+                    waiting.add(name.group(1));
+                }
+            }
+        }
+        cutOff.removeAll(waiting);
         for (Path file : list(outcomes)) {
             String name = file.getFileName().toString();
             if (!name.matches(NAME + "\\.json")) {
@@ -93,7 +106,7 @@ final class Deliveries {
             }
             String delivery = name.substring(0, 32);
             Map<String, Object> fields = read(file);
-            if (fields.get("outcome") != null) {
+            if (fields.get("outcome") != null || waiting.contains(delivery)) {
                 continue;
             }
             if (pending.contains(delivery)
@@ -105,7 +118,12 @@ final class Deliveries {
             }
         }
         for (Path file : list(state.resolve("resend"))) {
-            if (holdsASend(file)) { // a receipt to send again stays
+            if (file.getFileName().toString().startsWith(".") || holdsASend(file)) { // a receipt to send stays
+                Files.delete(file);
+            }
+        }
+        for (Path file : list(outcomes)) { // half written when it was killed
+            if (file.getFileName().toString().startsWith(".")) {
                 Files.delete(file);
             }
         }
@@ -119,11 +137,15 @@ final class Deliveries {
         }
     }
 
-    /** A delivery is being sent: the ones before it under this name are over. */
-    void open(String delivery, String endpoint) {
+    /**
+     * A delivery is about to be sent: the ones before it under this name are over. It is on the disk before
+     * OpenAS2 has it, so that it is known at the next start, whatever happens; an error leaves it unsent.
+     */
+    void open(String delivery, String endpoint) throws IOException {
         Map<String, Object> fields = new LinkedHashMap<>();
         fields.put("outcome", null);
         fields.put("endpoint", endpoint);
+        Exchange.writeJson(outcomes.resolve(delivery + ".json"), fields, true);
         unsaved.remove(delivery);
         open.put(delivery, new Open(fields, Instant.now()));
     }
@@ -158,12 +180,27 @@ final class Deliveries {
                 Files.exists(state.resolve("pending").resolve(id + "@libredi")) ? one : end(id, one.fields, outcome, why));
     }
 
+    /** Ends a delivery the resender is done with, when it neither queued it again nor said how it ended. */
+    void settleResent(String delivery) throws IOException {
+        Open one = open.get(delivery);
+        if (one == null || Message.MSG_STATE_MSG_SENT_AWAIT_ASYNC_MDN_RESPONSE.equals(one.fields.get("step"))) {
+            return;
+        }
+        for (Path file : list(state.resolve("resend"))) {
+            if (file.getFileName().toString().contains("." + delivery + ".")) {
+                return;
+            }
+        }
+        forget(delivery);
+        settle(delivery, "failed", "it could not be sent again: see the log of the gateway");
+    }
+
     /** Writes the outcome, or keeps it until the disk takes it. Returns null: the delivery is over. */
     private Open end(String delivery, Map<String, Object> fields, String outcome, String why) {
         fields.put("outcome", outcome);
         fields.put("at", Instant.now().toString());
-        if (why != null) {
-            fields.putIfAbsent("detail", why);
+        if (why != null) { // on one line, as some of OpenAS2's are not
+            fields.putIfAbsent("detail", why.replaceAll("\\bnull\\s+|\\s+", " ").trim());
         }
         LOG.info("Delivery {} {}{}", delivery, outcome, why == null ? "" : ": " + why);
         try {
@@ -176,10 +213,13 @@ final class Deliveries {
     }
 
     void polls(Path folder, boolean polls) {
+        Path name = folder.toAbsolutePath().normalize();
         if (polls) {
-            polled.add(folder.toAbsolutePath().normalize());
+            polled.add(name);
+            left.remove(name);
         } else {
-            polled.remove(folder.toAbsolutePath().normalize());
+            left.put(name, Instant.now());
+            polled.remove(name);
         }
     }
 
@@ -189,7 +229,7 @@ final class Deliveries {
         try { // first, as it gives the disk room
             for (String folder : List.of("failed", "resend-failed")) { // the connectors have the file they gave
                 for (Path file : list(state.resolve(folder))) {
-                    if (olderThan(file, now.minus(KEPT))) {
+                    if (olderThan(file, now.minus(QUIET))) {
                         Files.deleteIfExists(file);
                     }
                 }
@@ -228,7 +268,9 @@ final class Deliveries {
     /** A file nobody will send: its folder belongs to no partner of the configuration, or its name is not ours. */
     private void refuseStrays(Instant now) throws IOException {
         for (Path folder : list(outbox)) {
-            if (!Files.isDirectory(folder) || polled.contains(folder.toAbsolutePath().normalize())) {
+            Path name = folder.toAbsolutePath().normalize();
+            if (!Files.isDirectory(folder) || polled.contains(name)
+                    || left.getOrDefault(name, began).isAfter(now.minus(RELOAD))) {
                 continue;
             }
             for (Path file : list(folder)) {
@@ -248,13 +290,16 @@ final class Deliveries {
         Path failed = state.resolve("failed");
         Files.createDirectories(failed);
         Matcher name = HANDED_OVER.matcher(file.getFileName().toString());
+        if (name.matches()) { // said first: a file that is gone without a word is a lost delivery
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("outcome", "failed");
+            fields.put("endpoint", file.getParent().getFileName().toString());
+            fields.put("detail", why);
+            fields.put("at", Instant.now().toString());
+            Exchange.writeJson(outcomes.resolve(name.group(1) + ".json"), fields, true);
+        }
         Files.move(file, failed.resolve(name.matches() ? name.group(1) : UUID.randomUUID().toString()),
                 StandardCopyOption.REPLACE_EXISTING);
-        if (name.matches()) {
-            Map<String, Object> fields = new LinkedHashMap<>();
-            fields.put("endpoint", file.getParent().getFileName().toString());
-            end(name.group(1), fields, "failed", why);
-        }
     }
 
     /** What keeps the gateway from doing its work, or null. */
@@ -283,11 +328,14 @@ final class Deliveries {
     /** One broken file must not keep the gateway from starting: it says nothing, as if the delivery had just begun. */
     private static Map<String, Object> read(Path file) throws IOException {
         try {
-            return Exchange.readJson(file);
+            Map<String, Object> fields = Exchange.readJson(file);
+            if (fields != null) {
+                return fields;
+            }
         } catch (JacksonException e) {
             LOG.error("The file {} cannot be read: {}", file, e.getMessage());
-            return new LinkedHashMap<>();
         }
+        return new LinkedHashMap<>();
     }
 
     private static boolean olderThan(Path file, Instant when) throws IOException {

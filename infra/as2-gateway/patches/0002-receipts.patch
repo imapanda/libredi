@@ -27,7 +27,7 @@ index f0421ed..61ff2c1 100644
                  msg.setOption("STATE", Message.MSG_STATE_MSG_SENT_MDN_PROCESSING_ERROR);
                  msg.trackMsgState(getSession());
 diff --git a/Server/src/main/java/org/openas2/util/AS2Util.java b/Server/src/main/java/org/openas2/util/AS2Util.java
-index fc95da1..df8b5b7 100644
+index fc95da1..e9464d5 100644
 --- a/Server/src/main/java/org/openas2/util/AS2Util.java
 +++ b/Server/src/main/java/org/openas2/util/AS2Util.java
 @@ -557,7 +557,8 @@ public class AS2Util {
@@ -40,13 +40,20 @@ index fc95da1..df8b5b7 100644
                  logger.error(msg.getLogMsg());
                  // Logger significant msg state
                  msg.setOption("STATE", Message.MSG_STATE_SEND_FAIL);
-@@ -908,6 +909,10 @@ public class AS2Util {
+@@ -908,6 +909,17 @@ public class AS2Util {
          // use original message ID to open the pending information file from pendinginfo
          // folder.
          String originalMsgId = msg.getMDN().getAttribute(AS2MessageMDN.MDNA_ORIG_MESSAGEID);
 +        // Libredi: as as2_message_id_format writes them
 +        if (originalMsgId == null || !originalMsgId.trim().matches("<?[0-9a-f]{32}@libredi>?")) {
 +            throw new OpenAS2Exception("The receipt names no message of this gateway");
++        }
++        try {
++            if (!getCryptoHelper().isSigned(msg.getMDN().getData())) {
++                throw new OpenAS2Exception("The receipt is not signed");
++            }
++        } catch (Exception e) {
++            throw new OpenAS2Exception(e.getMessage(), e);
 +        }
  
          msg.setMessageID(originalMsgId);

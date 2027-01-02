@@ -59,7 +59,7 @@ def sent_badly(url, head, drip, wait):
     """A request of which the headers have no end, or the body comes a byte a second: the HTTP status."""
     at = urllib.parse.urlsplit(url)
     with socket.create_connection((at.hostname, at.port), timeout=wait) as s:
-        s.sendall(b"POST / HTTP/1.1\r\nHost: gateway\r\n" + (b"Content-Length: 1000\r\n\r\n" if drip else b""))
+        s.sendall(b"POST / HTTP/1.1\r\nHost: gateway\r\nAS2-From: OPENSSL\r\nAS2-To: LIBREDI\r\n" + (b"Content-Length: 1000\r\n\r\n" if drip else b""))
         answer = b""
         try:
             for _ in range(wait if drip else head >> 10):
@@ -103,6 +103,8 @@ def main():
     p.add_argument("--zeros", type=int, default=0, help="add this many MB of zeros to the content")
     p.add_argument("--announce", type=int, help="only announce a body of this length")
     p.add_argument("--announce-chunk", type=int, help="only announce a chunk of this length")
+    p.add_argument("--odd", choices=["parts", "headers", "elements"], help="send 60 MB made of these only, the smallest there are")
+    p.add_argument("--lines", help="only send headers, the lines given here (with \\r and \\n)")
     p.add_argument("--head", type=int, help="only send headers of this length, without an end")
     p.add_argument("--drip", action="store_true", help="only send a body that comes a byte a second")
     p.add_argument("--crowd", type=int, default=0, help="send while this many connections announce 60 MB each")
@@ -123,6 +125,13 @@ def main():
         part = as2kit.compress(part)
     if a.tamper == "content":
         part = part.replace(b"ORDERS", b"ORDERZ", 1)
+    if a.odd == "parts":
+        part = as2kit.entity(['Content-Type: multipart/signed; protocol="application/pkcs7-signature"; boundary="b"'],
+                             b"--b\r\n\r\n" * ((60 << 20) // 7) + b"--b--\r\n")
+    elif a.odd == "headers":
+        part = b"Content-Type: application/EDIFACT\r\n" + b"a:b\r\n" * ((60 << 20) // 5) + b"\r\n"
+    elif a.odd == "elements":
+        part = as2kit.entity(["Content-Type: application/pkcs7-mime; smime-type=compressed-data"], b"\x30\x80" + b"\x04\x01x" * (20 << 20))
     if a.recipient != "-":
         content_type = 'application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"'
         body = as2kit.encrypt(part, a.recipient, a.cipher)
@@ -140,6 +149,14 @@ def main():
     began = time.time()
     if a.announce or a.announce_chunk:
         result["http"] = announce(a.url, headers, a.announce, a.announce_chunk, a.wait)
+        print(json.dumps(result))
+        return
+    if a.lines:
+        at = urllib.parse.urlsplit(a.url)
+        with socket.create_connection((at.hostname, at.port), timeout=a.wait) as s:
+            s.sendall(a.lines.encode().decode("unicode_escape").encode("latin-1"))
+            status = s.recv(4096).split(b" ")
+        result["http"] = int(status[1]) if len(status) > 1 else 0
         print(json.dumps(result))
         return
     if a.head or a.drip:

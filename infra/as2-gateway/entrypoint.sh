@@ -27,6 +27,7 @@ case $sends in
   false) state=$exchange/state-$(hostname) ;;
   *) stop "AS2_SENDS is true or false" ;;
 esac
+case $max_bytes in '' | *[!0-9]*) stop "AS2_MAX_BYTES is a number of bytes" ;; esac
 mkdir -p "$work"
 # The private keys are written there.
 [ "$(stat -f -c %T "$work")" = tmpfs ] || stop "$work is not in memory: mount a tmpfs on /tmp"
@@ -63,7 +64,9 @@ done &
 
 # A heap full is a container that starts again, not a gateway that half works. Objects are read back
 # from its own state folder only (messages waiting for a receipt), and only of the classes they hold.
-exec java -Xms32m "-Xmx${AS2_HEAP:-768m}" -XX:+ExitOnOutOfMemoryError \
+# The collector is named: for a container of this size Java would choose another one, which keeps a part of
+# the heap for itself.
+exec java -XX:+UseG1GC -Xms32m "-Xmx${AS2_HEAP:-768m}" -XX:+ExitOnOutOfMemoryError \
   "-Das2.max_bytes=$max_bytes" ${AS2_MIN_FREE_BYTES:+"-Das2.min_free_bytes=$AS2_MIN_FREE_BYTES"} \
   "-Djdk.serialFilter=org.openas2.**;java.lang.*;java.util.*;java.net.*;maxdepth=20;!*" \
   -Dopenas2.config.file="$home/config/config.xml" -Dopenas2.properties.file="$work/openas2.properties" \
