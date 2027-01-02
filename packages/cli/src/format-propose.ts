@@ -11,6 +11,7 @@ import {
 } from "@libredi/erp-formats";
 import { Document, isMap, isScalar, isSeq } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
+import { formatCheck } from "./format-check.ts";
 import { plain, reason } from "./plain.ts";
 
 const PROPOSE_USAGE = `Usage: libredi format propose <sample> [options]
@@ -88,16 +89,25 @@ function parseArguments(argv: readonly string[]): Arguments | "help" {
   };
 }
 
-/** `libredi format <command>`: today, `propose`. */
+const FORMAT_USAGE = `Usage: libredi format <command>
+
+  propose <sample>                 Draft the description of an ERP file from a sample of it
+  check <description> [<file>...]  Check a description, and read files of the ERP with it
+
+Run \`libredi format <command> --help\` for more.
+`;
+
+/** `libredi format <command>` */
 export async function formatCommand(argv: readonly string[], context: CliContext): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "propose") return propose(rest, context);
+  if (command === "check") return formatCheck(rest, context);
   if (command === "-h" || command === "--help" || command === "help") {
-    await context.stdout(PROPOSE_USAGE);
+    await context.stdout(FORMAT_USAGE);
     return EXIT.ok;
   }
   const what = command === undefined ? "needs a command" : `has no command "${plain(command)}"`;
-  context.stderr(`libredi: format ${what}: propose\n\n${PROPOSE_USAGE}`);
+  context.stderr(`libredi: format ${what}\n\n${FORMAT_USAGE}`);
   return EXIT.usage;
 }
 

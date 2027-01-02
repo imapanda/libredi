@@ -1,3 +1,4 @@
+import { firstDifference } from "../check.ts";
 import { FormatError, LayoutError } from "../errors.ts";
 import { type ErpFormat, loadFormat, readFiles, renderFiles } from "../formats.ts";
 import { type Choice, Choices, MAX_LINES, ProposalError, refuseLarge } from "./choices.ts";
@@ -345,21 +346,4 @@ function tryOn(config: Record<string, unknown>, name: string, bytes: Uint8Array)
     }
     throw error;
   }
-}
-
-/** The line where two files first differ, from 1. A line end after the last line does not count. */
-function firstDifference(a: Uint8Array, b: Uint8Array): number | undefined {
-  const end = (bytes: Uint8Array) => {
-    let length = bytes.length;
-    if (bytes[length - 1] === 0x0a) length--;
-    if (length < bytes.length && bytes[length - 1] === 0x0d) length--;
-    return length;
-  };
-  const [endOfA, endOfB] = [end(a), end(b)];
-  let line = 1;
-  for (let index = 0; index < Math.min(endOfA, endOfB); index++) {
-    if (a[index] !== b[index]) return line;
-    if (a[index] === 0x0a) line++;
-  }
-  return endOfA === endOfB ? undefined : line;
 }

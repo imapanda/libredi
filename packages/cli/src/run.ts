@@ -38,6 +38,9 @@ Commands:
   format propose <sample>
     Draft the description of an ERP file (CSV, fixed width, XML, JSON) from a sample of it, with
     each choice it made and how sure it is, for its author to correct.
+  format check <description> [<file>...]
+    Check the description of an ERP file, and read files of the ERP with it: what each one holds,
+    what does not follow, and what no file had a value for.
   registry build
     Build the EDIFACT definition registry from the UN/ECE directories.
 

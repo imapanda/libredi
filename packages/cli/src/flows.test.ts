@@ -88,6 +88,64 @@ describe("the reference flows", () => {
     }
   });
 
+  describe("says what nothing fills, and runs all the same", () => {
+    /** The warnings of an example flow with a part of one of its files written otherwise. */
+    const warnings = async (flow: string, file: string, from: string, to: string) => {
+      const folder = await mkdtemp(join(tmpdir(), "libredi-flow-"));
+      try {
+        await cp(`${flows}${flow}`, folder, { recursive: true });
+        const text = readFileSync(join(folder, file), "utf8");
+        expect(text).toContain(from);
+        await writeFile(join(folder, file), text.replace(from, to));
+        return (await loadFlow(join(folder, "flow.yaml"))).warnings;
+      } finally {
+        await rm(folder, { recursive: true, force: true });
+      }
+    };
+
+    it("has nothing to say of the example flows", async () => {
+      for (const flow of readdirSync(flows)) {
+        expect((await loadFlow(`${flows}${flow}/flow.yaml`)).warnings, flow).toEqual([]);
+      }
+    });
+
+    it("names a column that a canonical document cannot fill", async () => {
+      expect(
+        await warnings(
+          "orders-to-csv",
+          "orders.csv.yaml",
+          "field: parties.buyer.gln",
+          "field: parties.buyer.glm",
+        ),
+      ).toEqual([
+        "orders.csv.yaml: header.BUYER_GLN is empty in every file: a canonical order has no parties.buyer.glm; it has gln, name, address, contact",
+      ]);
+      expect(
+        await warnings(
+          "orders-to-csv",
+          "orders.csv.yaml",
+          "field: quantity.value, type: decimal, required: true",
+          "field: quantity.amount, type: decimal, required: true",
+        ),
+      ).toEqual([
+        "orders.csv.yaml: line.QUANTITY is required and never there, so that every document fails: a canonical order has no lines[].quantity.amount; it has value, unit",
+      ]);
+    });
+
+    it("names a column that the ERP mapping does not give", async () => {
+      const [warning, ...others] = await warnings(
+        "desadv-to-csv",
+        "goods-receipts.csv.yaml",
+        "field: gtin",
+        "field: ean",
+      );
+      expect(others).toEqual([]);
+      expect(warning).toMatch(
+        /^goods-receipts\.csv\.yaml: GTIN .*: despatch-advice-to-erp\.mapping\.yaml has no [a-zA-Z]+\[\]\.ean; it has /,
+      );
+    });
+  });
+
   // Numeric data elements (type n in the registry): a quantity is of type an in the sample
   // registries, as text, so it stays as written.
   it.each([

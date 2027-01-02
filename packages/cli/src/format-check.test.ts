@@ -1,0 +1,215 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { cli } from "./testing.ts";
+
+const flows = fileURLToPath(new URL("../../../examples/flows/", import.meta.url));
+const DESPATCHES = `${flows}xml-to-desadv/despatches.xml.yaml`;
+const XML = `${flows}xml-to-desadv/fixtures/des-0100.xml`;
+
+describe("libredi format check", () => {
+  let work: string;
+  const write = async (name: string, text: string): Promise<string> => {
+    const path = join(work, name);
+    await writeFile(path, text);
+    return path;
+  };
+  const check = (...args: string[]) => cli(["format", "check", ...args]);
+  let description: string;
+
+  beforeAll(async () => {
+    work = await mkdtemp(join(tmpdir(), "libredi-check-"));
+    description = await write(
+      "orders.csv.yaml",
+      `formatVersion: 1
+format: csv
+separator: ";"
+decimalMark: ","
+datePattern: dd/MM/yyyy
+encoding: utf-8
+lineEnding: lf
+files:
+  - name: orders.csv
+    header: true
+    records:
+      - name: line
+        source: lines
+        columns:
+          - { name: ORDER, documentField: number, groupBy: true }
+          - { name: DATE, documentField: date, type: date }
+          - { name: ITEM, field: item, required: true }
+          - { name: QUANTITY, field: quantity, type: decimal }
+          - { name: BATCH, field: batch }
+`,
+    );
+  });
+  afterAll(() => rm(work, { recursive: true, force: true }));
+  const HEADER = "ORDER;DATE;ITEM;QUANTITY;BATCH\n";
+
+  it("says that a description is valid, and every problem of one that is not", async () => {
+    const valid = await check(DESPATCHES);
+    expect([valid.status, valid.err, valid.out]).toEqual([
+      0,
+      "",
+      `${DESPATCHES}: a valid description of XML files\n`,
+    ]);
+    const wrong = await write(
+      "wrong.yaml",
+      "formatVersion: 1\nformat: csv\nfiles:\n  - name: a.csv\n    records:\n      - name: r\n        columns:\n          - { name: A, field: a, scale: 2 }\n          - { name: A, field: b, type: date, datePattern: dd/mm/yyyy }\n",
+    );
+    const ran = await check(wrong);
+    expect([ran.status, ran.out]).toEqual([3, ""]);
+    expect(ran.err).toContain(`libredi: ${wrong} is not a valid description:\n  /files/0/`);
+    expect(ran.err.trimEnd().split("\n").length).toBeGreaterThan(2);
+    const broken = await check(await write("broken.yaml", "format: [csv\n"));
+    expect([broken.status, broken.out]).toEqual([3, ""]);
+    expect(broken.err).toMatch(/^libredi: cannot read .*broken\.yaml: /);
+  });
+
+  it("reads each file, and says where one does not follow the description", async () => {
+    const good = await write(
+      "2030-10-01.csv",
+      `${HEADER}PO-1;15/10/2030;A;12,50;\nPO-1;15/10/2030;B;1;\nPO-2;16/10/2030;A;3;\n`,
+    );
+    const other = await write("2030-10-02.csv", `${HEADER}PO-3;17/10/2030;A;007,50;\n`);
+    const bad = await write(
+      "2030-10-03.csv",
+      `${HEADER}PO-4;15/10/2030;A;1;\nPO-5;31/02/2030;A;1;\n`,
+    );
+    const ran = await check(description, good, other, bad);
+    expect([ran.status, ran.err]).toEqual([1, ""]);
+    expect(ran.out.split("\n")).toEqual([
+      `${description}: a valid description of CSV files`,
+      `${good}: 2 documents; written again, the same file`,
+      `${other}: 1 document; written again, another file from line 2`,
+      expect.stringMatching(/2030-10-03\.csv: line 3, .*column DATE: "31\/02\/2030" is not a date/),
+      "2 of 3 files read",
+      "No file had a value for:",
+      "  BATCH (lines[].batch)",
+      "",
+    ]);
+    expect((await check(description, good, other)).status).toBe(0);
+  });
+
+  it("finds the field of an XML description whose path is not in the files", async () => {
+    const text = await readFile(DESPATCHES, "utf8");
+    const mistyped = await write("mistyped.yaml", text.replace("path: Batch,", "path: Bach,"));
+    const ran = await check(mistyped, XML);
+    expect(ran.status).toBe(0);
+    expect(ran.out).toContain(
+      "No file had a value for:\n  /Pallets/Pallet/Content/Bach (pallets[].contents[].batch)\n",
+    );
+    const right = await check(DESPATCHES, XML);
+    expect(right.out).not.toContain("No file had a value");
+  });
+
+  it("writes the documents, as a mapping takes them, and the report apart", async () => {
+    const file = await write("documents.csv", `${HEADER}PO-1;15/10/2030;A;12,50;B\nPO-2;;A;3;\n`);
+    const ran = await check(description, file, "--documents");
+    expect(ran.status).toBe(0);
+    expect(JSON.parse(ran.out)).toEqual([
+      { number: "PO-1", date: "2030-10-15", lines: [{ item: "A", quantity: "12.50", batch: "B" }] },
+      { number: "PO-2", lines: [{ item: "A", quantity: "3" }] },
+    ]);
+    expect(ran.err).toContain("2 documents; written again, the same file");
+    const none = await check(description, await write("none.csv", HEADER), "--documents");
+    expect([none.status, JSON.parse(none.out)]).toEqual([0, []]);
+    expect(none.err).not.toContain("No file had a value");
+  });
+
+  it("writes the report as JSON", async () => {
+    const file = await write("one.csv", `${HEADER}PO-1;15/10/2030;A;12,50;\n`);
+    const bad = await write("bad.csv", "ORDER\n");
+    const ran = await check(description, file, bad, "--json");
+    expect(ran.status).toBe(1);
+    expect(JSON.parse(ran.out)).toEqual({
+      valid: true,
+      files: [
+        { file, reads: true, documents: 1, same: true },
+        { file: bad, reads: false, problem: expect.stringContaining("line 1") },
+      ],
+      empty: [{ place: "BATCH", field: "lines[].batch" }],
+    });
+  });
+
+  it("reads standard input", async () => {
+    const ran = await cli(["format", "check", description, "-"], {
+      stdin: new TextEncoder().encode(`${HEADER}PO-1;15/10/2030;A;12,50;\n`),
+    });
+    expect([ran.status, ran.out.split("\n")[1]]).toEqual([
+      0,
+      "-: 1 document; written again, the same file",
+    ]);
+  });
+
+  it("takes the files of one export together, by the names of the description", async () => {
+    const both = await write(
+      "both.yaml",
+      `formatVersion: 1
+format: csv
+encoding: utf-8
+lineEnding: lf
+files:
+  - name: headers.csv
+    records:
+      - name: header
+        columns: [{ name: ORDER, field: number, groupBy: true }]
+  - name: lines.csv
+    records:
+      - name: line
+        source: lines
+        columns:
+          - { name: ORDER, documentField: number, groupBy: true }
+          - { name: ITEM, field: item }
+`,
+    );
+    await mkdir(join(work, "export"), { recursive: true });
+    const headers = await write("export/headers.csv", "PO-1\n");
+    const lines = await write("export/lines.csv", "PO-1,A\n");
+    const ran = await check(both, headers, lines);
+    expect([ran.status, ran.out.split("\n")[1]]).toEqual([
+      0,
+      "headers.csv, lines.csv: 1 document; written again, the same file",
+    ]);
+    const unknown = await check(both, headers, description);
+    expect(unknown.status).toBe(2);
+    expect(unknown.err).toContain("which has headers.csv, lines.csv");
+  });
+
+  it("refuses to read with a description that only writes", async () => {
+    const writes = await write(
+      "writes.yaml",
+      "formatVersion: 1\nformat: xml\nroot: Order\nencoding: utf-8\n",
+    );
+    expect((await check(writes)).status).toBe(0);
+    const ran = await check(writes, XML);
+    expect([ran.status, ran.out]).toEqual([3, ""]);
+    expect(ran.err).toContain("reads no file: it describes no fields or records");
+  });
+
+  it.each([
+    [[], "format check needs a description"],
+    [["a.yaml", "--documents"], "--documents needs a file to read"],
+    [["a.yaml", "b.csv", "--documents", "--json"], "cannot be used together"],
+    [["a.yaml", "--frobnicate"], "--frobnicate"],
+  ])("is a usage error (2) for %j", async (args, message) => {
+    const ran = await check(...args);
+    expect([ran.status, ran.out]).toEqual([2, ""]);
+    expect(ran.err).toContain(message);
+    expect(ran.err).toContain("Usage: libredi format check <description>");
+  });
+
+  it("says which file cannot be opened", async () => {
+    const ran = await check(description, join(work, "no-such.csv"));
+    expect([ran.status, ran.out]).toEqual([3, ""]);
+    expect(ran.err).toContain("no-such.csv: ENOENT");
+  });
+
+  it("prints its help", async () => {
+    const ran = await check("--help");
+    expect([ran.status, ran.err]).toEqual([0, ""]);
+    expect(ran.out).toContain("Usage: libredi format check <description>");
+  });
+});

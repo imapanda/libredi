@@ -11,6 +11,7 @@ The `libredi` command line program. Today it has eight commands:
 | `libredi pilot day <pilot.yaml>` | Compares the ERP files of a day from Libredi and from the EDI provider, for each flow of the shadow pilot, and writes the reports of the day and the count of clean working days ([#161](https://github.com/imapanda/libredi/issues/161)) |
 | `libredi flow import <flow.yaml>` | Imports a flow file, its mappings and its ERP format into a test environment through the api, which the worker runs ([#452](https://github.com/imapanda/libredi/issues/452)) |
 | `libredi format propose <sample>` | Drafts the description of an ERP file from a sample of it, with each choice it made and how sure it is ([Describing an ERP file](../../docs/erp-files.md)) |
+| `libredi format check <description> [<file>...]` | Checks the description of an ERP file, and reads files of the ERP with it: how many documents each holds, what does not follow, and what no file had a value for |
 | `libredi registry build` | Builds the EDIFACT definition registry from the UN/ECE directories ([Registry generator](../../docs/registry-generator.md)) |
 
 ```bash
@@ -300,6 +301,42 @@ the columns when a line of values was taken for names: read the draft before you
 | 4 | Something else went wrong: the output exists already or cannot be written, or a bug |
 
 [Describing an ERP file](../../docs/erp-files.md) says what to do with the draft.
+
+## `libredi format check`
+
+```text
+libredi format check <description> [<file>...] [--documents | --json]
+```
+
+Checks the description of an ERP file, with every problem it has, then reads files of the ERP with
+it and writes them again, without a flow, a mapping or a registry:
+
+```text
+despatches.csv.yaml: a valid description of CSV files
+2030-10-01.csv: 12 documents; written again, the same file
+2030-10-02.csv: 3 documents; written again, another file from line 4
+2030-10-03.csv: line 3, character 8, byte 52, record line, column DATE: "31/02/2030" is not a date such as 15/10/2030
+2 of 3 files read
+No file had a value for:
+  BATCH (lines[].batch)
+```
+
+A file written again as another one is read all the same: `007,50` is written `7,50`, for instance.
+It matters when Libredi writes that file. The list at the end is where a mistake in a path shows: a
+field whose element or property has another name in the files is empty in every document, and no
+file is refused for it when the description says `unknown: ignore`.
+
+For a description of several files, give the files of one export, named as the description says.
+`--documents` writes the documents to standard output, and the report to standard error: they are
+what a mapping takes, so a document is the start of a fixture.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The description is valid, and reads every file |
+| 1 | A file does not follow the description |
+| 2 | The command line is wrong |
+| 3 | The description is not valid, or a file cannot be opened |
+| 4 | Something else went wrong: the output cannot be written, or a bug |
 
 ## `libredi convert`
 

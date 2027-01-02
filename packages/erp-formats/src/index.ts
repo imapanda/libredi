@@ -1,3 +1,5 @@
+export type { FormatValue } from "./check.ts";
+export { firstDifference, pathOf, Unfilled, valuesOf } from "./check.ts";
 export type {
   CompareOptions,
   Difference,

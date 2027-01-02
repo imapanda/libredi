@@ -42,9 +42,18 @@ without the column that it leaves out).
    - when the numbers show two decimal marks (`12,50` here and `1.1` there), `1.500` is a guess.
 4. **Name the fields** as your mapping should read them: `quantity`, not `column_7`. Mark `required`
    the values without which a document makes no sense.
-5. **Try it on other files** than the sample, a month of them if you can. Write a flow with your
-   mapping ([starting flows](starting-flows.md)) and run `libredi convert` on each. To check a file
-   that Libredi writes against the one your ERP imports today, use `libredi compare`.
+5. **Try it on other files** than the sample, a month of them if you can:
+
+   ```bash
+   pnpm --filter @libredi/cli libredi format check despatches.csv.yaml exports/*.csv
+   ```
+
+   It reads each file, says where one does not follow the description, and lists the columns and
+   fields that no file had a value for: a name that is not quite the one of the files shows there.
+   With `--documents`, it writes the documents that your mapping will take.
+6. **Write the flow** with your mapping ([starting flows](starting-flows.md)) and run
+   `libredi convert`. It warns of a column whose path nothing fills. To check a file that Libredi
+   writes against the one your ERP imports today, use `libredi compare`.
 
 A reader is strict on purpose. When a file differs from its description, it stops with the file, the
 line, the character and the column, and the message says what it found and what it expected. Each

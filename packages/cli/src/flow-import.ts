@@ -5,7 +5,7 @@ import { ApiError, createApiClient, type LibrediApi } from "@libredi/api-client"
 import { parse } from "yaml";
 import { type CliContext, EXIT } from "./context.ts";
 import { loadFlow } from "./flow.ts";
-import { reason } from "./plain.ts";
+import { plain, reason } from "./plain.ts";
 
 /*
  * `libredi flow import`: a flow file (contracts/flow, as examples/flows has them) into the
@@ -291,6 +291,9 @@ export async function flowCommand(
   } catch (error) {
     context.stderr(`libredi flow import: ${reason(error)}\n`);
     return EXIT.unreadable;
+  }
+  for (const warning of flow.warnings) {
+    context.stderr(`libredi flow import: warning: ${plain(warning)}\n`);
   }
   const baseUrl = (values["api"] as string).replace(/\/+$/, "");
   try {
