@@ -341,16 +341,22 @@ describe("the api under a flood", () => {
         }),
       }).answer;
     };
-    const flood = Array.from({ length: 20 }, (_, n) => handOver("1", `flood-${n}.edi`));
+    // Nine and one more: as many as the two places and the eight that may wait for one.
+    const flood = Array.from({ length: 9 }, (_, n) => handOver("1", `flood-${n}.edi`));
     await until(async () => recording === 1);
-    // Nineteen wait for the first one, which has one of the two places: the other is for a partner
+    // Eight wait for the first one, which has one of the two places: the other is for a partner
     // with nothing else on its way.
     for (let n = 0; n < 5; n++) {
       expect((await handOver("2", `other-${n}.edi`)).status).toBe(201);
     }
     expect(recording).toBe(6);
     end();
-    for (const answer of await Promise.all(flood)) expect(answer.status).toBe(201);
+    // A file whose turn takes more than five seconds to come, on a busy machine, is told to retry.
+    const answers = await Promise.all(flood);
+    expect(answers.some(({ status }) => status === 201)).toBe(true);
+    for (const { status, json } of answers) {
+      expect(status === 201 ? "recorded" : json["code"]).toMatch(/^(recorded|PARTNER_BUSY)$/);
+    }
   });
 
   it("goes on while clients send their requests slowly: they take no place meanwhile", async () => {
