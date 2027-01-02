@@ -9,7 +9,7 @@ check and stops cleanly; with a database (below) it runs the pipeline of `src/pi
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LIBREDI_DATABASE_URL` | none | PostgreSQL with the schema of [`packages/db`](../../packages/db/README.md), as a login role member of `libredi_worker`. Without it the worker takes no job (its queues are in PostgreSQL) and says so; it only answers its health check |
-| `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run in the worker's process (`LocalTranslator`), with a warning |
+| `LIBREDI_TRANSLATOR_URL` | none | The translator service (#254). Without it, mappings run one at a time in a process that the worker starts, with the same limits (`ProcessTranslator`), and a warning |
 | `LIBREDI_ARCHIVE_DIR` | `/var/lib/libredi/archive` | The archive folder shared with the api and the connectors (the layout of #229 and of the Go connectors) |
 | `LIBREDI_REGISTRIES_DIR` | none | The registries (JSON) of the EDIFACT directories the flows read and write |
 | `LIBREDI_WORKER_CONCURRENCY` | 4 | Jobs of the pipeline handled at the same time (ADR 12): as many consumers of `messages`, each with its own connection. A replica holds this + 8 PostgreSQL connections ([operations](../../docs/operations.md#connections)) |

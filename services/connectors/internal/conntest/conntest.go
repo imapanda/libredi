@@ -19,11 +19,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 )
 
 // Request is an EndpointTest of the contract.
@@ -72,6 +74,7 @@ var messages = map[string]string{
 	"FOLDER_MISSING":        "The folder does not exist.",
 	"PERMISSION_DENIED":     "The account may not do this in the folder.",
 	"LIST_FAILED":           "The folder could not be listed.",
+	replies.Code:            "The server answered with more than the connectors read: a folder with too many files, or not a server of this kind.",
 	"WRITE_FAILED":          "A test file could not be written and removed.",
 }
 
@@ -109,6 +112,15 @@ type run struct {
 	ctx   context.Context
 	steps []Step
 	start time.Time
+	conns []*replies.Conn // those the test opened itself
+}
+
+// limit bounds what the server of a connection of the test may answer. The libraries do not all
+// keep the error of their connection: step looks at the connections for it.
+func (r *run) limit(conn net.Conn, n int64) net.Conn {
+	c := replies.Limit(conn, n)
+	r.conns = append(r.conns, c)
+	return c
 }
 
 // step runs fn as the named step; fn returns the step's details, or a failure code.
@@ -119,6 +131,9 @@ func (r *run) step(name string, fn func(s *Step) string) bool {
 	code := fn(&s)
 	if code == "" && r.ctx.Err() != nil {
 		code = "TIMEOUT"
+	}
+	if code != "" && slices.ContainsFunc(r.conns, (*replies.Conn).Exceeded) {
+		code = replies.Code
 	}
 	s.DurationMs = time.Since(began).Milliseconds()
 	if code != "" {
@@ -199,6 +214,8 @@ func (r *run) network(host string, port int) net.Conn {
 		if err != nil {
 			return connectFailure(r.ctx, err)
 		}
+		// A test reads answers and one listing, never a file.
+		conn = r.limit(conn, replies.Listing)
 		return ""
 	})
 	return conn
@@ -225,8 +242,11 @@ func kindLabel(kind string) string {
 // connectFailure is the code of a failed connection: refused by the destination guard,
 // timed out, or not accepted.
 func connectFailure(ctx context.Context, err error) string {
-	if errors.Is(err, egress.ErrForbidden) {
+	switch {
+	case errors.Is(err, egress.ErrForbidden):
 		return "DESTINATION_FORBIDDEN"
+	case errors.Is(err, replies.ErrTooLong):
+		return replies.Code
 	}
 	return timeoutOr(ctx, "CONNECT_FAILED")
 }
@@ -245,6 +265,8 @@ func fsCode(err error, fallback string) string {
 		return "FOLDER_MISSING"
 	case errors.Is(err, fs.ErrPermission):
 		return "PERMISSION_DENIED"
+	case errors.Is(err, replies.ErrTooLong):
+		return replies.Code
 	default:
 		return fallback
 	}
