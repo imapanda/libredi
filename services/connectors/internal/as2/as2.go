@@ -42,6 +42,11 @@ func (f Folders) setAside() string { return filepath.Join(f.Exchange, "set-aside
 func (f Folders) outcomes() string { return filepath.Join(f.Exchange, "outcomes") }
 func (f Folders) relayed() string  { return filepath.Join(f.Exchange, "relayed") }
 func (f Folders) state() string    { return filepath.Join(f.Exchange, "state") }
+
+// progress is the file whose date is the last time the gateway worked on a file of an endpoint.
+func (f Folders) progress(endpointID string) string {
+	return filepath.Join(f.outcomes(), endpointID+".progress")
+}
 func (f Folders) outcome(delivery string) string {
 	return filepath.Join(f.outcomes(), delivery+".json")
 }

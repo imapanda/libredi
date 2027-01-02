@@ -93,20 +93,37 @@ func clean(ctx context.Context, root string, now time.Time, age time.Duration, o
 	return removed, err
 }
 
-// Backlog is what waits in the folders: the age of the oldest file the gateway has not taken, and of
-// the oldest one it received that is not recorded. Zero when nothing waits.
+// Backlog is what waits in the folders: for how long the gateway has taken no file of an endpoint that has
+// some, the longest of them, and the age of the oldest file it received that is not recorded. Zero when
+// nothing waits. Files that wait their turn behind those of a slow partner are no trouble of the gateway.
 func Backlog(folders Folders, now time.Time) (toSend, received time.Duration) {
-	oldest := func(root, suffix string) (age time.Duration) {
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), suffix) {
-				return nil
+	oldest := func(folder, suffix string) (at time.Time) {
+		entries, _ := os.ReadDir(folder)
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".") || !strings.HasSuffix(entry.Name(), suffix) {
+				continue
 			}
-			if info, err := entry.Info(); err == nil {
-				age = max(age, now.Sub(info.ModTime()))
+			if info, err := entry.Info(); err == nil && (at.IsZero() || info.ModTime().Before(at)) {
+				at = info.ModTime()
 			}
-			return nil
-		})
-		return age
+		}
+		return at
 	}
-	return oldest(filepath.Join(folders.Exchange, "outbox"), ""), oldest(folders.inbox(), ".json")
+	each := func(root string, age func(folder, id string) time.Time) (longest time.Duration) {
+		endpoints, _ := os.ReadDir(root)
+		for _, e := range endpoints {
+			if at := age(filepath.Join(root, e.Name()), e.Name()); e.IsDir() && !at.IsZero() {
+				longest = max(longest, now.Sub(at))
+			}
+		}
+		return longest
+	}
+	toSend = each(filepath.Join(folders.Exchange, "outbox"), func(folder, id string) time.Time {
+		at := oldest(folder, "")
+		if last := lastProgress(folders, id); !at.IsZero() && last.After(at) {
+			return last
+		}
+		return at
+	})
+	return toSend, each(folders.inbox(), func(folder, _ string) time.Time { return oldest(folder, ".json") })
 }

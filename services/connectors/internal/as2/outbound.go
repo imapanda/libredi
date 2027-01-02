@@ -1,6 +1,7 @@
 package as2
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/imapanda/libredi/services/connectors/internal/egress"
@@ -62,9 +64,17 @@ const (
 	firstLook = 3 * time.Second
 	// lookAtMost bounds the wait between two looks.
 	lookAtMost = time.Minute
-	// DefaultGatewayWait is how long a file may stay in the outbox before the attempt fails: the
-	// gateway is down, or has not been given the endpoint.
+	// DefaultGatewayWait is how long a file may stay in the outbox while the gateway takes no other one of
+	// the same endpoint, before the attempt fails: the gateway is down, or has not been given the endpoint.
+	// Behind the files of a partner that is slow to answer, a file waits its turn.
 	DefaultGatewayWait = 15 * time.Minute
+	// mostWait ends the attempt all the same: a file that others pass for so long is not waiting for a turn.
+	mostWait = 6 * time.Hour
+	// DefaultMostWaiting is how many files of an endpoint are in the outbox: what it takes for the gateway never
+	// to run out of them, and no more. The queue holds the others, and survives better.
+	DefaultMostWaiting = 500
+	// fullLook is when a delivery that found the outbox full tries again.
+	fullLook = 30 * time.Second
 	// DefaultReceiptWait is how long a message handed over may go without an outcome. The gateway
 	// gives up after an hour without an asynchronous receipt (AS2_RECEIPT_WAIT_SECONDS) and says so;
 	// this is for a gateway that says nothing.
@@ -87,9 +97,10 @@ type outcome struct {
 // Outbox hands deliveries to the gateway.
 type Outbox struct {
 	Folders Folders
-	// GatewayWait and ReceiptWait replace the defaults when set.
+	// GatewayWait, ReceiptWait and MostWaiting replace the defaults when set.
 	GatewayWait time.Duration
 	ReceiptWait time.Duration
+	MostWaiting int
 	Now         func() time.Time
 }
 
@@ -130,6 +141,7 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 				got.At = info.ModTime()
 			}
 		}
+		o.worked(e.ID, got.At)
 		return o.settle(id, file, got)
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
@@ -138,7 +150,12 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 	info, err := os.Stat(waiting)
 	switch {
 	case err == nil: // the gateway has not taken it yet
-		if waited := o.now().Sub(info.ModTime()); waited < orDefault(o.GatewayWait, DefaultGatewayWait) {
+		waited := o.now().Sub(info.ModTime())
+		since := waited
+		if last := lastProgress(o.Folders, e.ID); last.After(info.ModTime()) {
+			since = o.now().Sub(last)
+		}
+		if since < orDefault(o.GatewayWait, DefaultGatewayWait) && waited < mostWait {
 			return nil, busy(waited)
 		}
 		// Taken back before the attempt fails. The gateway moves a file to take it: one of the two gets it.
@@ -150,6 +167,11 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 		return nil, errors.Join(fmt.Errorf("%w: it has not taken the file", ErrInterrupted), remove(o.mark(id)))
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
+	}
+	if full, err := o.full(e.ID); err != nil {
+		return nil, err
+	} else if full {
+		return nil, retry.After(fmt.Errorf("%w: the gateway has enough files of this endpoint", jobs.ErrBusy), fullLook)
 	}
 	// Before anything else, and for one replica only: a queue gives a job again when the first replica
 	// takes too long, to open the file from the archive for instance.
@@ -185,6 +207,41 @@ func (o *Outbox) handOver(ctx context.Context, e Endpoint, id string, d Delivery
 		return err
 	}
 	return publishNew(o.Folders.outbox(e.ID), id+"|"+d.FileName, contextReader{ctx, body})
+}
+
+// full reports whether the gateway has enough files of an endpoint to go on with. Replicas that look at the
+// same moment may pass the bound by one each.
+func (o *Outbox) full(endpointID string) (bool, error) {
+	entries, err := os.ReadDir(o.Folders.outbox(endpointID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return len(entries) >= cmp.Or(o.MostWaiting, DefaultMostWaiting), err
+}
+
+// worked notes that the gateway worked on a file of an endpoint, for every replica. At best: without it, a
+// file waits for no more than GatewayWait.
+func (o *Outbox) worked(endpointID string, at time.Time) {
+	if now := o.now(); at.After(now) {
+		at = now
+	}
+	if !at.After(lastProgress(o.Folders, endpointID)) {
+		return
+	}
+	name := o.Folders.progress(endpointID)
+	if f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600); err == nil {
+		_ = f.Close()
+		_ = os.Chtimes(name, at, at)
+	}
+}
+
+// lastProgress is the last time the gateway is known to have worked on a file of an endpoint.
+func lastProgress(folders Folders, endpointID string) time.Time {
+	info, err := os.Lstat(folders.progress(endpointID))
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 // Knows reports whether a delivery is under way, or over and not read yet: it then goes on to its end,

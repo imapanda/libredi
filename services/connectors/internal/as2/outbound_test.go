@@ -3,6 +3,7 @@ package as2
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -312,5 +313,66 @@ func TestASlowReplicaDoesNotHandOverWhatTheGatewayHas(t *testing.T) {
 	}
 	if left := listed(t, x.o.Folders.outbox("12")); len(left) != 0 {
 		t.Errorf("in the outbox: %v", left)
+	}
+}
+
+// A partner that answers slowly, with more files for it than the gateway takes in GatewayWait: they wait
+// their turn. None loses an attempt, and the folder never holds them all.
+func TestTheFilesOfASlowPartnerWaitTheirTurn(t *testing.T) {
+	f, now := folders(t), time.Now()
+	o := &Outbox{Folders: f, Now: func() time.Time { return now }, MostWaiting: 30}
+	const files = 80
+	key := func(n int) string { return fmt.Sprintf("%032x", n+1) }
+	done := map[string]bool{}
+	var failed error
+	most := 0
+	for round := 0; len(done) < files && round < 2*files; round++ {
+		for n := range files {
+			if done[key(n)] {
+				continue
+			}
+			receipt, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: key(n), FileName: "invoice.edi",
+				Open: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("UNA")), nil }})
+			switch {
+			case receipt != nil:
+				done[key(n)] = true
+			case !errors.Is(err, jobs.ErrBusy):
+				failed = errors.Join(failed, err)
+			}
+			if failed != nil {
+				t.Fatalf("after %s: %v", now.Sub(time.Now()).Round(time.Minute), failed)
+			}
+		}
+		// The gateway: a file every fifteen seconds, any of them, as a folder is not read in an order.
+		waiting := listed(t, f.outbox("12"))
+		most = max(most, len(waiting))
+		for _, name := range waiting[max(0, len(waiting)-2):] {
+			if err := os.Remove(filepath.Join(f.outbox("12"), name)); err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(t, f.outcome(name[:32]), map[string]any{"outcome": "delivered", "messageId": "<m>",
+				"disposition": "automatic-action/MDN-sent-automatically; processed", "mic": "abc=, sha-256", "at": now})
+		}
+		if toSend, _ := Backlog(f, now); toSend > time.Minute {
+			t.Fatalf("the gateway is said to take nothing for %s", toSend)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	if len(done) != files || most > o.MostWaiting {
+		t.Errorf("%d delivered of %d, %d in the outbox at most", len(done), files, most)
+	}
+	// The gateway stops: the next ones are taken back after GatewayWait, not before.
+	if _, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: key(files), FileName: "a.edi",
+		Open: func(context.Context) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("UNA")), nil }}); !errors.Is(err, jobs.ErrBusy) {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		after time.Duration
+		want  error
+	}{{DefaultGatewayWait - 3*time.Minute, jobs.ErrBusy}, {4 * time.Minute, ErrInterrupted}} {
+		now = now.Add(c.after)
+		if _, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: key(files), FileName: "a.edi"}); !errors.Is(err, c.want) {
+			t.Errorf("%v, want %v", err, c.want)
+		}
 	}
 }
