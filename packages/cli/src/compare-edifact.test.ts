@@ -364,7 +364,9 @@ describe("libredi compare-edifact", () => {
       text(changed(invoice, { [last]: "UNZ+1+IC000950+X'" })),
     );
     expect(more.status).toBe(1);
+    // Both: the file is not valid, and what is in it that should not be.
     expect(differences(more.report)).toMatchObject([
+      { kind: "envelope", side: "theirs", code: "UNEXPECTED_ELEMENT" },
       { kind: "element", segment: "UNZ", element: 3, ours: { value: "" }, theirs: { value: "X" } },
     ]);
     const unt = invoice.at(-2) as string;

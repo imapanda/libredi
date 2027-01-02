@@ -260,8 +260,8 @@ function writtenOf(bytes: Uint8Array, message: Message): Record<string, string> 
     separators.repetition ?? separators.release,
   ]);
   let needless = 0;
-  // A space for the release character says that there is none.
-  for (let i = message.start; separators.release !== 0x20 && i < message.end; i++) {
+  // Null when the UNA string says that there is no release character.
+  for (let i = message.start; separators.release !== null && i < message.end; i++) {
     if (bytes[i] !== separators.release) continue;
     i++;
     if (!service.has(bytes[i] as number)) needless++;
