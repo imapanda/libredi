@@ -293,7 +293,7 @@ describe("scripts/check-stack.sh", { timeout: 30_000 }, () => {
 
   it("takes the check of the archive, which runs in a container of migrate, for no fault", () => {
     const run = check([], {
-      STUB_PS: `migrate|running||0\n${HEALTHY.STUB_PS}`,
+      STUB_PS: `migrate|running||0\n${HEALTHY["STUB_PS"]}`,
     });
     expect(run.out).toContain("ok       migrate: the migrations ran");
     expect(run.status).toBe(0);
