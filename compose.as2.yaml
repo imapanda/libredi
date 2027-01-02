@@ -44,12 +44,14 @@ x-as2-proxy: &as2-proxy
   environment:
     LIBREDI_PROXY_BODY_TIMEOUT: ${LIBREDI_PROXY_BODY_TIMEOUT:-15m}
     LIBREDI_PROXY_WRITE_TIMEOUT: ${LIBREDI_PROXY_WRITE_TIMEOUT:-20m}
+    LIBREDI_AS2_MAX_BODY: ${LIBREDI_AS2_MAX_BODY:-70MiB}
+    LIBREDI_PROXY_EXTRA_ROUTES: import /etc/caddy/as2.caddy
   volumes:
-    - ./infra/caddy/as2.caddy:/etc/caddy/routes.d/as2.caddy:ro
+    - ./infra/caddy/as2.caddy:/etc/caddy/as2.caddy:ro
 
 x-as2-gateway: &as2-gateway
   profiles: [as2]
-  image: libredi/as2-gateway:local
+  image: ${COMPOSE_PROJECT_NAME:-libredi}-as2-gateway
   user: "${LIBREDI_UID:?Run scripts/init-env.sh}:${LIBREDI_GID:?Run scripts/init-env.sh}"
   restart: unless-stopped
   init: true

@@ -36,6 +36,7 @@ cleanup() {
   fi
   if [ "${E2E_KEEP:-}" = "" ]; then
     compose down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+    docker image rm "$project-as2-gateway" >/dev/null 2>&1 || true # it has a name, which "local" leaves
     rm -rf "$work"
   else
     echo "Left running as project $project; files in $work"
@@ -168,37 +169,60 @@ echo "The partner sends an ORDERS, with a receipt in the answer..."
 # The gateway takes the partner once the connectors have given it the new configuration.
 wait_for 90 "a message of the partner taken" taken "$orders"
 echo "  its receipt: $(jq -c '{disposition}' "$work/answer")"
-wait_for 90 "the order in the ERP's folder" sh -c "[ \"\$(find '$work/erp/in' -name 'orders-*.csv' | wc -l)\" -ge 1 ]"
-find "$work/erp/in" -name 'orders-*.csv' -exec cmp {} examples/flows/orders-to-csv/fixtures/po-0100.orders.csv \;
+some_orders() { [ "$(erp_files)" -ge 1 ]; }
+wait_for 90 "the order in the ERP's folder" some_orders
+for file in "$work"/erp/in/orders-*.csv; do
+  cmp "$file" examples/flows/orders-to-csv/fixtures/po-0100.orders.csv || fail "the ERP has another order than the partner's"
+done
 
 echo "...and with a receipt that comes later, through the connectors."
 taken_later "$orders" >/dev/null || fail "no asynchronous receipt: $(cat "$work/answer")"
 
 messages() { api GET "/messages?environment=test&limit=50"; }
-# proven N: N messages delivered to the partner's station, each with its receipt.
+# proven N: N messages to the partner are delivered, and the api shows a receipt for each: the partner's
+# signed answer, with the digest of what it received.
 proven() {
-  compose exec -T postgres psql --quiet --tuples-only --no-align --username=libredi --dbname=libredi -c "
-    SELECT count(*) FROM api.messages m JOIN api.outputs o ON o.message_id = m.id JOIN api.output_files f ON f.output_id = o.id
-    WHERE m.direction = 'outbound' AND m.state = 'delivered' AND f.delivered_at IS NOT NULL
-      AND f.receipt ->> 'kind' = 'as2-mdn' AND f.receipt ->> 'mic' LIKE '%sha-256'" | grep -qx "$1"
+  messages | jq -r '.items[] | select(.direction == "outbound" and .state == "delivered") | .id' >"$work/delivered"
+  count=0
+  while read -r id; do
+    api GET "/messages/$id/history" </dev/null | jq -e '[.outputs[].files[].receipt] | length == 1 and
+      all(.[]; .kind == "as2-mdn" and (.mic | test(", *sha-256$")) and (.disposition | test("processed$")))' >/dev/null &&
+      count=$((count + 1))
+  done <"$work/delivered"
+  [ "$count" -eq "$1" ]
 }
 received() { find "$work/received" -type f | wc -l | grep -qx "$1"; }
+# The station says each request it gets: whether the last message asked for a receipt that comes later.
+asked_later() {
+  compose logs --no-color --no-log-prefix partner | grep '"event":"request"' | tail -n 1 | jq -r .asyncMdn
+}
 
 echo "The ERP gives a despatch, the partner answers with a receipt..."
 cp examples/flows/csv-to-desadv/fixtures/des-0001.csv "$work/erp/out/despatch-1.csv"
 wait_for 120 "the despatch delivered, with its receipt" proven 1
 received 1 || fail "the partner's station has $(find "$work/received" -type f | wc -l) files, not 1"
-find "$work/received" -type f -exec grep -q 'UNH+.*DESADV' {} \; || fail "what the partner has is no DESADV"
+grep -rqE 'UNH\+[^+]+\+DESADV:' "$work/received" || fail "what the partner has is no DESADV"
+grep -rq 'DES-0001' "$work/received" || fail "the partner has another despatch than the ERP's"
+[ "$(asked_later)" = false ] || fail "the first message asked for a receipt that comes later"
 
 echo "...then with one that comes later, to /as2/receipts."
+configuration() { compose exec -T as2-gateway cat /run/as2/current; }
+first=$(configuration)
 api PATCH "/environments/test/endpoints/$endpoint" '{
   "settings": { "url": "http://partner:8080/", "receiptUrl": "http://partner:8081/", "allowHttp": true,
                 "as2From": "LIBREDI", "as2To": "ACME", "receipt": "async", "compress": true }
 }' >/dev/null
-sleep 30 # the connectors look at the configuration every few seconds, the gateway too
+changed() { [ "$(configuration)" != "$first" ]; }
+wait_for 60 "a new configuration from the connectors" changed
+handed_over() { compose logs --no-color --no-log-prefix as2-gateway | grep -qF "configuration $(configuration) handed over"; }
+wait_for 60 "the new configuration in the gateway" handed_over
+sleep 10 # OpenAS2 looks at its files every 5 seconds
 sed 's/DES-0001/DES-0002/g' examples/flows/csv-to-desadv/fixtures/des-0001.csv >"$work/erp/out/despatch-2.csv"
 wait_for 120 "the second despatch delivered, with its receipt" proven 2
 received 2 || fail "the partner's station has $(find "$work/received" -type f | wc -l) files, not 2"
+grep -rq 'DES-0002' "$work/received" || fail "the partner does not have the second despatch"
+# It has one address for such a receipt: the installation's, /as2/receipts (e2e/compose.as2.yaml).
+[ "$(asked_later)" = true ] || fail "the second message did not ask for a receipt that comes later"
 
 echo "The gateway has no way out."
 compose exec -T as2-gateway sh -c 'wget -q -T 5 -O /dev/null http://partner:8080/' 2>/dev/null &&
@@ -210,7 +234,7 @@ echo "The gateway is killed, and starts again by itself..."
 before=$(erp_files)
 container=$(compose ps --quiet as2-gateway)
 docker exec "$container" sh -c 'kill -9 $(pidof java)' || true
-wait_for 90 "a message taken after the gateway was killed" taken /flows/orders-to-csv/fixtures/po-0100.edi
+wait_for 90 "a message taken after the gateway was killed" taken "$orders"
 [ "$(docker inspect --format '{{.RestartCount}}' "$container")" -ge 1 ] || fail "the gateway was not restarted"
 echo "  $before orders before, $(messages | jq '.items | length') messages in all."
 

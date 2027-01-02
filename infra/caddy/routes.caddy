@@ -134,8 +134,8 @@
 			import upstream mcp
 		}
 
-		# The routes an overlay of Compose adds: compose.as2.yaml mounts one there. None by default.
-		import /etc/caddy/routes.d/*.caddy
+		# A line of its own for an overlay of Compose: compose.as2.yaml sets it to the import of as2.caddy.
+		{$LIBREDI_PROXY_EXTRA_ROUTES}
 
 		# worker, translator and connectors are internal: they are not routed.
 		# Everything else is the console, whose own server answers unknown paths with its page and

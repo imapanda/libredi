@@ -120,9 +120,15 @@ describe("compose.as2.yaml", () => {
     for (const name of ["proxy", "proxy-tls"]) {
       const proxy = overlay.services[name];
       expect(proxy?.networks).toEqual(["as2"]);
-      expect(proxy?.volumes).toEqual(["./infra/caddy/as2.caddy:/etc/caddy/routes.d/as2.caddy:ro"]);
+      expect(proxy?.volumes).toEqual(["./infra/caddy/as2.caddy:/etc/caddy/as2.caddy:ro"]);
+      expect(proxy?.environment?.["LIBREDI_PROXY_EXTRA_ROUTES"]).toBe(
+        "import /etc/caddy/as2.caddy",
+      );
+      expect(proxy?.environment).toHaveProperty("LIBREDI_AS2_MAX_BODY"); // as2.caddy reads it
     }
-    expect(read("infra/caddy/routes.caddy")).toContain("import /etc/caddy/routes.d/*.caddy");
+    // Empty without the overlay, and then the proxy reads the file as if the line were not there.
+    expect(read("infra/caddy/routes.caddy")).toMatch(/^\t\t\{\$LIBREDI_PROXY_EXTRA_ROUTES\}$/m);
+    expect(JSON.stringify(base)).not.toContain("LIBREDI_PROXY_EXTRA_ROUTES");
     const routes = read("infra/caddy/as2.caddy");
     expect(routes).toMatch(/handle \/as2\/receipts \{[^#]*import as2 as2-gateway 10081/);
     expect(routes).toMatch(/handle \/as2 \{[^#]*import as2 as2-messages 10080/);

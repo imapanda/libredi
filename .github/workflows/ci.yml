@@ -315,6 +315,8 @@ jobs:
               - 'infra/sftpgo/**'
               - 'e2e/compose.sftp.yaml'
               - 'scripts/test-sftp-isolation.sh'
+              - 'scripts/sftp-gateway.sh'
+              - 'scripts/check-go-live.sh'
             # Messages and receipts both ways over AS2, on the whole stack (#168). The gateway itself is
             # as2-matrix's; this is what the connectors, the worker and the proxy do with it.
             as2-e2e:
@@ -322,14 +324,17 @@ jobs:
               - 'compose.yaml'
               - 'compose.as2.yaml'
               - 'e2e/compose.as2.yaml'
+              - 'examples/flows/**'
               - 'infra/as2-gateway/**'
               - 'infra/caddy/**'
-              - 'packages/db/migrations/**'
+              - 'packages/cli/**'
+              - 'packages/db/**'
+              - 'packages/edifact/src/testing/**'
               - 'scripts/test-as2.sh'
+              - 'services/api/**'
               - 'services/connectors/**'
+              - 'services/worker/**'
               - 'tools/as2-partner/**'
-              - 'scripts/sftp-gateway.sh'
-              - 'scripts/check-go-live.sh'
             database:
               - *ts-shared
               - 'infra/postgres/**'
