@@ -60,12 +60,14 @@ async function receive(
   bytes: Uint8Array,
   withAcknowledgements = true,
   release = "01B",
+  environment: "test" | "production" = "production",
+  overrides: Partial<InboundFlow> = {},
 ): Promise<string> {
   const id = randomUUID();
   const fileSha256 = await archive.put(bytes);
   store.add({
     id,
-    environment: "test",
+    environment,
     flowId: "distributor-orders",
     state: "received",
     fileSha256,
@@ -75,7 +77,7 @@ async function receive(
     type: "message.parse",
     version: 1,
     messageId: id,
-    environment: "test",
+    environment,
     enqueuedAt: new Date().toISOString(),
     payload: { fileSha256 },
   });
@@ -83,7 +85,7 @@ async function receive(
     store,
     archive,
     translator: new LocalTranslator(archive),
-    flows: new MemoryFlows([await flow(withAcknowledgements, release)]),
+    flows: new MemoryFlows([{ ...(await flow(withAcknowledgements, release)), ...overrides }]),
     references: new MemoryReferences({ prefix: "CT", first: 1 }),
     now: () => new Date("2030-10-15T09:00Z"),
   });
@@ -138,6 +140,165 @@ describe("the CONTRL the worker sends back", () => {
       { reference: "IC000112", outcome: "accepted" },
     ]);
     expect(store.transitions.get(id)?.[1]?.to).toBe("validated");
+  });
+
+  it.each([
+    // The environment of the message, whether the interchange says it is a test, and the CONTRL's.
+    ["test", false, true],
+    ["test", true, true],
+    ["production", false, false],
+    ["production", true, true],
+  ] as const)(
+    "in %s, answers an interchange whose test indicator is %s with one that is %s (#604)",
+    async (environment, received, answered) => {
+      const marked = new TextDecoder("latin1").decode(await read(ASKS));
+      const text = received ? marked : marked.replace("+LBRTEST+1'", "+LBRTEST'");
+      expect(text === marked).toBe(received);
+      await receive(new TextEncoder().encode(text), true, "01B", environment);
+      const [answer] = await contrls();
+      const contrl = new TextDecoder().decode(
+        await archive.get(answer?.job.payload["archiveSha256"] as string),
+      );
+      const unb = contrl.split("\n").find((line) => line.startsWith("UNB"));
+      expect(unb).toMatch(answered ? /\+CT000001\+\+\+\+\+\+1'$/ : /\+CT000001'$/);
+    },
+  );
+
+  it("names the CONTRL with its message where other partners' CONTRLs go too, and a test's as a test (#608)", async () => {
+    const bytes = new Uint8Array(await read(ASKS));
+    const shared = {
+      acknowledgements: { endpoint: "distributor-sftp", fileNames: "per-message" as const },
+    };
+    const first = await receive(bytes, true, "01B", "production", shared);
+    const second = await receive(bytes, true, "01B", "test", shared);
+    await receive(bytes, true, "01B", "test");
+    const names = (await contrls()).map(({ job }) => job.payload["fileName"]);
+    expect(names).toEqual([
+      `CT000001-${first}.contrl.edi`,
+      `CT000001-${second}.test.contrl.edi`,
+      "CT000001.test.contrl.edi",
+    ]);
+  });
+
+  it.each(["first", "last", "between"] as const)(
+    "loses no order of a file whose CONTRL comes %s: the file fails, and its orders are rejected (#651)",
+    async (place) => {
+      const contrl = (await read("samples/edifact/valid/contrl-s3-unoa-accepted.edi"))
+        .toString("latin1")
+        // From the partner, as an interchange that asks for an answer itself, which it never gets.
+        .replace(
+          "UNB+UNOA:3+9520000000035:14+9520000000011:14",
+          "UNB+UNOA:3+9520000000011:14+9520000000035:14",
+        )
+        .replace("+IC000119'", "+IC000119++++1'");
+      const order = (await read(ASKS)).toString("latin1");
+      const bare = (text: string) => text.slice(text.indexOf("UNB+"));
+      const again = bare(order).replaceAll("IC000112", "IC000113");
+      const text = {
+        first: contrl + bare(order),
+        last: order + bare(contrl),
+        between: order + bare(contrl) + again,
+      }[place];
+      const id = await receive(new TextEncoder().encode(text));
+      const moves = store.transitions.get(id) ?? [];
+      expect(moves.map((move) => `${move.from}>${move.to}`)).toEqual([
+        "received>parsed",
+        "parsed>failed",
+      ]);
+      expect(moves.at(-1)?.error?.code).toBe("CONTRL_MIXED");
+      expect(moves.at(-1)?.error?.message).toContain(
+        place === "first"
+          ? "interchange 1 of the file is an acknowledgement (CONTRL) and interchange 2 is not"
+          : "interchange 2 of the file is an acknowledgement (CONTRL) and interchange 1 is not",
+      );
+      expect(store.documents.get(id)).toBeUndefined();
+      // The partner knows that its orders were not taken; no CONTRL answers a CONTRL.
+      const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+      expect(answers.map((a) => [a.reference, a.outcome])).toEqual(
+        (place === "between" ? ["IC000112", "IC000113"] : ["IC000112"]).map((r) => [r, "rejected"]),
+      );
+      expect((await contrls()).map(({ job }) => job.payload["fileName"])).toEqual(
+        place === "between"
+          ? ["CT000001.contrl.edi", "CT000002.contrl.edi"]
+          : ["CT000001.contrl.edi"],
+      );
+    },
+  );
+
+  it("checks a partner's file, and answers it, with the rules of the partner (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const numbered = (number: string, reference: string) => {
+      const changed = text
+        .replace(/(BGM\+[^+]*\+)[^+']+/, (_all, head: string) => `${head}${number}`)
+        .replaceAll("IC000112", reference);
+      expect(changed).toContain(number);
+      return new TextEncoder().encode(changed);
+    };
+    const rules = (maxLength: number): Partial<InboundFlow> => ({
+      overrides: [{ directory, dataElements: { "1004": { maxLength } } }],
+    });
+    const long = "P".repeat(36);
+    const ends: (string | undefined)[] = [];
+    for (const [number, reference, overrides] of [
+      // Longer than the directory allows, then as long as the partner is allowed.
+      [long, "IC1", {}],
+      [long, "IC2", rules(40)],
+      // As the directory allows, and longer than the partner says it writes.
+      ["PO-12345", "IC3", rules(6)],
+    ] as const) {
+      const id = await receive(numbered(number, reference), true, "01B", "production", overrides);
+      // What the check says: the mapping, written for another directory, comes after it.
+      const moves = store.transitions.get(id) ?? [];
+      const valid = moves.some((move) => move.to === "validated");
+      ends.push(valid ? "validated" : moves.at(-1)?.error?.code);
+    }
+    expect(ends).toEqual(["VALUE_TOO_LONG", "validated", "VALUE_TOO_LONG"]);
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.outcome])).toEqual([
+      ["IC1", "rejected"],
+      ["IC2", "accepted"],
+      ["IC3", "rejected"],
+    ]);
+  });
+
+  it("reads all that a partner's rules let it send, or fails the file at once (#711)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const bgm = /BGM\+[^']*'\s*/.exec(text)?.[0] as string;
+    const second = bgm.replace(/(BGM\+[^+]*\+)[^+']+/, "$1SECOND");
+    const twice = text
+      .replace(bgm, `${bgm}${second}`)
+      .replace(/UNT\+(\d+)/, (_all, n) => `UNT+${Number(n) + 1}`);
+    const received = (reference: string, overrides: NonNullable<InboundFlow["overrides"]>) =>
+      receive(
+        new TextEncoder().encode(twice.replaceAll("IC000112", reference)),
+        true,
+        "01B",
+        "production",
+        { overrides },
+      );
+    // A rule that lets it come twice: both are in the tree the mappings read.
+    const listed = await received("IC1", [
+      { directory, messages: { ORDERS: { nodes: { BGM: { maxOccurs: 2 } } } } },
+    ]);
+    const sha256 = store.documents.get(listed)?.[0]?.edifact as string;
+    const tree = JSON.parse(new TextDecoder().decode(await archive.get(sha256)));
+    expect(JSON.stringify(tree.BGM)).toContain("SECOND");
+    expect(tree.BGM).toHaveLength(2);
+    // One that only hides the error: the tree has room for one, and the other would be lost.
+    const hidden = await received("IC2", [
+      { directory, severity: { TOO_MANY_REPETITIONS: "off" } },
+    ]);
+    const last = store.transitions.get(hidden)?.at(-1);
+    expect([last?.from, last?.to, last?.error?.code]).toEqual([
+      "parsed",
+      "failed",
+      "MESSAGE_NOT_READ",
+    ]);
+    expect(last?.error?.message).toContain("maxOccurs");
+    const answers = (await contrls()).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => a.outcome)).toEqual(["accepted", "rejected"]);
   });
 
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
