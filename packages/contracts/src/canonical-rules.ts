@@ -132,8 +132,10 @@ function decimalsOf(invoice: Invoice): number {
   }
   const { decimals } = lastCurrency;
   if (decimals === CENTS) return CENTS;
-  const { netTotal, taxTotal, grossTotal } = totals;
-  const amounts = [netTotal, taxTotal, grossTotal];
+  const { netTotal, taxTotal, grossTotal, payableAmount } = totals;
+  const { prepaidAmount = "0", roundingAmount = "0" } = totals;
+  // All of them: one in thousandths is enough to say that the others are exact to the thousandth.
+  const amounts = [netTotal, taxTotal, grossTotal, payableAmount, prepaidAmount, roundingAmount];
   for (const { taxableAmount, taxAmount } of taxSubtotals) amounts.push(taxableAmount, taxAmount);
   const coarser = Math.min(decimals, CENTS);
   const someFiner = amounts.some((amount) => isFiner(exact(amount), coarser));

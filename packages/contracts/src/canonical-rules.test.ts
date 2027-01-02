@@ -301,6 +301,14 @@ describe("the rules between the fields of an invoice", () => {
     expect(check(ofLines(["10.555"], "10.556", "2.005", "12.561", "19", "TND"))).toMatchObject({
       rule: "netTotal",
     });
+    // The thousandths are in what was paid, and the other totals happen to end in zeros (gate).
+    const paid = (payableAmount: string) => {
+      const document = ofLines(["1000.000"], "1000.000", "190.000", "1190.000", "19", "TND");
+      const totals = { ...document.totals, prepaidAmount: "10.005", payableAmount };
+      return check({ ...document, totals });
+    };
+    expect(paid("1179.995")).toBeNull();
+    expect(paid("1179.996")).toMatchObject({ rule: "payableAmount" });
   });
 
   it("takes the taxes of the lines rounded one by one, however many, and nothing else (review)", () => {
