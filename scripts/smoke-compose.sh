@@ -82,6 +82,18 @@ sftpgo_tables=$(docker compose exec -T postgres psql --username=libredi --dbname
   --tuples-only --no-align --command="select count(*) from information_schema.tables where table_schema = 'public'")
 [ "${sftpgo_tables:-0}" -gt 0 ] || fail "SFTPGo created no table in its sftpgo database"
 
+# The diagnosis of an installation finds nothing wrong with this one but the backup it never had.
+# Before the ban below, which would refuse its own look at the gateway's host keys.
+scripts/diagnose.sh --json >"$run/diagnosis.json" || true
+wrong=$(jq -r '.checks[] | select(.status == "fail" and .check != "backups") | "\(.check): \(.message)"' \
+  "$run/diagnosis.json") || fail "scripts/diagnose.sh --json did not write its document"
+[ -z "$wrong" ] || fail "scripts/diagnose.sh found: $wrong"
+for check in images settings networks migrations "role api" "role worker" "role connectors" \
+  "role sftp-gateway" proxy; do
+  jq -e --arg check "$check" 'any(.checks[]; .check == $check and .status == "pass")' \
+    "$run/diagnosis.json" >/dev/null || fail "scripts/diagnose.sh did not pass the check $check"
+done
+
 # It takes keys only, and bans an address whose logins fail (#464): four unknown user names, and
 # its next connection is refused before any login. Nothing below connects to it over SFTP, which
 # the ban would stop.

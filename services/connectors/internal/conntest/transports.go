@@ -1,6 +1,7 @@
 package conntest
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -246,6 +247,8 @@ func (t *Tester) ftp(r *run, req Request) error {
 		return nil
 	}
 	defer func() { _ = session.Close() }()
+	// The idle timeout of the session starts again at every answer: the time of the test does not.
+	defer context.AfterFunc(r.ctx, func() { _ = session.Close() })()
 	dir := s.Dir
 	if dir == "" {
 		dir = "/"

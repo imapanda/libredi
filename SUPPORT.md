@@ -20,6 +20,13 @@ an answer given in a discussion helps the next person with the same question.
 - **Never post real partner data or credentials.** Anonymize company names, addresses, GLNs,
   prices and references, and remove passwords, private keys, certificates and tokens, in every
   message, log and configuration you share. The repository is public.
+- On an installation, run `scripts/diagnose.sh` first: it often names the problem and what to do
+  ([what it checks](docs/operations.md#diagnose-an-installation)).
+- Still stuck, make a bundle of the diagnosis, the logs and the configuration with
+  `scripts/support-bundle.sh`. It removes secrets, partners' names and documents
+  ([what, and how](docs/operations.md#a-support-bundle)), and you read it before you share it.
+  Share it with the person who helps you rather than in public: it still describes your
+  installation.
 - Give the Libredi version (or commit), what you tried, and the exact error. An anonymized sample
   message and the mapping involved save everyone a round trip.
 

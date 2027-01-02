@@ -263,6 +263,10 @@ The other migrations since 1.0.0-rc.1 read no large table whole (the tests of `@
 it). Their own durations, which add to the time a table stays locked, are in the output of
 `migrate`.
 
+Once the services have started, `scripts/diagnose.sh` says whether the new version runs as it should:
+its images and its migrations in place, each service's role logging in, every endpoint answering
+([diagnose an installation](operations.md#diagnose-an-installation)).
+
 ## Rolling back
 
 Migrations never run backwards: going back to the earlier version is a restore of the backup taken
