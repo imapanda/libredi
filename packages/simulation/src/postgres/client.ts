@@ -3,7 +3,7 @@ import { HarnessError, type SimProcess, type Simulation } from "../core/simulati
 import { Database, DatabaseError, type Result, type Session, type Transaction } from "./engine.ts";
 import { apiCall } from "./functions.ts";
 import { intakeStatement } from "./intake.ts";
-import { pgmqStatement } from "./pgmq.ts";
+import { notifyListeners, pgmqStatement } from "./pgmq.ts";
 
 /** Runs the statement of a service, or says that the model has none such. */
 async function interpret(
@@ -27,8 +27,11 @@ async function interpret(
   return known;
 }
 
-export const createDatabase = (simulation: Simulation): Database =>
-  new Database(simulation, interpret);
+export function createDatabase(simulation: Simulation): Database {
+  const database = new Database(simulation, interpret);
+  database.beforeCommit = notifyListeners;
+  return database;
+}
 
 /** A short name for a statement: what the address of a fault, and the trace, say. */
 function nameOf(text: string): string {

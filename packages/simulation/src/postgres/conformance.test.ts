@@ -3,7 +3,7 @@ import { PgDuplicateCheck, PgMessageRepository } from "@libredi/api/storage";
 import { migrate, PgMessageStore, PgReferences } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
 import { canMove, move, STATES } from "@libredi/lifecycle";
-import { type Job, type SqlClient, sendJob } from "@libredi/queue";
+import { Claims, type Job, type SqlClient, sendJob } from "@libredi/queue";
 import { readFlow } from "@libredi/worker/flows";
 import { MESSAGES_QUEUE, pipelineJobs } from "@libredi/worker/pipeline";
 import pg from "pg";
@@ -135,6 +135,7 @@ function storyOf(
       payload: { fileSha256: content },
     };
     const jobId = pick("job", [1, 2, 3]);
+    const group = pick("group", ["", "test/1", "test/2"]);
     const as = <T>(says: string, run: (client: SqlClient) => Promise<T>) => ({ says, run });
     const verbs: (() => Omit<Step, "session">)[] = [
       () => {
@@ -283,14 +284,18 @@ function storyOf(
         statement("SELECT pgmq.delete($1, $2::bigint) AS done", [MESSAGES_QUEUE, `job ${jobId}`]),
       () =>
         as("send", async (client) => {
-          await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job);
+          await sendJob(client, pipelineJobs, MESSAGES_QUEUE, job, { group });
         }),
-      () =>
-        statement("SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)", [
-          MESSAGES_QUEUE,
-          pick("lease", [0, 600]),
-          pick("batch", [1, 2]),
-        ]),
+      () => {
+        const { says, run } = statement(
+          "SELECT msg_id::text AS msg_id, read_ct, message FROM pgmq.read($1, $2, $3)",
+          [MESSAGES_QUEUE, pick("lease", [0, 600]), pick("batch", [1, 2])],
+        );
+        // It takes the first jobs by their id, and gives them in the order of the plan.
+        const byId = (a: { msg_id?: string }, b: { msg_id?: string }) =>
+          Number(a.msg_id) - Number(b.msg_id);
+        return as(says, async (client) => (await run(client)).sort(byId));
+      },
       () =>
         statement(
           `DELETE FROM pgmq."q_messages" WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
@@ -304,6 +309,38 @@ function storyOf(
           )} WHERE msg_id = $1::bigint AND read_ct = $2${pick("reading", ["", " AND read_ct > 0"])} RETURNING msg_id`,
           [`job ${jobId}`, pick("read", [0, 1, 2]), pick("put off", [0, 600])],
         ),
+      () =>
+        statement(
+          `UPDATE pgmq."q_messages" SET vt = least(enqueued_at, clock_timestamp()), read_ct = read_ct - 1,
+        last_read_at = CASE WHEN read_ct > 1 THEN last_read_at END
+      WHERE msg_id = $1::bigint AND read_ct = $2 RETURNING msg_id`,
+          [`job ${jobId}`, pick("read", [1, 2])],
+        ),
+      () =>
+        statement(
+          `UPDATE pgmq."q_messages" SET vt = clock_timestamp(),
+        headers = coalesce(headers, '{}') || jsonb_build_object('x-libredi-timeouts', $3::integer)
+      WHERE msg_id = $1::bigint AND read_ct = $2`,
+          [`job ${jobId}`, pick("read", [0, 1, 2]), pick("timeouts", [1, 2])],
+        ),
+      () => {
+        // A consumer: each of its claims goes on from the group of the last.
+        const lease = pick("lease", [0, 600]);
+        const batch = pick("batch", [1, 2]);
+        const times = pick("claims", [1, 2, 3]);
+        return as(`claim ${batch} for ${lease} s, ${times} times`, async (client) => {
+          let now = 0;
+          const claims = new Claims(() => now);
+          const taken: unknown[] = [];
+          for (; now < times * 600; now += 600) {
+            const jobs = await claims.take(client, MESSAGES_QUEUE, lease, batch);
+            taken.push(
+              jobs.map((job) => [job.read_ct, job.message, job.group, job.timeouts] as const),
+            );
+          }
+          return taken;
+        });
+      },
     ];
     return { session, ...pick("what", verbs)() };
   };
