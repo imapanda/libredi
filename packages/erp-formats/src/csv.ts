@@ -17,6 +17,7 @@ import {
   throwIfAny,
   validateSchema,
 } from "./layout.ts";
+import { characterInLine } from "./positions.ts";
 import { FileAssembler, joinFiles, type ReadRecord, renderRecords } from "./records.ts";
 import type { DecimalMark, JsonObject } from "./values.ts";
 
@@ -313,11 +314,11 @@ function* parseRows(
       row.lineStarts.push(lineStart);
       let value = "";
       if (quote !== undefined && text[index] === quote) {
-        const opening = at(index, line, lineStart);
+        const opening = [index, line, lineStart] as const;
         index++;
         for (;;) {
           const next = text.indexOf(quote, index);
-          if (next < 0) throw new FormatError("a quoted value is never closed", opening);
+          if (next < 0) throw new FormatError("a quoted value is never closed", at(...opening));
           const chunk = text.slice(index, next);
           for (let i = chunk.indexOf("\n"); i >= 0; i = chunk.indexOf("\n", i + 1)) {
             line++;
@@ -404,10 +405,11 @@ export function* readCsvRecords(
   bytes: Uint8Array,
 ): Generator<ReadRecord<Column>> {
   const { text, offsetOf } = decode(bytes, format.encoding, file.name);
+  const character = characterInLine(text);
   const at = (index: number, line: number, lineStart: number): Position => ({
     file: file.name,
     line,
-    character: [...text.slice(lineStart, index)].length + 1,
+    character: character(lineStart, index),
     offset: offsetOf(index),
   });
   let first = true;

@@ -247,6 +247,7 @@ jobs:
               - 'services/web/**'
             connectors:
               - '.github/workflows/ci.yml'
+              - 'contracts/archive/**'
               - 'contracts/jobs/**'
               - 'contracts/openapi/**'
               - 'scripts/generate-go.sh'
