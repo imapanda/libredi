@@ -387,6 +387,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
         )
       ).rows[0].id as string;
     // One flow each way, so that the messages have what the database asks of them.
+    let original = "";
     await api.owner.query("ALTER TABLE api.messages DISABLE TRIGGER USER");
     // The one that says what a replay is (0041): a constraint asks for it.
     await api.owner.query("ALTER TABLE api.messages ENABLE TRIGGER mark_replay");
@@ -398,6 +399,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       });
       // 1 June in Paris, 31 May in UTC: the days are UTC's.
       const failed = await message("test", "a2", "1999-06-01T01:00:00+02:00", { state: "failed" });
+      original = failed;
       await message("test", "a2", "1999-06-02T08:00:00Z", {
         state: "acknowledged",
         replayOf: failed,
@@ -435,6 +437,10 @@ describe.skipIf(TEST_DATABASE_URL === "")("client input on PostgreSQL", () => {
       row("1999-06-02", "test", "inbound", { delivered: 1 }),
     ]);
     expect(report.body.totals).toMatchObject({ received: 3, duplicates: 1, archivedBytes: 3000 });
+    // Retention removes the message that was replayed: its replay is still no file received (0041).
+    await api.owner.query("DELETE FROM api.messages WHERE id = $1", [original]);
+    const later = await call("GET", "/usage?from=1999-06-02&to=1999-06-02");
+    expect(later.body.rows).toEqual(report.body.rows.slice(2));
 
     // A file received now is counted now, and a token of test sees test only.
     await call("POST", `/messages?environment=test&partnerId=${ids.partner}`, file("UNB+USAGE'"));
