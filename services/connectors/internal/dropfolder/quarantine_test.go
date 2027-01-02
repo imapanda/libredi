@@ -69,6 +69,31 @@ func TestDropFolderSetsAsideAFileRefusedOrFailingEveryScan(t *testing.T) {
 	}
 }
 
+// A file in the error folder is released as the docs say: moved back, as it was (#907).
+func TestAFileMovedBackFromTheErrorFolderIsTaken(t *testing.T) {
+	limit := true
+	w, dir, set := quarantineWatcher(t, func(Received) error {
+		if limit {
+			return retry.Permanent(errors.New("intake answered 413"))
+		}
+		return nil
+	})
+	drop(t, dir, "orders.csv")
+	if _, err := w.Scan(t.Context()); err == nil || len(*set) != 1 {
+		t.Fatalf("set aside %v, %v", *set, err)
+	}
+	limit = false
+	if err := os.Rename(filepath.Join(dir, "error", "orders.csv"), filepath.Join(dir, "orders.csv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "orders.csv.ok"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.Scan(t.Context()); err != nil || len(got) != 1 {
+		t.Fatalf("took %v, %v; want the file moved back", got, err)
+	}
+}
+
 // When the intake asks to wait, the scan stops at that file.
 func TestDropFolderStopsWhenTheIntakeAsksToWait(t *testing.T) {
 	var offered int
@@ -108,6 +133,39 @@ type downArchive struct{ archive.Memory }
 
 func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
 	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
+}
+
+// Polled tells a scan that went through the folder, and whether a file of it failed, from one that
+// stopped on the way (#650).
+func TestDropFolderSaysWhetherAScanWentThrough(t *testing.T) {
+	for name, c := range map[string]struct {
+		deliver func(Received) error
+		want    string
+	}{
+		"every file taken":        {func(Received) error { return nil }, "clean"},
+		"one file fails":          {func(r Received) error { return map[bool]error{true: errors.New("unreadable")}[r.Name == "a.csv"] }, "not clean"},
+		"the intake asks to wait": {func(Received) error { return retry.After(errors.New("intake answered 429"), time.Hour) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, dir, _ := quarantineWatcher(t, c.deliver)
+			drop(t, dir, "a.csv")
+			drop(t, dir, "b.csv")
+			got := ""
+			w.Polled = func(clean bool) { got += map[bool]string{true: "clean", false: "not clean"}[clean] }
+			_, _ = w.Scan(t.Context())
+			if got != c.want {
+				t.Fatalf("told %q, want %q", got, c.want)
+			}
+		})
+	}
+	w, dir, _ := quarantineWatcher(t, func(Received) error { return nil })
+	w.Polled = func(bool) { t.Error("told of a folder that is gone") }
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Scan(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
 }
 
 // Files the intake does not take for a reason it says is not theirs stop the scan, without being

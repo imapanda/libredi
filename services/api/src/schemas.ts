@@ -468,7 +468,12 @@ export const AlertTestResult = z.strictObject({
   id: z.string().regex(/^[0-9a-f]{64}$/),
   channels: z.int().min(1),
 });
-export const AlertIncidentKind = z.enum(["failed", "stuck", "missing-acknowledgement"]);
+export const AlertIncidentKind = z.enum([
+  "failed",
+  "stuck",
+  "missing-acknowledgement",
+  "acknowledgement-not-delivered",
+]);
 export const AlertAcknowledgement = z.strictObject({
   at: DateTime,
   tokenId: z.string(),
@@ -607,7 +612,12 @@ export const MappingRunResult = z.strictObject({
   ok: z.boolean(),
   output: JsonObject.nullable(),
   error: z
-    .strictObject({ code: z.string(), field: z.string().nullable(), message: z.string() })
+    .strictObject({
+      code: z.string(),
+      field: z.string().nullable(),
+      message: z.string(),
+      limit: z.string().optional(),
+    })
     .nullable(),
   durationMs: z.int().min(0),
 });

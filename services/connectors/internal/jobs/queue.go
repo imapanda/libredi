@@ -29,15 +29,19 @@ type Claim struct {
 type ClaimedJob struct {
 	Claim
 	Message     json.RawMessage // the job envelope (contracts/jobs/job-envelope.schema.json)
+	Group       string          // whose job it is, see Outgoing.Group; empty for none
 	EnqueuedAt  time.Time
 	LeaseEndsAt time.Time
 }
 
 // Stats describes a queue.
 type Stats struct {
-	Depth            int64 // jobs ready to be claimed now
-	InFlight         int64 // jobs claimed whose lease has not run out
-	OldestAgeSeconds int64 // age of the oldest ready job; 0 when none is
+	Depth    int64 // jobs ready to be claimed now
+	InFlight int64 // jobs claimed whose lease has not run out
+	// OldestAgeSeconds is how long the job that has been ready the longest has waited to be claimed;
+	// 0 when none is ready. Since it was ready, not since it was sent: a job tried again every few
+	// minutes while a partner's server is down is old, and waits for nobody.
+	OldestAgeSeconds int64
 	DeadLettered     int64 // jobs given up on
 }
 
@@ -47,12 +51,27 @@ type Stats struct {
 type Outgoing struct {
 	Queue   string
 	Message json.RawMessage
+	// Group says whose it is (a partner, an endpoint): the groups of a queue are served in turn,
+	// so that one with many jobs waiting does not hold back the others. Empty for none.
+	Group string
+}
+
+// maxGroup is the longest Group in bytes, as in @libredi/queue: an index holds it.
+const maxGroup = 200
+
+// storable is the reason of a dead letter as jsonb takes it: the text of an error can quote what a
+// file or a server holds, and jsonb refuses U+0000 and what is not UTF-8.
+func storable(reason string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(reason, "\uFFFD"), "\x00", "\uFFFD")
 }
 
 // Queue is the port the consumer takes jobs through. Extend, Complete, Release, Defer and
 // DeadLetter report false when the claim is no longer the current one.
 type Queue interface {
 	Send(ctx context.Context, queue string, message json.RawMessage, delay time.Duration) (string, error)
+	// Claim takes up to limit jobs, in turn between their groups, and by turns those claimed
+	// before (a retry that is due, a job whose worker died) and the others. Jobs returned with an
+	// error are taken all the same: they are the caller's to run.
 	Claim(ctx context.Context, queue string, limit int, lease time.Duration) ([]ClaimedJob, error)
 	Extend(ctx context.Context, c Claim, lease time.Duration) (bool, error)
 	Complete(ctx context.Context, c Claim, then ...Outgoing) (bool, error)

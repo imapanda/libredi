@@ -107,6 +107,9 @@ func TestTheRulesNameAFileAfterTheTimeTheySend(t *testing.T) {
 	rules := readRules(t)
 	actions := map[string]int{}
 	for i, a := range rules.Actions {
+		if _, twice := actions[a.Name]; twice {
+			t.Errorf("the action %s is there twice", a.Name)
+		}
 		actions[a.Name] = i
 	}
 	for _, rule := range rules.Rules {

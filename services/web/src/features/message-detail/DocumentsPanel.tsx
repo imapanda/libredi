@@ -2,8 +2,10 @@ import type { Components } from "@libredi/contracts/api";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useMemo, useState } from "react";
 import { saveBytes } from "../../download.ts";
+import { useI18n } from "../../i18n/i18n.tsx";
 import { decodeFile, decodeStart } from "../../segments.ts";
 import { useSession } from "../../session.tsx";
+import { messageTypeName } from "../message-types/names.ts";
 import { FileProblem } from "./FileProblem.tsx";
 import { JsonTree } from "./JsonTree.tsx";
 import { type DetailKey, useDetailText } from "./messages.ts";
@@ -105,10 +107,12 @@ function DocumentItem({
   initiallyOpen: boolean;
 }) {
   const dt = useDetailText();
+  const { language } = useI18n();
   const [open, setOpen] = useState(initiallyOpen);
   // Once opened, kept: closing and opening again keeps what was unfolded in its trees.
   const [opened, setOpened] = useState(initiallyOpen);
   const about = [
+    messageTypeName(document.messageType, language) ?? "",
     [document.messageType, document.messageVersion].filter((part) => part !== null).join(" "),
     document.reference === null
       ? ""
