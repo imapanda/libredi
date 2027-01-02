@@ -16,8 +16,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   given record;
-  letters bigint[];
-  job jsonb;
+  letter record;
 BEGIN
   SELECT a.id, a.failed_at INTO given
   FROM api.acknowledgements a
@@ -32,18 +31,21 @@ BEGIN
   IF given.failed_at IS NULL THEN
     RETURN 'not-failed';
   END IF;
-  -- A letter holds the job as it was: {"id", "message", "reason", "attempts"}.
-  SELECT array_agg(l.msg_id ORDER BY l.msg_id), (array_agg(l.message -> 'message' ORDER BY l.msg_id DESC))[1]
-    INTO letters, job
-  FROM pgmq.q_connectors_deliver_dlq l
-  WHERE l.message #>> '{message,messageId}' = p_message_id::text
-    AND l.message #>> '{message,payload,archiveSha256}' = lower(p_sha256)
-    AND l.message #>> '{message,type}' = 'transport.deliver';
-  IF job IS NULL THEN
+  -- A letter holds the job as it was: {"id", "message", "reason", "attempts"}. Removed first, and sent
+  -- only if this call removed it: an operator who moves the same letter in SQL at the same moment
+  -- leaves nothing to send here. Its headers go with the job.
+  WITH removed AS (
+    DELETE FROM pgmq.q_connectors_deliver_dlq l
+    WHERE l.message #>> '{message,messageId}' = p_message_id::text
+      AND l.message #>> '{message,payload,archiveSha256}' = lower(p_sha256)
+      AND l.message #>> '{message,type}' = 'transport.deliver'
+    RETURNING l.msg_id, l.message -> 'message' AS job, l.headers
+  )
+  SELECT r.job, r.headers INTO letter FROM removed r ORDER BY r.msg_id DESC LIMIT 1;
+  IF NOT FOUND THEN
     RETURN 'no-job';
   END IF;
-  PERFORM pgmq.send('connectors_deliver', job);
-  DELETE FROM pgmq.q_connectors_deliver_dlq l WHERE l.msg_id = ANY (letters);
+  PERFORM pgmq.send('connectors_deliver', letter.job, letter.headers);
   UPDATE api.acknowledgements a SET failed_at = NULL, error = NULL WHERE a.id = given.id;
   RETURN 'sent';
 END

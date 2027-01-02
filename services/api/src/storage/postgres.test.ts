@@ -741,8 +741,34 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           ]);
         }
         expect(await resend("production")).toBe("unknown");
+        // An operator is moving the letter in SQL (docs/operations.md), not committed yet: the call
+        // waits, and finds nothing left to send.
+        const hand = await owner.connect();
+        try {
+          await hand.query("BEGIN");
+          await hand.query(
+            "DELETE FROM pgmq.q_connectors_deliver_dlq WHERE message #>> '{message,payload,archiveSha256}' = $1",
+            [sha256],
+          );
+          const meanwhile = resend();
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          await hand.query("COMMIT");
+          expect(await meanwhile).toBe("no-job");
+        } finally {
+          hand.release();
+        }
+        expect(await jobs()).toEqual([]);
+        await owner.query(
+          "SELECT pgmq.send('connectors_deliver_dlq', $1::jsonb, '{\"x-group\": \"partner-in\"}'::jsonb)",
+          [JSON.stringify({ id: "7", message: job, reason: "REFUSED", attempts: 5 })],
+        );
         // Two people at the same moment: it leaves once.
         expect((await Promise.all([resend(), resend()])).sort()).toEqual(["not-failed", "sent"]);
+        const { rows: headers } = await owner.query(
+          "SELECT headers FROM pgmq.q_connectors_deliver WHERE message ->> 'messageId' = $1",
+          [order.id],
+        );
+        expect(headers).toEqual([{ headers: { "x-group": "partner-in" } }]);
         expect(await jobs()).toEqual([job]);
         expect((await letters()).map((letter) => letter.message)).toEqual([other]);
         const read = async () => (await messages.history(order.id))?.acknowledgements.items[0];
