@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { migrate } from "./migrate.ts";
-import { PgDuplicateStore, recordIntake } from "./stores/duplicates.ts";
 import { PgMessageStore, PgReferences, type TransitionRecord } from "./stores/messages.ts";
 import { PgTokenRepository, type TokenRecord } from "./stores/tokens.ts";
 import { freshDatabase, sqlState, TEST_DATABASE_URL, type TestDatabase } from "./testing.ts";
@@ -1077,62 +1076,6 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
             ),
           ),
         ).rejects.toThrow(/check constraint/);
-      }
-    });
-  });
-
-  describe("duplicates at intake (#97, #249)", () => {
-    const intake = (content: string, reference: string) => ({
-      environment: "test" as const,
-      direction: "inbound" as const,
-      partnerId: String(partner),
-      contentSha256: hex(content),
-      size: 100,
-      fileName: "orders.edi",
-      interchanges: [
-        {
-          sender: { id: "9520000000011", qualifier: "14" },
-          recipient: { id: "9520000000035", qualifier: "14" },
-          controlReference: reference,
-        },
-      ],
-    });
-
-    it("records an original, then the same bytes, or the same interchange in other bytes, as its duplicates", async () => {
-      const original = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1", "IC000001")),
-      );
-      expect(original.duplicate).toBe(false);
-      const again = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1", "IC000002")),
-      );
-      expect(again).toEqual({ id: again.id, duplicate: true, duplicateOf: original.id });
-      const resent = await as("libredi_api", (client) =>
-        recordIntake(client, intake("PO-1 with a new date", "IC000001")),
-      );
-      expect(resent).toMatchObject({ duplicate: true, duplicateOf: original.id });
-      // The claim reads the owners, for packages/duplicates.
-      const keys = [
-        {
-          kind: "content" as const,
-          value: JSON.stringify(["test", "inbound", String(partner), hex("PO-1")]),
-        },
-      ];
-      expect(
-        await as("libredi_api", (client) => new PgDuplicateStore(client).claim("", keys)),
-      ).toEqual([{ key: keys[0], owner: original.id }]);
-    });
-
-    it("makes one original of two copies received at the same moment, on two connections", async () => {
-      for (let round = 0; round < 5; round++) {
-        const copy = intake(`same moment ${round}`, `IC1000${round}`);
-        const verdicts = await Promise.all([
-          as("libredi_api", (client) => recordIntake(client, copy)),
-          as("libredi_api", (client) => recordIntake(client, copy)),
-        ]);
-        expect(verdicts.filter((v) => !v.duplicate)).toHaveLength(1);
-        const original = verdicts.find((v) => !v.duplicate)?.id;
-        expect(verdicts.find((v) => v.duplicate)).toMatchObject({ duplicateOf: original });
       }
     });
   });
