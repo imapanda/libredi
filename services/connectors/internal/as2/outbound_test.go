@@ -178,7 +178,9 @@ func TestAFileTheGatewayDoesNotTakeIsTakenBack(t *testing.T) {
 	if exists(x.waiting()) {
 		t.Error("the file stays in the outbox: the gateway would send it while the next attempt hands it over")
 	}
-	x.now = x.now.Add(takenFor)
+	if x.o.Knows(testKey) {
+		t.Error("the delivery is still under way: it would go on although its endpoint was switched off")
+	}
 	x.busy("the next attempt")
 	if x.opened != 2 {
 		t.Errorf("handed over %d times", x.opened)
@@ -257,20 +259,20 @@ func TestAFailureBeforeTheFirstStepIsTheConfigurations(t *testing.T) {
 	}
 }
 
-// A queue gives a job again when the first replica takes too long: one of them hands the file over.
+// A queue gives a job again when the first replica takes too long: one of them hands the file over, also
+// when one that stopped before had left its mark.
 func TestReplicasHandAFileOverOnce(t *testing.T) {
 	for round := range 20 {
 		f := folders(t)
-		now := time.Now()
-		if round%2 == 1 { // a mark left by a replica that stopped
-			writeFile(t, filepath.Join(f.outcomes(), testKey[:32]+".handed"), nil)
-			now = now.Add(takenFor + time.Minute)
+		if mark := filepath.Join(f.outcomes(), testKey[:32]+".handed"); round%2 == 1 {
+			writeFile(t, mark, nil)
+			age(t, mark, time.Now().Add(-takenFor-time.Minute))
 		}
 		var opened atomic.Int32
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		for range 8 {
-			o := &Outbox{Folders: f, Now: func() time.Time { return now }}
+			o := &Outbox{Folders: f}
 			wg.Go(func() {
 				<-start
 				_, err := o.Deliver(t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "a.edi",
@@ -286,12 +288,29 @@ func TestReplicasHandAFileOverOnce(t *testing.T) {
 		}
 		close(start)
 		wg.Wait()
-		// With the old mark, the clock makes a new one look old too: the file itself is there by then.
-		if round%2 == 0 && opened.Load() != 1 {
-			t.Errorf("handed over %d times", opened.Load())
+		// Two may open it at the same moment after an old mark, and then one of them hands it over.
+		if n := opened.Load(); n == 0 || n > 1 && round%2 == 0 {
+			t.Errorf("round %d: opened %d times", round, n)
 		}
 		if left := listed(t, f.outbox("12")); len(left) != 1 {
-			t.Errorf("in the outbox: %v", left)
+			t.Errorf("round %d: in the outbox: %v", round, left)
 		}
+	}
+}
+
+// A replica so slow to open the file that another one took its place: the gateway has the message by then.
+func TestASlowReplicaDoesNotHandOverWhatTheGatewayHas(t *testing.T) {
+	x := newOutbox(t)
+	slow := &Outbox{Folders: x.o.Folders}
+	_, err := slow.Deliver(t.Context(), testEndpoint(), Delivery{Key: testKey, FileName: "a.edi",
+		Open: func(context.Context) (io.ReadCloser, error) {
+			writeJSON(t, x.o.Folders.outcome(testKey[:32]), map[string]any{"outcome": nil, "endpoint": "12"})
+			return io.NopCloser(strings.NewReader("UNA")), nil
+		}})
+	if !errors.Is(err, jobs.ErrBusy) {
+		t.Errorf("%v, want the delivery to wait", err)
+	}
+	if left := listed(t, x.o.Folders.outbox("12")); len(left) != 0 {
+		t.Errorf("in the outbox: %v", left)
 	}
 }

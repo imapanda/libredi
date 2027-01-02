@@ -307,7 +307,7 @@ func (r Rendered) Write(ctx context.Context, folders Folders) (changed bool, err
 // needs of one within half a minute. Not longer, as it holds private keys, one removed since perhaps.
 const versionKept = 5 * time.Minute
 
-// prune removes the versions that are not the current one any more. What a replica is writing is younger.
+// prune removes the versions that are not the current one any more. Run it under the lease of Write.
 func prune(config string, now time.Time) error {
 	current, err := readSmall(filepath.Join(config, "current"))
 	if errors.Is(err, fs.ErrNotExist) {

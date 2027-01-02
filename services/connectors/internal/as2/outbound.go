@@ -147,7 +147,7 @@ func (o *Outbox) Deliver(ctx context.Context, e Endpoint, d Delivery) (*Receipt,
 		} else if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%w: it has not taken the file", ErrInterrupted)
+		return nil, errors.Join(fmt.Errorf("%w: it has not taken the file", ErrInterrupted), remove(o.mark(id)))
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
@@ -174,6 +174,10 @@ func (o *Outbox) handOver(ctx context.Context, e Endpoint, id string, d Delivery
 		return err
 	}
 	defer func() { _ = body.Close() }()
+	// Opening it may have taken so long that another replica took over, and the gateway has its file.
+	if _, err := os.Stat(o.Folders.outcome(id)); err == nil {
+		return fs.ErrExist
+	}
 	if err := remove(filepath.Join(o.Folders.relayed(), id)); err != nil {
 		return err
 	}

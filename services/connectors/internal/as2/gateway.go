@@ -187,12 +187,15 @@ func (g *Gateway) Refresh(ctx context.Context) error {
 		if changed {
 			g.Log.Info("the AS2 gateway is given a new configuration", "version", rendered.Version, "endpoints", len(rendered.Ready))
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return prune(g.Folders.Config, g.now()) // here, as another replica may be writing a version again
 	})
 	if err != nil && !errors.Is(err, lease.ErrHeld) {
 		return fmt.Errorf("as2: the configuration could not be written for the gateway: %w", err)
 	}
-	return prune(g.Folders.Config, g.now())
+	return nil
 }
 
 // relayToken is what the gateway says to the relay, made by the first replica that needs it and kept with
@@ -295,7 +298,7 @@ func (g *Gateway) Run(ctx context.Context, listener net.Listener, grace time.Dur
 		loop(ctx, orDefault(g.InboxEvery, 3*time.Second), func() { g.takeReceived(ctx) })
 	})
 	wg.Go(func() {
-		loop(ctx, 15*time.Second, func() {
+		loop(ctx, time.Minute, func() { // the alert waits a quarter of an hour, and there may be thousands of files
 			if g.Metrics != nil {
 				toSend, received := Backlog(g.Folders, g.now())
 				g.Metrics.Oldest.Set(toSend.Seconds(), "to_send")

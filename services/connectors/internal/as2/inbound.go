@@ -135,7 +135,7 @@ func (i *Inbox) Scan(ctx context.Context, endpoint func(id string) (Endpoint, bo
 					i.stopUntil(e.ID, i.now().Add(wait))
 				case later: // the next endpoint would get the same
 					i.pause()
-				default: // the disk, the archive
+				default: // this folder
 					i.stopUntil(e.ID, i.now().Add(pauseFirst))
 				}
 				i.failed(e, err)
@@ -312,7 +312,11 @@ func (i *Inbox) take(ctx context.Context, e Endpoint, folder, name string) error
 		if errors.Is(err, archive.ErrTooLarge) {
 			return i.aside(e, m, description, data, CodeRefused)
 		}
-		return fmt.Errorf("as2: the file could not be archived: %w", err)
+		err = fmt.Errorf("as2: the file could not be archived: %w", err)
+		if errors.Is(err, archive.ErrUnavailable) {
+			return retry.Later(err) // full or away, for every endpoint
+		}
+		return err
 	}
 	if string(ref) != m.SHA256 || size != m.Size {
 		return i.aside(e, m, description, data, CodeDamaged)

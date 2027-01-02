@@ -138,6 +138,26 @@ func TestOneReplicaWritesAtATime(t *testing.T) {
 	if exists(filepath.Join(g.Folders.Config, "current")) {
 		t.Error("written while another replica holds the lease")
 	}
+	// Nor removed: the other one may be writing a version that was there before.
+	old := filepath.Join(g.Folders.Config, "0123456789abcdef")
+	for _, name := range []string{filepath.Join(old, "partnerships.xml"), filepath.Join(g.Folders.Config, "current")} {
+		writeFile(t, name, []byte("x"))
+		age(t, name, testNow.Add(-time.Hour))
+	}
+	age(t, old, testNow.Add(-time.Hour))
+	hold := func(owner string) {
+		t.Helper()
+		err := lease.Hold(t.Context(), g.Leases, configLease, owner, time.Minute, func(ctx context.Context, _ *lease.Held) error {
+			return g.Refresh(ctx)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold("r2")
+	if !exists(old) {
+		t.Error("removed while another replica holds the lease")
+	}
 	if _, ok := g.Find("test", "acme-as2"); !ok {
 		t.Error("the replica that does not write cannot send")
 	}

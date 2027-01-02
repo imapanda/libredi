@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -265,6 +267,39 @@ func TestAnAPIThatIsDownIsAskedLessAndLessOften(t *testing.T) {
 	if len(x.recorded) != 20 || x.i.fails != 0 {
 		t.Errorf("%d recorded, %d fails", len(x.recorded), x.i.fails)
 	}
+}
+
+// An archive that is full is so for every endpoint.
+func TestAnArchiveThatIsFullIsAskedLessAndLessOften(t *testing.T) {
+	x := newInbox(t)
+	for n := range 20 {
+		x.receives(strconv.Itoa(100+n), "a.edi", x.now)
+	}
+	full := &fullArchive{}
+	x.i.Archive = full
+	began := x.now
+	for x.now.Before(began.Add(time.Hour)) {
+		if x.i.Any() {
+			x.scan()
+		}
+		x.now = x.now.Add(3 * time.Second)
+	}
+	if n := full.tries.Load(); n == 0 || n > 20*4 {
+		t.Errorf("%d tries in an hour", n)
+	}
+	if len(x.aside) != 0 {
+		t.Errorf("set aside: %v", x.aside)
+	}
+}
+
+type fullArchive struct {
+	archive.Memory
+	tries atomic.Int32
+}
+
+func (a *fullArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
+	a.tries.Add(1)
+	return "", 0, fmt.Errorf("%w: no space left on device", archive.ErrUnavailable)
 }
 
 func TestWhatAnotherReplicaTookIsNotADamagedFile(t *testing.T) {

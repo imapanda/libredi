@@ -127,7 +127,6 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 			r.Refused(e, err)
 		}
 		r.Log.Warn("a partner's AS2 server could not be reached", "endpoint", e.Name, "environment", e.Environment, "reason", word)
-		r.Log.Debug("a partner's AS2 server could not be reached", "endpoint", e.Name, "error", err.Error())
 	case status < 200 || status > 299:
 		word = fmt.Sprintf("%s%d", relayAnswered, status)
 		r.Log.Warn("a partner's AS2 server answered with an error", "endpoint", e.Name, "environment", e.Environment, "status", status)
