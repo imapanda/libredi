@@ -253,6 +253,12 @@ no service can be configured with it yet. `scripts/check-storage.sh` measures bo
 orders (a typical one is about 10 KB) take more space and the same number of files. Nothing is
 purged yet ([#456](https://github.com/imapanda/libredi/issues/456)).
 
+**What an object costs.** Two flushes to disk, its bytes then its name, which is what makes an
+acknowledged file survive a power cut; one more for the first object of each of the 65,536 folders
+after a service starts, and one in all for bytes that are already there. Objects stored at the same
+time share the commits of the file system's journal: a job that stores many of them goes faster by
+storing several at once than one after the other.
+
 ### Flows read from the database (2026-12-12)
 
 Measured again after [#478](https://github.com/imapanda/libredi/pull/478), since which the worker
@@ -468,6 +474,10 @@ look for new bugs by changing it. A failure prints the seed and the shrunk count
 # Repeat a failure, or look elsewhere with another seed and more runs.
 LIBREDI_FUZZ_SEED=20261029 LIBREDI_FUZZ_RUNS=20000 pnpm --filter @libredi/edifact exec vitest run src/fuzz.test.ts
 ```
+
+`packages/x12/src/fuzz.test.ts` does the same for the X12 engine, from the samples of `samples/x12`,
+with the same variables and in the same job: the reader and the validator stop on the same bytes, what
+was read is written as it was or refused, and nothing throws but the documented errors.
 
 The `CI` workflow can be started by hand (Actions, Run workflow) with `fuzz-seed` and `fuzz-runs` to
 fuzz further without changing the repository. The time is bounded by the number of runs and by the

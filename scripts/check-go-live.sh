@@ -5,8 +5,8 @@
 # sealing keys set, .env readable by its owner only, no age private key in the installation, the
 # newest backup encrypted and signed), the check of a backup, the alerts (their settings, alerts
 # delivered), the partners' identifiers, the flows of production, the intake of the connectors and
-# the tokens, the SFTP gateway's users (keys only, a session limit), retention, and what the
-# install left behind. What only a person can confirm is listed at the end.
+# the tokens, the SFTP gateway's users (keys only, a session limit, no file replaced), its rules and
+# the connectors' sweeper, retention, and what the install left behind. What only a person can confirm is listed at the end.
 #
 #   scripts/check-go-live.sh [--backups <folder>] [--metrics <folder>]
 #
@@ -425,39 +425,62 @@ SELECT username,
   (coalesce(f -> 'allow_api_key_auth', 'false'::jsonb) = 'true'::jsonb)::int,
   coalesce(f -> 'denied_login_methods' ? 'password', false)::int,
   array_to_string(ARRAY(SELECT need FROM unnest(ARRAY['list', 'download', 'rename_files', 'create_dirs']) AS need
-    WHERE NOT (coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| CASE need WHEN 'rename_files'
+    WHERE NOT (coalesce(p -> '/in', p -> '/*/in', p -> '/', '[]'::jsonb) ?| CASE need WHEN 'rename_files'
       THEN ARRAY['rename', 'rename_files', '*'] ELSE ARRAY[need, '*'] END)), ','),
+  coalesce(coalesce(p -> '/in', p -> '/', '[]'::jsonb) ?| ARRAY['overwrite', '*'], false)::int,
+  coalesce(p -> '/in' ? 'create_dirs', false)::int,
+  home_dir,
   array_to_string(ARRAY(SELECT DISTINCT perm FROM jsonb_each(CASE WHEN jsonb_typeof(p) = 'object'
       THEN p ELSE '{}'::jsonb END) AS e (path, perms),
     jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.perms) = 'array' THEN e.perms ELSE '[]'::jsonb END) AS perm
     WHERE perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
     ORDER BY perm), ',')
-FROM (SELECT username, password, max_sessions, nullif(public_keys::text, '')::jsonb AS k,
+FROM (SELECT username, password, max_sessions, home_dir, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
 SQL
   ); then
-    printf '%s\n' "$users" | while IFS='|' read -r user password keys sessions allowed _ _ _ risky; do
+    gateway=""
+    [ ! -f "$connectors" ] || gateway=$(jq -c '.sftpGateway // empty' "$connectors" 2>/dev/null || true)
+    account=$(printf '%s' "${gateway:-null}" | jq -r '.sweep.account // empty' 2>/dev/null | clean)
+    # The sweeper's account is no partner's, named in the configuration yet or not.
+    partners=$(printf '%s\n' "$users" | awk -F'|' -v a="${account:-libredi-sweeper}" '$1 != "" && $1 != a')
+    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky; do
       [ -n "$user" ] || continue
       [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
       [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
       [ "$sessions" -gt 0 ] || printf '  PROBLEM  %s\n' "$user has no session limit: set its max_sessions (docs/install.md#first-partner-over-sftp)"
       [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
+      [ "$overwrite" -eq 0 ] || printf '  PROBLEM  %s\n' "$user may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user $user)"
+      [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done
-    bad=$(printf '%s\n' "$users" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) } END { print n + 0 }')
+    bad=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) + ($9 != 0) } END { print n + 0 }')
     problems=$((problems + bad))
-    count=$(printf '%s\n' "$users" | grep -c . || true)
+    count=$(printf '%s\n' "$partners" | grep -c . || true)
     if [ "$count" -eq 0 ]; then
       note "the gateway has no active user yet"
     elif [ "$bad" -eq 0 ]; then
-      ok "$count active users log in with keys only, each with a session limit"
+      ok "$count active users log in with keys only, each with a session limit, and overwrite nothing in in/"
     fi
-    # The sweeper, which sends again what a failed hook call left in in/ (#421): its key, and each
-    # user it looks at allowing it.
-    gateway=""
-    [ ! -f "$connectors" ] || gateway=$(jq -c '.sftpGateway // empty' "$connectors" 2>/dev/null || true)
+    # The rules, which SFTPGo keeps in its database: an upgrade of Libredi does not change them.
+    rules=$(query sftpgo <<'SQL'
+SELECT count(*) FROM events_rules AS r WHERE r.status = 1 AND r.deleted_at = 0
+  AND r.name IN ('libredi-upload-to-intake', 'libredi-rename-to-intake')
+  AND EXISTS (SELECT FROM rules_actions_mapping AS m JOIN events_actions AS a ON a.id = m.action_id
+    WHERE m.rule_id = r.id AND a.name IN ('libredi-move-waiting', 'libredi-move-waiting-renamed'))
+SQL
+    ) || rules=""
+    if [ -z "$rules" ]; then
+      problem "cannot read the gateway's rules (database sftpgo)"
+    elif [ "$rules" = 2 ]; then
+      ok "the gateway's rules are those of this version"
+    elif [ "$count" -gt 0 ]; then
+      problem "the gateway's rules are not those of this version: a file whose hook call fails stays in in/, where the next one of its name meets it (scripts/sftp-gateway.sh rules)"
+    fi
+    # The sweeper, which sends again the files whose hook call failed (#421): its key, its account and
+    # the folder of each user it looks at; without an account, each user allowing it.
     if [ -z "$gateway" ]; then
       note "no sftpGateway in $connectors: the gateway's uploads reach nobody"
     elif [ "$(printf '%s' "$gateway" | jq -r 'has("sweep")')" != true ]; then
@@ -472,11 +495,31 @@ SQL
       printf '%s' "$gateway" | jq -r '((.partners // {}) | keys) + ((.endpoints // {}) | keys) + (.sweep.users // []) | unique | .[]' |
         clean >"$work/swept"
       swept=0
+      if [ -n "$account" ]; then
+        row=$(printf '%s\n' "$users" | awk -F'|' -v u="$account" '$1 == u' | head -n 1)
+        if [ -z "$row" ] || [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ] || [ "$(printf '%s' "$row" | cut -d'|' -f7)" = 1 ] ||
+          [ -n "$(printf '%s' "$row" | cut -d'|' -f8)" ]; then
+          problem "the sweeper's account $account is not an active user of the gateway with what it needs: a file whose hook call fails is never sent again (scripts/sftp-gateway.sh sweeper)"
+        fi
+        [ -z "$row" ] || [ -z "$(printf '%s' "$row" | cut -d'|' -f12)" ] ||
+          problem "the sweeper's account $account may $(printf '%s' "$row" | cut -d'|' -f12), which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)"
+        base=$(printf '%s' "$row" | cut -d'|' -f11)
+      else
+        note "the sweeper has no account of its own, and acts as each user: give it one (docs/sftp-gateway.md#the-sweepers-account)"
+      fi
       while IFS= read -r user; do
         [ -n "$user" ] || continue
         row=$(printf '%s\n' "$users" | awk -F'|' -v u="$user" '$1 == u' | head -n 1)
         if [ -z "$row" ]; then
           note "the sweeper looks at $user, which is no active user of the gateway"
+        elif [ -n "$account" ]; then
+          if [ -z "$base" ]; then
+            continue # no account: said above
+          elif [ "$(printf '%s' "$row" | cut -d'|' -f11)" = "${base%/}/$user" ]; then
+            swept=$((swept + 1))
+          else
+            problem "the home folder of $user is not ${base%/}/$user, where the sweeper looks for its files (docs/sftp-gateway.md#the-sweepers-account)"
+          fi
         elif [ "$(printf '%s' "$row" | cut -d'|' -f6)" != 1 ]; then
           problem "$user does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again"
         elif [ "$(printf '%s' "$row" | cut -d'|' -f7)" = 1 ]; then
@@ -485,9 +528,22 @@ SQL
           problem "$user lacks $(printf '%s' "$row" | cut -d'|' -f8) on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)"
         else
           swept=$((swept + 1))
+          [ "$(printf '%s' "$row" | cut -d'|' -f5)" = 0 ] ||
+            note "$user may connect from the addresses it has only, and so may the sweeper, which acts as it: the connectors' must be one of them"
         fi
       done <"$work/swept"
-      [ "$swept" -eq 0 ] || ok "the sweeper sends again what a failed hook left in in/, for $swept users"
+      [ "$swept" -eq 0 ] || ok "the settings let the sweeper send again the files whose hook call failed, for $swept users"
+      # What its last sweep met, which says more than the settings.
+      # shellcheck disable=SC2016 # a program of node
+      unswept=$(compose exec -T api node -e '
+        fetch("http://connectors:9464/metrics", { signal: AbortSignal.timeout(5000) }).then((r) => r.text())
+          .then((t) => console.log(/^libredi_sftp_gateway_unswept_users (\d+)$/m.exec(t)?.[1] ?? ""), () => {});
+      ' 2>/dev/null | tr -cd '0-9' || true)
+      case "$unswept" in
+        "") note "no figure of the connectors' last sweep of the gateway (they give it with compose.monitoring.yaml): docker compose logs connectors | grep SFTPGO_ lists what it could not look at" ;;
+        0) ok "its last sweep looked at every user" ;;
+        *) problem "its last sweep could not look at $unswept users: docker compose logs connectors | grep SFTPGO_ says why (docs/runbook.md#libredisftpgatewayusersnotswept)" ;;
+      esac
     fi
   else
     problem "cannot read the gateway's users (database sftpgo)"

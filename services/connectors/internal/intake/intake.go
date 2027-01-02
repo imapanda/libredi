@@ -6,7 +6,7 @@
 //
 // The request and the body are the generated ones (internal/generated/api, from
 // contracts/openapi/api.yaml); the answer is read here, because the caller must tell a
-// refusal that will not change (4xx) from one that may (5xx, 408, 429), and the generated
+// refusal of the file (413) from any other, and the generated
 // parser would hide the status behind a decoding error.
 package intake
 
@@ -21,10 +21,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/generated/api"
 	"github.com/imapanda/libredi/services/connectors/internal/obs"
+	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
 // maxAnswer bounds what is read of an answer: a message is a few hundred bytes.
@@ -32,11 +34,13 @@ const maxAnswer = 1 << 20
 
 // Options configures a Client.
 type Options struct {
-	URL         string           // the api, for example "http://api:8080"
-	Token       string           // API token of an operator, sent as a bearer token
-	Environment string           // environment of the messages, unless a File names its own
-	HTTPClient  *http.Client     // nil means a client with a 60 s timeout
-	Now         func() time.Time // nil means time.Now
+	URL         string       // the api, for example "http://api:8080"
+	Token       string       // API token of an operator, sent as a bearer token
+	Environment string       // environment of the messages, unless a File names its own
+	HTTPClient  *http.Client // nil means a client with a 60 s timeout
+	// Answered, when set, is told of each answer of the api to Record: a nil error, or the error.
+	Answered func(f File, err error)
+	Now      func() time.Time // nil means time.Now
 }
 
 // File is a file already in the archive, as the intake records it.
@@ -64,11 +68,63 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("intake answered %d", e.StatusCode) }
 
-// Permanent reports whether sending the same request again cannot help: a client error
-// other than 408 and 429. The usual one is 422, the object is missing or of another size.
-func (e *StatusError) Permanent() bool {
+// RefusesTheFile reports whether the api refuses the file itself, so that sending it again cannot
+// help: 413, over what its partner may send.
+func (e *StatusError) RefusesTheFile() bool { return e.StatusCode == http.StatusRequestEntityTooLarge }
+
+// RefusesTheCaller reports whether the api refuses what the connectors or the configuration say
+// rather than the file: their token expired or revoked, its role or its environments (401, 403),
+// an endpoint or a partner the api does not have, an archive that is not the api's (422), a route
+// or a field one of the two versions does not know (404, 400). Every file gets the same answer
+// until a person fixes it (#648).
+func (e *StatusError) RefusesTheCaller() bool {
 	c := e.StatusCode
-	return c >= 400 && c < 500 && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
+	return c >= 400 && c < 500 && !e.RefusesTheFile() && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
+}
+
+// Code is the errorCode of the logs (obs.Coder).
+func (e *StatusError) Code() string {
+	switch {
+	case e.StatusCode == http.StatusUnauthorized, e.StatusCode == http.StatusForbidden:
+		return "INTAKE_TOKEN_REFUSED"
+	case e.RefusesTheCaller():
+		return "INTAKE_REFUSED"
+	case e.RefusesTheFile():
+		return "FILE_REFUSED"
+	}
+	return ""
+}
+
+// A file the api's contract has no place for (ArchivedFile): refused before it is sent, since the
+// api's 400 would not say that it is the file's.
+var (
+	ErrEmptyFile = errors.New("intake: the file is empty")
+	ErrFileName  = errors.New("intake: the name of the file is longer than 1024 characters")
+)
+
+// maxRemoteName is the longest name of a file in the contract.
+const maxRemoteName = 1024
+
+// Classify says what an error of Record or Find means for a source of files:
+//   - permanent (retry.Permanent): the file itself is refused, and is to be set aside;
+//   - later (retry.After): it is not the file's failure, and the next file would get the same. The
+//     source stops there and keeps the file, until the time the api gave (429, a partner's quota,
+//     #480: a minute when it gave none), or its next poll.
+func Classify(err error) error {
+	var status *StatusError
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, ErrEmptyFile), errors.Is(err, ErrFileName):
+		return retry.Permanent(err)
+	case !errors.As(err, &status):
+		return retry.Later(err) // a timeout, the network
+	case status.RefusesTheFile():
+		return retry.Permanent(err)
+	case status.StatusCode == http.StatusTooManyRequests && status.RetryAfter == 0:
+		return retry.After(err, time.Minute)
+	}
+	return retry.After(err, status.RetryAfter)
 }
 
 // Client records files through the intake. It is safe for concurrent use.
@@ -76,6 +132,7 @@ type Client struct {
 	api         *api.Client
 	environment string
 	now         func() time.Time
+	answered    func(f File, err error)
 }
 
 // New returns a Client. It fails when the URL is not one.
@@ -104,20 +161,42 @@ func New(o Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("intake: %w", err)
 	}
-	return &Client{api: generated, environment: o.Environment, now: now}, nil
+	answered := o.Answered
+	if answered == nil {
+		answered = func(File, error) {}
+	}
+	return &Client{api: generated, environment: o.Environment, now: now, answered: answered}, nil
 }
 
-// Record asks the api to record f as a message and returns the id of the message. Recording
+// Recorded is the message a file has.
+type Recorded struct {
+	MessageID string
+	// Earlier is true when the idempotency key had its message already: nothing new was recorded.
+	Earlier bool
+}
+
+// Record asks the api to record f as a message and returns the message. Recording
 // a file again with the same idempotency key returns the same message. An error is a
-// *StatusError (the api refused: see Permanent), ErrNoMessageID, or a transport error, which
-// is worth retrying.
-func (c *Client) Record(ctx context.Context, f File) (string, error) {
-	environment := f.Environment
-	if environment == "" {
-		environment = c.environment
+// *StatusError (the api refused), ErrEmptyFile, ErrFileName, ErrNoMessageID, or a transport
+// error: see Classify.
+func (c *Client) Record(ctx context.Context, f File) (Recorded, error) {
+	if f.Environment == "" {
+		f.Environment = c.environment
+	}
+	recorded, err := c.record(ctx, f)
+	c.answered(f, err)
+	return recorded, err
+}
+
+func (c *Client) record(ctx context.Context, f File) (Recorded, error) {
+	switch {
+	case f.Size == 0:
+		return Recorded{}, ErrEmptyFile
+	case utf16Length(f.RemoteName) > maxRemoteName:
+		return Recorded{}, ErrFileName
 	}
 	file := api.ArchivedFile{
-		Environment: environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
+		Environment: f.Environment, ArchiveSha256: string(f.Ref), Size: int(f.Size),
 		ReceivedAt: c.now().UTC(), IdempotencyKey: f.IdempotencyKey,
 		EndpointId: &f.EndpointID, RemoteName: &f.RemoteName,
 	}
@@ -126,18 +205,89 @@ func (c *Client) Record(ctx context.Context, f File) (string, error) {
 	}
 	resp, err := c.api.ReceiveArchivedMessage(ctx, file)
 	if err != nil {
-		return "", err
+		return Recorded{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	answer, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
+		return Recorded{}, &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
 	}
 	var m api.Message
 	if json.Unmarshal(answer, &m) != nil || m.Id == "" {
-		return "", ErrNoMessageID
+		return Recorded{}, ErrNoMessageID
 	}
-	return m.Id, nil
+	return Recorded{MessageID: m.Id, Earlier: resp.StatusCode == http.StatusOK}, nil
+}
+
+// utf16Length is the length of a text as the api counts it, in UTF-16 units.
+func utf16Length(s string) int {
+	n := 0
+	for _, r := range s {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
+}
+
+// findLimit is how many messages Find looks through, the newest first: the largest page of the
+// api. They all have the name of the file in theirs, and came since it was written.
+const findLimit = 100
+
+// Find returns the id of the newest message the api received for the same file, by its remote
+// name and its content, at or after since; "" when there is none. A message made by a replay is
+// not the file received. Its errors are those of Record.
+//
+// It is GET /messages, written by hand: the generated client has no operation with query
+// parameters (tools/codegen/oapi-codegen.yaml).
+func (c *Client) Find(ctx context.Context, f File, since time.Time) (string, error) {
+	environment := f.Environment
+	if environment == "" {
+		environment = c.environment
+	}
+	server, err := url.Parse(c.api.Server)
+	if err != nil {
+		return "", fmt.Errorf("intake: %w", err)
+	}
+	u := server.JoinPath("messages")
+	u.RawQuery = url.Values{"environment": {environment}, "q": {searchable(f.RemoteName)},
+		"receivedFrom": {since.UTC().Format(time.RFC3339Nano)}, "limit": {strconv.Itoa(findLimit)}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", fmt.Errorf("intake: %w", err)
+	}
+	for _, edit := range c.api.RequestEditors {
+		if err := edit(ctx, req); err != nil {
+			return "", err
+		}
+	}
+	resp, err := c.api.Client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", &StatusError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), c.now())}
+	}
+	var page api.MessageList
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return "", fmt.Errorf("intake: the list of messages: %w", err)
+	}
+	for _, m := range page.Items {
+		if m.FileName != nil && *m.FileName == f.RemoteName && m.FileSha256 == string(f.Ref) &&
+			m.ReplayOf == nil && !m.ReceivedAt.Before(since) {
+			return m.Id, nil
+		}
+	}
+	return "", nil
+}
+
+// searchable is a name as the api's text filter takes it, 200 characters at most (two for one
+// beyond the basic plane): the end of a longer one, which is the file's own name.
+func searchable(name string) string {
+	runes := []rune(name)
+	if len(runes) <= 100 {
+		return name
+	}
+	return string(runes[len(runes)-100:])
 }
 
 // boundedAnswers sends requests with its client and lets no more than maxAnswer bytes of an

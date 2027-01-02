@@ -14,7 +14,7 @@ const PAGE = 1_000;
 const TRIES = 5;
 const WAIT_MS = 3_000;
 /** The messages named for a file that is missing or damaged: enough to act on it. */
-const REFERRERS = 5;
+export const REFERRERS = 5;
 
 /**
  * What the database says of the files of the archive, for the check of the archive: read only, page
@@ -104,6 +104,14 @@ export class ArchiveReferences {
     }
   }
 
+  /** Whether the database refers to any file at all. */
+  async any(): Promise<boolean> {
+    const { rows } = await this.#query<{ any: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM api.archive_objects) AS any",
+    );
+    return rows[0]?.any === true;
+  }
+
   async standing(sha256: Sha256): Promise<Standing> {
     const { rows } = await this.#query<{ size: string | null; planned: boolean }>(
       `SELECT (SELECT size FROM api.archive_objects WHERE sha256 = decode($1, 'hex')) AS size,
@@ -115,7 +123,10 @@ export class ArchiveReferences {
     return found?.planned ? "planned" : undefined;
   }
 
-  /** Some of the messages that need a file: a file may be that of many. */
+  /**
+   * Some of the messages that need a file, which may be that of many: REFERRERS of them, and one more
+   * to say that there are others.
+   */
   async referrers(sha256: Sha256): Promise<Referrer[]> {
     const { rows } = await this.#query<Referrer>(
       `SELECT m.id AS message, e.key AS environment, r.as
@@ -134,7 +145,7 @@ export class ArchiveReferences {
         JOIN api.messages m ON m.id = r.message_id
         JOIN api.environments e ON e.id = m.environment_id
         ORDER BY m.received_at DESC, m.id, r.as LIMIT $2`,
-      [sha256, REFERRERS],
+      [sha256, REFERRERS + 1],
     );
     return rows;
   }

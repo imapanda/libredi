@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmod, mkdtemp, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { FilesystemArchive } from "@libredi/archive";
 import { migrate } from "@libredi/db";
 import { freshDatabase, TEST_DATABASE_URL, type TestDatabase } from "@libredi/db/testing";
@@ -80,6 +80,11 @@ describe("the command line of the check of the archive", () => {
     const missing = { kind: "missing", sha256: "0".repeat(64), size: 10 } as const;
     expect(describeFinding(missing)).toContain("the messages that need it could not be read");
     expect(describeFinding(missing, [])).toContain("no message needs it");
+    const referrer = { message: "m", environment: "test", as: "document" } as const;
+    expect(describeFinding(missing, Array(5).fill(referrer))).toMatch(/document of test m$/);
+    expect(describeFinding(missing, Array(6).fill(referrer))).toMatch(
+      /: (document of test m, ){5}and others$/,
+    );
   });
 
   it("says plainly whether the archive is sound", () => {
@@ -203,6 +208,58 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
     expect((await check("--read", "--rate", "0")).code).toBe(0);
   });
 
+  it("says that a file is that of more messages than it names", async () => {
+    const { sha256, id } = await store("an order that came many times", { message: true });
+    const again = () =>
+      owner.query(
+        `INSERT INTO api.messages (environment_id, direction, file_sha256, state, duplicate_of)
+          VALUES ($1, 'inbound', decode($2, 'hex'), 'duplicate', $3)`,
+        [environment, sha256, id],
+      );
+    for (let i = 0; i < 4; i++) await again();
+    await archive.remove(sha256);
+    expect((await check()).out.match(/received file of test/g)).toHaveLength(5);
+    expect((await check()).out).not.toContain("and others");
+    expect(JSON.parse((await check("--json")).out.split("\n")[0] as string)).not.toHaveProperty(
+      "moreReferrers",
+    );
+    await again();
+    const { out } = await check();
+    expect(out.match(/received file of test/g)).toHaveLength(5);
+    expect(out).toMatch(/, and others$/m);
+    const found = JSON.parse((await check("--json")).out.split("\n")[0] as string);
+    expect(found.referrers).toHaveLength(5);
+    expect(found.moreReferrers).toBe(true);
+    await archive.put(Buffer.from("an order that came many times"));
+  });
+
+  // Nothing is forbidden to root.
+  it.skipIf(process.getuid?.() === 0)("goes on past a folder it cannot open", async () => {
+    const closed = await store("an order in a folder that cannot be opened", { message: true });
+    const unknown = await archive.put(Buffer.from("a file that nothing refers to"));
+    const folders = [closed.sha256, unknown.sha256].map((a) => dirname(archive.pathOf(a)));
+    for (const folder of folders) await chmod(folder, 0o000);
+    try {
+      const { code, out, err } = await check();
+      expect(code).toBe(3);
+      expect(err).toBe("");
+      expect(out).toMatch(
+        new RegExp(
+          `^UNREADABLE ${closed.sha256} .*EACCES.*received file of test ${closed.id}$`,
+          "m",
+        ),
+      );
+      for (const folder of folders) {
+        expect(out).toContain(`UNREADABLE ${relative(root, folder)}/ (`);
+      }
+      expect(out).toContain("NOT SOUND: 0 missing, 0 damaged, 3 unreadable.");
+    } finally {
+      for (const folder of folders) await chmod(folder, 0o750);
+    }
+    expect((await check()).code).toBe(0);
+    await archive.remove(unknown.sha256);
+  });
+
   it("counts what nothing refers to, and removes nothing", async () => {
     const { sha256 } = await archive.put(randomBytes(3000));
     const planned = await archive.put(randomBytes(3000));
@@ -273,6 +330,13 @@ describe.skipIf(TEST_DATABASE_URL === "")("the check of an archive against Postg
       expect(before.code).toBe(2);
       expect(before.err).toContain("has not the tables of this version of Libredi");
       await migrate({ connection: empty.url });
+      // Whatever the dates: a copy made by hand may have given every file that of the copy.
+      for (const args of [[], ["--part", "1/2"], ["--part", "2/2"]]) {
+        const copied = await check("--database", name, ...args);
+        expect(copied.code, args.join(" ")).toBe(2);
+        expect(copied.err).toContain("refers to no file at all");
+        expect(copied.out).toContain("files stored in the last day that nothing refers to yet.");
+      }
       // Every file is old enough to have been recorded.
       const old = new Date(Date.now() - 3 * 86_400_000);
       for await (const { sha256 } of archive.list()) await utimes(archive.pathOf(sha256), old, old);

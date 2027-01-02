@@ -938,9 +938,11 @@ paths:
         The document must follow contracts/mapping/mapping.schema.json and its expressions must
         compile (400 otherwise). Versions are numbered by the service and never change: a change is
         a new version. It is sent as JSON, `{"document": ...}`, or as the mapping file itself in
-        YAML (`application/yaml`: one document, unique keys, at most 100 aliases, only values that
-        JSON holds), which is read into the same document and checked the same way; a YAML body
-        that cannot be read is refused (400) with its line and column only.
+        YAML (`application/yaml`, 1 MiB at most: one document, unique keys, at most 100 aliases,
+        only values that JSON holds), which is read into the same document and checked the same
+        way; a YAML body that cannot be read is refused (400) with its line and column only. A
+        mapping has at most 2,000 fields and 500,000 characters of expressions; one that takes too
+        long or too much memory to check is refused (422).
       x-libredi-role: admin
       x-libredi-environment-scope: "None: a new version is a draft; it reaches production by promotion."
       x-libredi-audit: mapping-version.create
@@ -3326,7 +3328,9 @@ components:
         How the action came: the console or the MCP server (which say so in a `Libredi-Client`
         header, `console` or `mcp`), or the api called directly. Informative: the token is what
         proves who. The api records every call marked `mcp`, under its token, and allows a token
-        300 of them a minute (429 beyond).
+        300 of them a minute (429 beyond). One that is not a read and acts on a production
+        environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+        role: a person changes production (ADR 8).
     AuditEntry:
       type: object
       required:

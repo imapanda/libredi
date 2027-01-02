@@ -276,3 +276,86 @@ func TestPollCountsAFileItMayNotReadAndTakesOthersBeforeOneThatBreaksTheSession(
 		t.Fatalf("second poll took %v; want b.edi, before a.edi", got)
 	}
 }
+
+// Polled tells a poll that went through the whole listing, and whether a file of it failed, from one
+// that stopped on the way: the first endpoint answers, the second does not (#650).
+func TestPollSaysWhetherItWentThroughTheListing(t *testing.T) {
+	refuse := errors.New("unreadable")
+	for name, c := range map[string]struct {
+		deliver func(Received) error
+		statErr error
+		want    string
+	}{
+		"every file taken":           {deliver: func(Received) error { return nil }, want: "clean"},
+		"one file fails":             {deliver: func(r Received) error { return map[bool]error{true: refuse}[path.Base(r.RemotePath) == "b.edi"] }, want: "not clean"},
+		"the intake asks to wait":    {deliver: func(Received) error { return retry.After(refuse, time.Hour) }, want: ""},
+		"the server stops answering": {deliver: func(Received) error { return refuse }, statErr: errors.New("connection reset"), want: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStub("a.edi", "b.edi", "c.edi")
+			p, _ := quarantinePoller(s, c.deliver)
+			p.Archive = &statAfterPut{s: s, err: c.statErr}
+			got := ""
+			p.Polled = func(clean bool) { got += map[bool]string{true: "clean", false: "not clean"}[clean] }
+			_, _ = p.PollOnce(t.Context())
+			if got != c.want {
+				t.Fatalf("told %q, want %q", got, c.want)
+			}
+		})
+	}
+	// A server that cannot be reached, and a lease held elsewhere: nothing is told.
+	p, _ := quarantinePoller(newStub("a.edi"), func(Received) error { return nil })
+	p.Polled = func(bool) { t.Error("told of a poll that read nothing") }
+	p.Dial = func(context.Context) (Session, error) { return nil, errors.New("connection refused") }
+	if _, err := p.PollOnce(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+	if err := lease.Hold(t.Context(), p.Leases, "remote:"+p.Endpoint, "another", time.Minute, func(ctx context.Context, _ *lease.Held) error {
+		_, err := p.PollOnce(ctx)
+		return err
+	}); !errors.Is(err, lease.ErrHeld) {
+		t.Fatalf("held: %v", err)
+	}
+}
+
+// statAfterPut is an archive after which, with err, the server answers nothing more.
+type statAfterPut struct {
+	archive.Memory
+	s   *stubServer
+	err error
+}
+
+func (a *statAfterPut) Put(ctx context.Context, r io.Reader) (archive.Ref, int64, error) {
+	if a.err != nil {
+		a.s.mu.Lock()
+		a.s.statErr = a.err
+		a.s.mu.Unlock()
+	}
+	return a.Memory.Put(ctx, r)
+}
+
+// Files the intake does not take for a reason it says is not theirs stop the poll, without being
+// set aside (#648), but they do not hold the others back: each goes last at the next polls.
+func TestPollTriesTheFilesItStoppedAtLast(t *testing.T) {
+	s := newStub("a.edi", "b.edi", "c.edi", "d.edi")
+	var delivered []string
+	p, set := quarantinePoller(s, func(r Received) error {
+		name := path.Base(r.RemotePath)
+		if name == "a.edi" || name == "b.edi" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		delivered = append(delivered, name)
+		return nil
+	})
+	for range 3 {
+		if _, err := p.PollOnce(t.Context()); err == nil {
+			t.Fatal("the files the intake does not take gave no error")
+		}
+	}
+	if strings.Join(delivered, " ") != "c.edi d.edi" {
+		t.Fatalf("delivered %v, want the two other files by the third poll", delivered)
+	}
+	if len(*set) != 0 || s.files["/in/a.edi"] == "" || s.files["/in/b.edi"] == "" {
+		t.Fatalf("set aside %v, left %v", *set, s.files)
+	}
+}

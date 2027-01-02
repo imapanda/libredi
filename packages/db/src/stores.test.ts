@@ -207,6 +207,71 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       });
     });
 
+    it("records an error whatever the file put in it, within what the database takes", async () => {
+      const errorOf = async (error: NonNullable<TransitionRecord["error"]>) => {
+        const id = await message();
+        const recorded = await as("libredi_worker", (client) =>
+          store.record(client, id, move("received", "failed", { error })),
+        );
+        expect(recorded).toBe(true);
+        const row: Record<string, unknown> = await one(
+          `SELECT m.error, t.detail -> 'error' ->> 'message' AS kept FROM api.messages m
+            JOIN api.transitions t ON t.message_id = m.id WHERE m.id = $1`,
+          [id],
+        );
+        // The history keeps the same words as the message.
+        expect(row["kept"]).toBe((row["error"] as { message: string }).message);
+        return row["error"] as typeof error;
+      };
+      const issue = (found: string) => ({
+        code: "INVALID_CHARACTER",
+        severity: "error" as const,
+        message: `The value ${found} is wrong`,
+        expected: found,
+        found,
+        tag: "BGM",
+        element: 1,
+        component: 1,
+        offset: 90,
+      });
+      // Every byte value: the control characters are shown as what cannot be, a line break is kept.
+      const bytes = String.fromCharCode(...Array.from({ length: 256 }, (_, byte) => byte));
+      const every = await errorOf({ code: "X", message: bytes, issues: [issue(bytes)] });
+      const control = (byte: number) =>
+        (byte < 0x20 && byte !== 0x09 && byte !== 0x0a) || (byte >= 0x7f && byte <= 0x9f);
+      const printable = [...bytes]
+        .map((char) => (control(char.charCodeAt(0)) ? "\uFFFD" : char))
+        .join("");
+      expect(every.message).toBe(printable);
+      expect(every.issues?.[0]?.offset).toBe(90);
+      // What JSON writes as an escape is not taken for one.
+      expect((await errorOf({ code: "X", message: "\\u0000" })).message).toBe("\\u0000");
+      // Half of a pair, as a text cut in the middle of an emoji leaves, and a pair at the cut.
+      const half = await errorOf({ code: "X", message: "a\ud83d b", issues: [issue("\udcc4")] });
+      expect(half.message).toBe("a\uFFFD b");
+      expect(half.issues?.[0]?.found).toBe("\uFFFD");
+      for (const at of [1997, 1998, 1999, 2000]) {
+        const { message } = await errorOf({ code: "X", message: `${"a".repeat(at)}\u{1F4C4}bcd` });
+        expect(message.isWellFormed()).toBe(true);
+        expect(message).not.toContain("\uFFFD");
+        expect(message.length).toBeLessThanOrEqual(2000);
+      }
+      // Texts of 20,000 characters, the widest ones, and more issues than fit: the first are kept.
+      for (const wide of ["\u20ac", '"', "\u0001", "\u{1F4C4}"]) {
+        const long = wide.repeat(20_000);
+        const error = await errorOf({
+          code: "X",
+          message: long,
+          issues: Array.from({ length: 200 }, () => issue(long)),
+          issueCount: 200,
+        });
+        expect(error.message.length, wide).toBeGreaterThan(1900);
+        expect(error.message.endsWith("\u2026")).toBe(true);
+        expect(error.issues?.length, wide).toBeGreaterThanOrEqual(1);
+        expect(error.issueCount).toBe(200);
+      }
+    });
+
     it("audits a file refused for its sender, and a CONTRL too, and no other failure", async () => {
       const id = await message();
       const contrl = await message();
@@ -677,17 +742,57 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await of("test", other, ["IC000952"])).toEqual([theirs]);
       expect(await of("test", partner, ["IC000952"])).not.toContain(theirs);
       expect(await of("test", other, ["IC000951"])).toEqual([]);
-      // Of another environment, or not delivered any more: not found.
+      // Of another environment: not found.
       expect(await of("production", partner, ["IC000951"])).toEqual([]);
+      // Whatever its state, with the code of a failed one (#607): the partner may answer before the
+      // result of the delivery is known, or though it is said to have failed.
+      const states = async () =>
+        (
+          await as("libredi_worker", (client) =>
+            store.sentTo(client, "test", String(partner), ["IC000951", "IC000957"]),
+          )
+        ).map((m) => [m.id, m.state, m.errorCode]);
       await as("libredi_worker", (client) =>
         store.record(client, named, move("delivered", "acknowledged")),
       );
-      expect(await of("test", partner, ["IC000951"])).toEqual([]);
+      const waiting = await message("outbound");
+      await as("libredi_worker", async (client) => {
+        for (const [from, to] of [
+          ["received", "parsed"],
+          ["parsed", "validated"],
+          ["validated", "mapped"],
+        ] as const) {
+          await store.record(client, waiting, move(from, to));
+        }
+        await store.setSent(client, waiting, {
+          reference: "IC000957",
+          sender: "9520000000035",
+          recipient: "9520000000011",
+        });
+      });
+      expect(await states()).toEqual([
+        [named, "acknowledged", undefined],
+        [waiting, "mapped", undefined],
+      ]);
+      await as("libredi_worker", (client) =>
+        store.record(client, waiting, {
+          ...move("mapped", "failed"),
+          error: { code: "UNREACHABLE", message: "no answer" },
+        }),
+      );
+      expect(await states()).toEqual([
+        [named, "acknowledged", undefined],
+        [waiting, "failed", "UNREACHABLE"],
+      ]);
     });
 
     it("counts the partners a sender could be in its environment, and names none (#sender)", async () => {
-      const count = (value: string, qualifier: string, key = "test") =>
-        as("libredi_worker", (client) => store.senderPartners(client, key, value, qualifier));
+      const count = async (value: string, qualifier: string, key = "test") =>
+        (
+          await as("libredi_worker", (client) =>
+            store.senderPartners(client, key, [{ value, qualifier }]),
+          )
+        )[0];
       const partnerWith = async (name: string, qualifier: string, where = environment) => {
         const id = (
           await one(
@@ -721,6 +826,22 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(await count("SENDER-X", "14")).toBe(2);
       expect(await count("SENDER-X", "14", "staging")).toBe(1);
       expect(await count("SENDER-X", "14", "nowhere")).toBe(0);
+      // Several, in their order, in one query.
+      const queries: string[] = [];
+      const counts = await as("libredi_worker", (client) =>
+        store.senderPartners(
+          {
+            query: (text: string, values?: unknown[]) => {
+              queries.push(text);
+              return client.query(text, values);
+            },
+          } as typeof client,
+          "test",
+          ["ZZ", "14", "", "14"].map((qualifier) => ({ value: "SENDER-X", qualifier })),
+        ),
+      );
+      expect(counts).toEqual([1, 2, 1, 2]);
+      expect(queries).toHaveLength(1);
     });
 
     it("gives the identifiers of a partner, and only its own", async () => {

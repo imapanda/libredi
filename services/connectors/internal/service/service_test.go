@@ -59,27 +59,31 @@ func TestTheComposeConfigurationIsValidAndDeliversWithoutEndpoints(t *testing.T)
 
 func TestLoadReportsMistakes(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":            `{"archiveDir":"/a","endpoints":[],"archive_dir":"/b"}`,
-		"no archive":             `{"endpoints":[]}`,
-		"poll without intake":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
-		"deliver without db":     `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
-		"deliver too wide":       `{"archiveDir":"/a","database":{"env":"DB"},"deliver":{"concurrency":17},"endpoints":[]}`,
-		"duplicate endpoint":     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
-		"interval too short":     `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
-		"kind and section":       `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
-		"sftp without hostkey":   `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
-		"bad name":               `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
-		"maxFileBytes too large": `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":2147483648,"folder":{"dir":"/f"}}]}`,
-		"maxFileBytes negative":  `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":-1,"folder":{"dir":"/f"}}]}`,
-		"interval not string":    `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
-		"gateway without intake": `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
-		"gateway without user":   `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
-		"gateway without secret": `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo"}}`,
-		"sweep without url":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"apiKey":{"env":"K"}}}}`,
-		"sweep without key":      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080"}}}`,
-		"sweep too early":        `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"after":"1s"}}}`,
-		"gateway endpoint name":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"endpoints":{"acme":"Acme SFTP"}}}`,
-		"sweep user with a dot":  `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme.fr":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"}}}}`,
+		"unknown key":                                `{"archiveDir":"/a","endpoints":[],"archive_dir":"/b"}`,
+		"no archive":                                 `{"endpoints":[]}`,
+		"poll without intake":                        `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10s"}}]}`,
+		"deliver without db":                         `{"archiveDir":"/a","deliver":{},"endpoints":[]}`,
+		"deliver too wide":                           `{"archiveDir":"/a","database":{"env":"DB"},"deliver":{"concurrency":17},"endpoints":[]}`,
+		"duplicate endpoint":                         `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"}},{"name":"f","kind":"folder","folder":{"dir":"/g"}}]}`,
+		"interval too short":                         `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":"10ms"}}]}`,
+		"kind and section":                           `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"sftp","folder":{"dir":"/f"}}]}`,
+		"sftp without hostkey":                       `{"archiveDir":"/a","endpoints":[{"name":"s","kind":"sftp","sftp":{"host":"h","user":"u","password":{"env":"P"}},"push":{"dir":"/in"}}]}`,
+		"bad name":                                   `{"archiveDir":"/a","endpoints":[{"name":"Bad Name","kind":"folder","folder":{"dir":"/f"}}]}`,
+		"maxFileBytes too large":                     `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":2147483648,"folder":{"dir":"/f"}}]}`,
+		"maxFileBytes negative":                      `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","maxFileBytes":-1,"folder":{"dir":"/f"}}]}`,
+		"interval not string":                        `{"archiveDir":"/a","endpoints":[{"name":"f","kind":"folder","folder":{"dir":"/f"},"poll":{"interval":30}}]}`,
+		"gateway without intake":                     `{"archiveDir":"/a","endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"}}}`,
+		"gateway without user":                       `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"password":{"env":"P"}}}`,
+		"gateway without secret":                     `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo"}}`,
+		"sweep without url":                          `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"apiKey":{"env":"K"}}}}`,
+		"sweep without key":                          `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080"}}}`,
+		"sweep too early":                            `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"after":"1s"}}}`,
+		"gateway endpoint name":                      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"endpoints":{"acme":"Acme SFTP"}}}`,
+		"sweep user with a dot":                      `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme.fr":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"}}}}`,
+		"sweep user that is a path, with an account": `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"../globex":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"account":"libredi-sweeper"}}}`,
+		"sweep user named .., with an account":       `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"..":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"account":"libredi-sweeper"}}}`,
+		"sweep of the account itself":                `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"libredi-sweeper":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"account":"libredi-sweeper"}}}`,
+		"sweep account that is a path":               `{"archiveDir":"/a","intake":{"url":"http://api","environment":"test","token":{"env":"T"}},"endpoints":[],"sftpGateway":{"username":"sftpgo","password":{"env":"P"},"partners":{"acme":"1"},"sweep":{"url":"http://sftp-gateway:8080","apiKey":{"env":"K"},"account":"a/b"}}}`,
 	}
 	for name, body := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
@@ -704,8 +708,8 @@ func TestTheE2EConfigurationIsValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"erp", "globex", "retail"}) {
-		t.Fatalf("sftpGateway %+v: want a sweep of the users erp, globex and retail", cfg.SFTPGateway)
+	if g := cfg.SFTPGateway; g == nil || g.Sweep == nil || !slices.Equal(sweepUsers(g), []string{"erp", "globex", "retail", "zenith"}) {
+		t.Fatalf("sftpGateway %+v: want a sweep of the users erp, globex and retail, and of zenith, which the gateway does not have (#646)", cfg.SFTPGateway)
 	}
 	if e := cfg.SFTPGateway.Endpoints; e["retail"] == e["globex"] || e["globex"] == e["erp"] || e["retail"] == e["erp"] {
 		t.Fatalf("endpoints %v: two users share one", e)
@@ -749,4 +753,30 @@ func TestAMailboxWithoutAuthServIDIsDisabledAlone(t *testing.T) {
 	if !strings.Contains(registry.Render(), `libredi_connector_endpoint_disabled{endpoint="old-mailbox",environment="test"} 1`) {
 		t.Fatalf("no gauge: %s", registry.Render())
 	}
+}
+
+// A mail refused for its sender is counted by reason, and logged without who sent it (#662).
+func TestARefusedMailIsCountedByReasonWithoutItsSender(t *testing.T) {
+	var logs strings.Builder
+	registry := obs.NewRegistry()
+	s := &Service{log: slog.New(slog.NewJSONHandler(&logs, nil)), metrics: newServiceMetrics(registry, 1)}
+	mailbox := s.endpoint("test", "partner-mail")
+	mailbox.mailbox()
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedAuthentication, Reason: email.ReasonNotChecked,
+		From: "orders@partner.example", MessageID: "1@partner.example"})
+	s.mailRefused(mailbox, email.Refusal{Code: email.RefusedSender, From: "someone@else.example"})
+	for _, want := range []string{`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="not_checked"} 1`,
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="sender_not_allowed"} 1`,
+		// Every reason starts at zero: Prometheus sees the first refusal.
+		`libredi_connector_mails_refused_total{endpoint="partner-mail",environment="test",reason="result_temperror"} 0`} {
+		if !strings.Contains(registry.Render(), want) {
+			t.Errorf("no %s in %s", want, registry.Render())
+		}
+	}
+	if got := logs.String(); !strings.Contains(got, `"errorCode":"SENDER_NOT_AUTHENTICATED","reason":"not_checked"`) ||
+		strings.Contains(got, ".example") {
+		t.Errorf("log: %s", got)
+	}
+	none := &Service{log: s.log}
+	none.mailRefused(none.endpoint("test", "partner-mail"), email.Refusal{Code: email.RefusedSender}) // no metrics: no panic
 }

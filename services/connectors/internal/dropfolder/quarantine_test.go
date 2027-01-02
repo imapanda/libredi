@@ -109,3 +109,65 @@ type downArchive struct{ archive.Memory }
 func (*downArchive) Put(context.Context, io.Reader) (archive.Ref, int64, error) {
 	return "", 0, fmt.Errorf("%w: disk full", archive.ErrUnavailable)
 }
+
+// Polled tells a scan that went through the folder, and whether a file of it failed, from one that
+// stopped on the way (#650).
+func TestDropFolderSaysWhetherAScanWentThrough(t *testing.T) {
+	for name, c := range map[string]struct {
+		deliver func(Received) error
+		want    string
+	}{
+		"every file taken":        {func(Received) error { return nil }, "clean"},
+		"one file fails":          {func(r Received) error { return map[bool]error{true: errors.New("unreadable")}[r.Name == "a.csv"] }, "not clean"},
+		"the intake asks to wait": {func(Received) error { return retry.After(errors.New("intake answered 429"), time.Hour) }, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, dir, _ := quarantineWatcher(t, c.deliver)
+			drop(t, dir, "a.csv")
+			drop(t, dir, "b.csv")
+			got := ""
+			w.Polled = func(clean bool) { got += map[bool]string{true: "clean", false: "not clean"}[clean] }
+			_, _ = w.Scan(t.Context())
+			if got != c.want {
+				t.Fatalf("told %q, want %q", got, c.want)
+			}
+		})
+	}
+	w, dir, _ := quarantineWatcher(t, func(Received) error { return nil })
+	w.Polled = func(bool) { t.Error("told of a folder that is gone") }
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Scan(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+}
+
+// Files the intake does not take for a reason it says is not theirs stop the scan, without being
+// set aside (#648), but they do not hold the others back: each goes last at the next scans.
+func TestDropFolderTriesTheFilesItStoppedAtLast(t *testing.T) {
+	var delivered []string
+	w, dir, set := quarantineWatcher(t, func(r Received) error {
+		if r.Name == "a.csv" || r.Name == "b.csv" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		delivered = append(delivered, r.Name)
+		return nil
+	})
+	for _, name := range []string{"a.csv", "b.csv", "c.csv", "d.csv"} {
+		drop(t, dir, name)
+	}
+	for range 3 {
+		if _, err := w.Scan(t.Context()); err == nil {
+			t.Fatal("the files the intake does not take gave no error")
+		}
+	}
+	if fmt.Sprint(delivered) != "[c.csv d.csv]" || len(*set) != 0 {
+		t.Fatalf("delivered %v, set aside %v; want the two other files by the third scan", delivered, *set)
+	}
+	for _, name := range []string{"a.csv", "b.csv"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s is not in the folder any more: %v", name, err)
+		}
+	}
+}

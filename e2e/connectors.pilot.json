@@ -1,0 +1,125 @@
+{
+  "egress": {
+    "allow": ["partner-sftp"]
+  },
+  "endpoints": [
+    {
+      "name": "pilot-sftp",
+      "kind": "sftp",
+      "sftp": {
+        "host": "partner-sftp",
+        "user": "pilot",
+        "privateKey": {
+          "file": "/etc/libredi/secrets/pilot-sftp-key"
+        },
+        "hostKeyFingerprint": "set by e2e/pilot.sh"
+      },
+      "poll": {
+        "interval": "2s",
+        "dir": "/out",
+        "pattern": "*.edi"
+      },
+      "push": {
+        "dir": "/in"
+      }
+    },
+    {
+      "name": "pilot-sftp",
+      "environment": "production",
+      "kind": "sftp",
+      "sftp": {
+        "host": "partner-sftp",
+        "user": "pilot",
+        "privateKey": {
+          "file": "/etc/libredi/secrets/pilot-sftp-key"
+        },
+        "hostKeyFingerprint": "set by e2e/pilot.sh"
+      },
+      "poll": {
+        "interval": "2s",
+        "dir": "/out-production",
+        "pattern": "*.edi"
+      },
+      "push": {
+        "dir": "/in-production"
+      }
+    },
+    {
+      "name": "pilot-ftp",
+      "kind": "ftp",
+      "ftp": {
+        "host": "partner-ftp",
+        "port": 2121,
+        "user": "pilot",
+        "password": {
+          "file": "/etc/libredi/secrets/pilot-ftp-password"
+        },
+        "caFile": "/etc/libredi/secrets/pilot-ftp-ca.pem"
+      },
+      "poll": {
+        "interval": "2s",
+        "dir": "/out",
+        "pattern": "*.edi"
+      },
+      "push": {
+        "dir": "/in"
+      }
+    },
+    {
+      "name": "erp-pilot-orders",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/pilot/orders"
+      }
+    },
+    {
+      "name": "erp-pilot-orders",
+      "environment": "production",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/pilot/orders-production"
+      }
+    },
+    {
+      "name": "erp-pilot-despatch",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/pilot/despatch",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    },
+    {
+      "name": "erp-pilot-despatch",
+      "environment": "production",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/pilot/despatch-production",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    },
+    {
+      "name": "erp-ftp-orders",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/ftp/orders"
+      }
+    },
+    {
+      "name": "erp-ftp-despatch",
+      "kind": "folder",
+      "folder": {
+        "dir": "/srv/erp/ftp/despatch",
+        "pattern": "*.csv"
+      },
+      "poll": {
+        "interval": "2s"
+      }
+    }
+  ]
+}

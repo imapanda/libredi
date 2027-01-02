@@ -1,0 +1,55 @@
+{
+  "sample": "no-repetition-separator.x12",
+  "kind": "valid",
+  "description": "The eleventh element of ISA is a letter, as in older versions: there is no repetition separator, and the circumflex is text.",
+  "encoding": "utf-8",
+  "interchanges": [
+    {
+      "delimiters": {
+        "element": "*",
+        "component": ":",
+        "repetition": null,
+        "terminator": "~"
+      },
+      "segments": [
+        [
+          "ISA",
+          [["Q0"]],
+          [["          "]],
+          [["Q0"]],
+          [["          "]],
+          [["QA"]],
+          [["SAMPLEBUYER    "]],
+          [["QB"]],
+          [["SAMPLESELLER   "]],
+          [["301015"]],
+          [["0830"]],
+          [["Q"]],
+          [["00000"]],
+          [["000000001"]],
+          [["Q"]],
+          [["Q"]],
+          [[":"]]
+        ],
+        [
+          "GS",
+          [["QQQ"]],
+          [["BUYERAPP"]],
+          [["SELLERAPP"]],
+          [["20301015"]],
+          [["0830"]],
+          [["1"]],
+          [["Q"]],
+          [["Q00100"]]
+        ],
+        ["ST", [["Q50"]], [["0001"]]],
+        ["QHD", [["PO-0001"]], [["20301015"]]],
+        ["QTX", [["UP^AND^UP"]]],
+        ["QTL", [["0"]]],
+        ["SE", [["5"]], [["0001"]]],
+        ["GE", [["1"]], [["1"]]],
+        ["IEA", [["1"]], [["000000001"]]]
+      ]
+    }
+  ]
+}

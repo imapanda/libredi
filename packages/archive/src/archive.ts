@@ -80,6 +80,12 @@ export interface ListOptions {
    * place), by its path in the archive. A listing passes over them by default.
    */
   stray?: (path: string) => void;
+  /**
+   * Told of each folder that could not be listed, or not whole, by its path in the archive: the
+   * listing then goes on after it. It throws to stop the listing. Without it, the first one does;
+   * a store without folders tells of none.
+   */
+  unlisted?: (path: string, error: ArchiveError) => void;
 }
 
 /**

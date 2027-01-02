@@ -38,6 +38,11 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
+    TOO_MANY_DOCUMENTS: "The ERP file holds too many documents: write them in several files",
+    TOO_MANY_SENDERS: "The file names more senders than one partner has",
+    MESSAGE_NOT_READ: "The message has what its directory gives no place to",
+    CONTRL_NOT_UNDERSTOOD: "An acknowledgement (CONTRL) whose answer is not clear",
+    CONTRL_MIXED: "The file mixes acknowledgements (CONTRL) and other messages",
   },
   fr: WORKER_TITLES_FR,
 };
@@ -68,7 +73,14 @@ export function plainError(
  * the same bytes and fails the same way, so the partner has to send a corrected file.
  */
 export function isFileProblem(code: string): boolean {
-  return isIssue(code) || code === "INVALID" || code === "TOO_MANY_MESSAGES";
+  return (
+    isIssue(code) ||
+    code === "INVALID" ||
+    code === "TOO_MANY_MESSAGES" ||
+    code === "TOO_MANY_SENDERS" ||
+    code === "CONTRL_MIXED" ||
+    code === "CONTRL_NOT_UNDERSTOOD"
+  );
 }
 
 /** The worker's codes the console has words for, for the tests of both languages. */

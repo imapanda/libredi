@@ -29,7 +29,6 @@ import {
 import type { ZodTypeProvider } from "../zod.ts";
 import type * as model from "./model.ts";
 import { type ConfigurationService, PromotionRefused } from "./service.ts";
-import { yamlBody } from "./yaml-body.ts";
 
 const iso = (date: Date) => date.toISOString();
 const timestamps = <T extends { createdAt: Date; updatedAt: Date }>(value: T) => ({
@@ -67,6 +66,17 @@ const VersionParams = z.strictObject({
 
 /** A mapping version, with its fixtures, can be larger than an ordinary request. */
 const MAPPING_VERSION_BYTES = 5 * 1024 * 1024;
+/** The same as a file in YAML, which takes much more memory to read than JSON. */
+const MAPPING_FILE_BYTES = 1024 * 1024;
+
+/** A mapping file larger than {@link MAPPING_FILE_BYTES} (HTTP 413). */
+class MappingFileTooLarge extends Error {
+  override readonly name = "MappingFileTooLarge";
+  readonly statusCode = 413;
+  constructor() {
+    super("A mapping file in YAML is at most 1 MiB: send a larger one as JSON.");
+  }
+}
 
 /** Configuration: anyone signed in reads it, administrators change it. */
 export function registerConfigurationRoutes(
@@ -219,13 +229,11 @@ export function registerConfigurationRoutes(
   void app.register((scope, _options, done) => {
     scope.addContentTypeParser(
       "application/yaml",
-      { parseAs: "string", bodyLimit: MAPPING_VERSION_BYTES },
-      (_request, body, parsed) => {
-        try {
-          parsed(null, { document: yamlBody(String(body)) });
-        } catch (error) {
-          parsed(error as Error, undefined);
-        }
+      { parseAs: "buffer" },
+      async (_request: unknown, body: Buffer) => {
+        // Here and not in `bodyLimit`, which is that of the route, for both of its types.
+        if (body.byteLength > MAPPING_FILE_BYTES) throw new MappingFileTooLarge();
+        return { document: await config.readMappingFile(body.toString("utf8")) };
       },
     );
     scope.withTypeProvider<ZodTypeProvider>().post(
@@ -311,7 +319,12 @@ export function registerConfigurationRoutes(
     {
       // It reads production's endpoints and flows: production is needed to check, as to promote.
       // The fixtures run in the translator, a few seconds each.
-      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      config: {
+        ...write,
+        environments: ["production"],
+        timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
+        changesNothing: true,
+      },
       schema: { params: EnvironmentIdParams, response: { 200: PromotionReport } },
     },
     async (request) =>

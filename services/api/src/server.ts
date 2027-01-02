@@ -8,6 +8,7 @@ import { AlertSettingsService } from "./alerts/service.ts";
 import { buildApp, ShutdownSignal } from "./app.ts";
 import { InMemoryTokenRepository } from "./auth/repository.ts";
 import { TokenService } from "./auth/service.ts";
+import { MappingChecker } from "./configuration/document-checker.ts";
 import { type FixtureRunner, PooledFixtureRunner } from "./configuration/mappings.ts";
 import { EndpointSecretService, sealKeyFromEnv } from "./configuration/secrets.ts";
 import { ConfigurationService } from "./configuration/service.ts";
@@ -36,15 +37,15 @@ export interface ApiServer {
 /**
  * Where the fixtures of a promotion run. With `TRANSLATOR_URL` they run in the translator, over
  * REST, and the api runs no mapping itself: the api and the translator then share the archive of
- * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in the
- * worker threads of the api, as before; a translator that is set and does not answer is a 503 on
+ * `ARCHIVE_DIR`, through which the fixtures and their outputs travel. Without it, they run in
+ * worker processes that the api starts; a translator that is set and does not answer is a 503 on
  * promotion, never a fall back to the local pool and never a pass.
  */
 export function fixtureRunner(env: NodeJS.ProcessEnv, bundledWorker: URL): FixtureRunner {
   const url = env["TRANSLATOR_URL"];
   if (url === undefined || url === "") {
     return new PooledFixtureRunner(
-      existsSync(fileURLToPath(bundledWorker)) ? { workerUrl: bundledWorker } : {},
+      existsSync(fileURLToPath(bundledWorker)) ? { processUrl: bundledWorker } : {},
     );
   }
   if (!/^https?:\/\/[^/\s]+/.test(url)) {
@@ -116,10 +117,15 @@ export async function createApiServer(
   // the pool finds its own.
   const bundledWorker = new URL("./mapping-worker.js", import.meta.url);
   const bundledSampleWorker = new URL("./sample-worker.js", import.meta.url);
+  const bundledChecker = new URL("./mapping-checker.js", import.meta.url);
   const fixtures = fixtureRunner(env, bundledWorker);
+  const checker = new MappingChecker(
+    existsSync(fileURLToPath(bundledChecker)) ? { processUrl: bundledChecker } : {},
+  );
   // On PostgreSQL with the database (#288's interface, PgConfigurationRepository); in memory otherwise.
   const configuration = new ConfigurationService({
     fixtures,
+    checker,
     ...(storage === undefined ? {} : { repository: storage.configuration }),
   });
   // The public sealing key of the secrets of the endpoints (#397): without it, storing one answers

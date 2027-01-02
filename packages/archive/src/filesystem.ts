@@ -361,6 +361,12 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
   async *list(options: ListOptions = {}): AsyncIterable<ListedObject> {
     const after = options.after === undefined ? "" : checkAddress(options.after);
     const stray = (...path: string[]) => options.stray?.(["objects", ...path].join("/"));
+    /** Goes on past a folder that fails, if it is told of; not without the archive itself. */
+    const failed = async (path: string[], error: unknown) => {
+      const { unlisted } = options;
+      if (!(unlisted && error instanceof ArchiveError) || !(await this.#isThere())) throw error;
+      unlisted(["objects", ...path].join("/"), error);
+    };
     /** The names in a folder of objects from `first` on, in order; each must be `expected`. */
     const names = async (path: string[], first: string, expected: (name: string) => boolean) => {
       const found = await readdir(join(this.#objects, ...path)).catch(async (error: unknown) => {
@@ -379,19 +385,33 @@ export class FilesystemArchive implements RemovableArchive, ListableArchive {
       });
     };
     const listing = <T>(step: () => Promise<T>) => answering("list the objects", null, step);
+    /** The names in a folder; none when it fails. */
+    const inside = (path: string[], first: string, expected: (name: string) => boolean) =>
+      listing(() => names(path, first, expected)).catch(async (error: unknown) => {
+        await failed(path, error);
+        return [];
+      });
     const isPair = (name: string) => /^[0-9a-f]{2}$/.test(name);
     const [firstUpper, firstLower] = [after.slice(0, 2), after.slice(2, 4)];
     for (const upper of await listing(() => names([], firstUpper, isPair))) {
       const from = upper === firstUpper ? firstLower : "";
-      for (const lower of await listing(() => names([upper], from, isPair))) {
+      for (const lower of await inside([upper], from, isPair)) {
         const isObject = (name: string) => isAddress(name) && name.startsWith(upper + lower);
-        const found = await listing(() => names([upper, lower], after, isObject));
+        const found = await inside([upper, lower], after, isObject);
+        let whole = true;
         for (let at = 0; at < found.length; at += STATS_AT_ONCE) {
           const batch = found.slice(at, at + STATS_AT_ONCE).filter((name) => name !== after);
-          const objects = await listing(() => Promise.all(batch.map((name) => this.#listed(name))));
+          const objects = await Promise.allSettled(
+            batch.map((name) => listing(() => this.#listed(name))),
+          );
+          // A disk that gives the name of an object and no more: told once, before the others.
+          const refused = objects.find((object) => object.status === "rejected");
+          if (refused && whole) await failed([upper, lower], refused.reason);
+          whole &&= refused === undefined;
           for (const [i, object] of objects.entries()) {
-            if (object === "stray") stray(upper, lower, batch[i] ?? "");
-            else if (object !== undefined) yield object;
+            if (object.status === "rejected" || object.value === undefined) continue;
+            if (object.value === "stray") stray(upper, lower, batch[i] ?? "");
+            else yield object.value;
           }
         }
       }

@@ -169,10 +169,15 @@ Pitfalls:
 ## What the sandbox refuses
 
 `$eval`, `$now`, `$millis`, `$random` and `$shuffle` are not available: the result must depend on
-the input alone. A document is also stopped by limits on time (1 s), recursion depth, sequence
-length, string length, padding, the size of its output (10,000,000 characters of JSON) and memory;
-[`@libredi/mapping`](../packages/mapping/README.md#what-a-mapping-cannot-do) lists them with their
-error codes.
+the input alone. An expression reads its input and its lookup tables, and nothing else: no file,
+no network, no environment.
+
+A document is also stopped by limits, far above what a message needs: 1 second for all its fields, a
+list of 1,000,000 items, a string of 1,000,000 characters, an output of 10,000,000 characters of
+JSON and a list or an object of 20,000,000 on the way, 100 levels of nesting, 128 MiB of memory. A
+mapping has at most 2,000 fields, and an expression 1,000 characters. The error names the limit,
+`A list may have at most 1000000 items (limit maxSequence)`, and
+[`@libredi/mapping`](../packages/mapping/README.md#what-a-run-may-cost) lists them with their codes.
 
 The lookup tables cannot be changed by an expression: each compiled mapping reads its own frozen
 copy, so a document never changes the output of the next ones

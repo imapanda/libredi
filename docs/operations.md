@@ -13,8 +13,8 @@ and what to do when a token, a credential or a key leaks:
 > message by email or webhook ([alerts](#alerts)). Backups are encrypted, signed and checked, and a
 > restore drill runs every night in CI ([backups](#backups-and-restore)); `check-storage.sh` and
 > `check-postgres.sh` watch the disk, PostgreSQL and the queues. Retention runs every hour (#496),
-> and Alertmanager with a dead man's switch is an optional overlay (#498). In review: the upgrade
-> drill (#449).
+> and Alertmanager with a dead man's switch is an optional overlay (#498). The upgrade from the
+> previous release is drilled every week ([upgrades](upgrades.md#the-upgrade-drill)).
 
 ## Every day
 
@@ -129,10 +129,11 @@ openssl s_client -connect edi.example.org:443 -tls1_1 </dev/null           # mus
 - **TLS**: Caddy's defaults, which Libredi does not change: TLS 1.2 and 1.3 only, modern cipher
   suites, certificates renewed well before they expire. An external test of the server (SSL Labs'
   for example) should show the same.
-- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`), never
-  for `localhost`, and without `includeSubDomains` or `preload`: the other names of your domain are
-  not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that name until
-  `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain up.
+- **HSTS** is sent by the `tls` profile for a real domain, for a year (`LIBREDI_HSTS_MAX_AGE`),
+  never for `localhost`, and without `includeSubDomains` or `preload`: the other names of your
+  domain are not Libredi's to decide. Once a browser has seen it, it refuses plain HTTP for that
+  name until `max-age` runs out: send `LIBREDI_HSTS_MAX_AGE=0` for a while before you give a domain
+  up.
 - **Who the client is.** The proxy counts requests by client address, and passes that address,
   alone, to the api in `X-Forwarded-For`. The `tls` profile takes the address of the connection.
   The plain proxy is behind your own front (a tunnel, a reverse proxy): it believes the
@@ -232,7 +233,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
-  SFTP gateway's `in/` folder, and send it again later.
+  SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
+  too (`docker compose restart connectors`): they wait as long as they were told, until the next
+  day, before they ask again.
 - **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
   it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
   gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
@@ -313,17 +316,32 @@ Every alert has an entry in the [runbook](runbook.md), which its `runbook_url` l
 | Alert | What it means | What to do |
 | --- | --- | --- |
 | `LibrediServiceDown` (critical) | No replica of a service has answered for 2 minutes, or none runs | `docker compose ps`, `docker compose logs <service>`; restart it with `docker compose up --detach <service>`. If it fails again at start, the reason is in the last log lines |
-| `LibrediQueueStuck` (critical) | The oldest job of a queue has waited more than 10 minutes | [A queue that does not drain](#a-queue-that-does-not-drain) |
-| `LibrediMessagesFailed` | Messages are `failed` and wait for a person | [A failed message](#a-failed-message-and-replay) |
-| `LibrediMessagesStuck` | A message has been in a step of processing (received to mapped) for an hour | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
+| `LibrediReplicaNotAnswering` | A replica of a service has not answered for 10 minutes, while another one does | `docker compose ps <service>`, the logs of the one that hangs, then `docker restart` it |
+| `LibrediServiceRestarting` | A service keeps crashing and starting again, though it answers in between | The last lines of its logs before each start; `OOMKilled` in `docker inspect` |
+| `LibrediQueueStuck` (critical) | A job has been ready for more than 10 minutes and nobody took it | [A queue that does not drain](#a-queue-that-does-not-drain) |
+| `LibrediMessagesFailed` | Messages of the last 9 days are `failed`, were not replayed, and nobody acknowledged their alert | [A failed message](#a-failed-message-and-replay): replay it, or acknowledge its alert (console, *Alerts*) when nothing is left to do |
+| `LibrediMessagesStuck` | A message has been in a step of processing for an hour: the alert names the step (received, parsed, validated, mapped) | The service of that step is down or its queue does not drain: see the alerts above, and the message's history in the console |
 | `LibrediJobsFailing` | More than 10 % of the jobs of a queue are retried or dead-lettered | The worker's logs, by message id: a partner server down (retries will pass), or a bug (they will not) |
 | `LibrediJobsDeadLettered` | Jobs failed on their last attempt | [The dead-letter queue](#the-dead-letter-queue) |
 | `LibrediAcknowledgementsOverdue` | An interchange delivered to a partner has waited more than a day for its CONTRL | Check with the partner that it received the file; resend if needed. The message stays `delivered`. A partner that never sends a CONTRL keeps this alert on: raise the delay in `alerts.yml`, or silence it for that environment |
 | `LibrediMessageFiguresStale` | The api has not counted the messages for 10 minutes: the two alerts above are blind | The api's logs (`cannot count the messages for the metrics`) and its `/readyz` |
 | `LibrediServerErrors` | A service answers more than 5 % of its requests with an error | Its logs, by request id |
-| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off at start: its configuration cannot be used | The line `endpoint disabled` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix `connectors.json` and restart them |
+| `LibrediApiTokenExpiring` | An API token expires within 14 days, or expired in the last 7 | [Rotate it](#api-tokens), or revoke it if nothing uses it |
+| `LibrediEndpointDisabled` (critical) | The connectors left an endpoint off: its configuration cannot be used, or its polling stopped on a refused login or host key | The line `endpoint disabled` or `polling stopped` of the connectors' log says why, such as a mailbox without `authServId` ([connectors](connectors.md#files-in)); fix it and restart them |
+| `LibrediEndpointNotPolled` | No poll of an endpoint has gone through for an hour: what its partner sends does not come in | The connectors' log (`poll failed`), the test of the endpoint in the console; call the partner |
+| `LibrediEndpointFilesFailing` | An endpoint answers, but a file fails at every poll for three hours | The connectors' log (`poll failed`): the code of the error |
+| `LibrediSftpGatewayFailing` (critical) | Our SFTP gateway has given no folder to the connectors for 30 minutes | `docker compose ps sftp-gateway`, then the connectors' log (`scan failed`) |
+| `LibrediSftpGatewayFilesLeft` | Files have been in an `in/` folder of the gateway for a day, or its sweeps fail for a user | The connectors' log (`sftp-gateway-sweep`) ([files left in `in`](sftp-gateway.md#files-left-in-in)) |
+| `LibrediDeliveriesFailing` | Every attempt to deliver to an endpoint failed in the last three hours | The connectors' log; call the partner, then send again the letters of [the dead-letter queue](#the-dead-letter-queue) |
+| `LibrediFilesSetAside` | Files were set aside in the last day: too large, refused, failed too often, or a mail without a file | [Files that keep failing](connectors.md#files-that-keep-failing) |
+| `LibrediMailsRefused` | Mails in the name of an allowed sender had no valid DMARC or DKIM | The error mailbox; ask the partner, by another channel, whether it sent them |
+| `LibrediCertificateExpiring` | The certificate of an endpoint expires within 10 days | Tell the partner ([a certificate or a host key](#a-certificate-or-a-host-key)) |
+| `LibrediEndpointUntrusted` (critical) | The host key or the certificate of an endpoint is refused | [A certificate or a host key](#a-certificate-or-a-host-key) |
+| `LibrediIntakeRefused` (critical) | The api refuses the connectors, not the files: their token expired or was revoked, or the configuration names an endpoint or a partner the api does not have. The files wait at their source | [LibrediIntakeRefused](runbook.md#librediintakerefused) |
+| `LibrediSftpGatewayUsersNotSwept` | The connectors' sweeper cannot look at some users of the SFTP gateway: an upload whose hook call failed waits in their `in/` | [LibrediSftpGatewayUsersNotSwept](runbook.md#libredisftpgatewayusersnotswept) |
 | `LibrediAlertSweepStopped` | The worker has not looked for messages that need a person for 10 minutes: no in-app alert goes | The worker's logs (scheduler, queue `worker_schedules`) |
 | `LibrediAlertsNotDelivered` | In-app alerts were refused by their mail relay or webhook, or not handed to the connectors | The logs of the worker and the connectors; the endpoint of the channel |
+| `LibrediRulesFailing` | Prometheus cannot evaluate some rules: their alerts may be blind | `docker compose logs prometheus`; `scripts/check-observability.sh` for a rule you changed |
 | `LibrediWatchdog` (none) | Always firing: the heartbeat of the [dead man's switch](monitoring.md#the-dead-mans-switch) | Nothing: route it to the heartbeat, never to a person |
 
 The storage and backups have alerts of their own (`LibrediStorageFilling`,
@@ -391,7 +409,10 @@ The file:
   the channel) and the secret that signs the webhook ([connectors](connectors.md#endpoints)). Only
   the connectors reach the Internet.
 - `null` turns an alert off (`"stuckAfterMinutes": null`); a missing setting takes its default
-  (failed: true, stuck after 60 minutes, no acknowledgement alert). The worker refuses to start on
+  (failed: true, stuck after 60 minutes, no acknowledgement alert). `"failed": false`, saved in the
+  console or through the API, also silences the Prometheus alert
+  [LibrediMessagesFailed](runbook.md#libredimessagesfailed) in that environment: nobody is told of
+  a failed message any more. The worker refuses to start on
   a file it cannot use, and says every problem at once. The API refuses settings the same way
   (400, every problem); a saved row the worker cannot use (edited by hand) is logged at each sweep
   (`the alert settings saved through the api cannot be used`), and the file's entry is used.
@@ -417,7 +438,8 @@ The file:
 The console's *Alerts* page lists the incidents that wait now (found as the sweeps find them, with
 the thresholds saved through the API, or else the defaults: failed, or in a step for 60 minutes,
 no acknowledgement check) and their acknowledgements (`api.alert_acknowledgements`).
-Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. The page
+Acknowledging does not stop the worker's alerts: it tells the team that someone is on it. A failed
+message whose alert is acknowledged no longer counts in `LibrediMessagesFailed`. The page
 shows and changes the settings saved through the API, and says where the alerts are set; it does
 not read or write the file.
 
@@ -436,21 +458,24 @@ once, and sends an alert of kind `test` through the connectors, like any alert.
   is going to take it: a new request replaces it, and the worker drops it rather than send a test
   nobody is waiting for.
 
-The certificate and host key alerts of the connectors (#329) are in their logs and their
-gauge `libredi_connector_certificate_days_left` ([below](#a-certificate-or-a-host-key)), not in
-these emails yet.
+The certificate and host key alerts of the connectors (#329) are in their logs and in the gauge
+`libredi_connector_certificate_expiry_timestamp_seconds` ([below](#a-certificate-or-a-host-key)), not
+in these emails yet.
 
 ## A queue that does not drain
 
 On `main`: the queues `messages`, `worker_events` and `worker_schedules` of the worker, and
 `connectors_deliver` of the connectors ([architecture](architecture.md) says who reads each).
-`scripts/check-postgres.sh` says when the oldest job of one has waited more than 10 minutes, and
+`scripts/check-postgres.sh` says when a job of one has been ready for more than 10 minutes, and
 `LibrediQueueStuck` alerts on it ([PostgreSQL](#postgresql)).
 
 ```bash
 scripts/check-postgres.sh --verbose
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT queue_name, queue_length, oldest_msg_age_sec FROM pgmq.metrics_all();"
 ```
+
+`oldest_msg_age_sec` is since the oldest job was sent: a job tried again while a partner's server is
+down is old too. The alert and the script count since a job was ready to be taken.
 
 | The queue | Likely cause | What to do |
 | --- | --- | --- |
@@ -516,6 +541,10 @@ The state of the message of a letter:
 docker compose exec postgres psql -U libredi -d libredi -c "SELECT m.id, m.state FROM pgmq.q_connectors_deliver_dlq d JOIN api.messages m ON m.id::text = d.message->'message'->>'messageId' WHERE d.msg_id = 42;"
 ```
 
+**Delete the letter** of a message that is `acknowledged`, or `failed` with `CONTRL_REJECTED`: the
+partner answered it, so it has the file, and would get it twice. The `pgmq.delete` of the command
+below does it, alone.
+
 **Send it again** (redrive), only for a message still `mapped`: `redrive` of `@libredi/queue`
 moves letters back to their queue as new jobs, with their attempts counted from 1, one transaction
 each, so a letter is either back or still dead. No command wraps it yet. The dead letters of
@@ -534,6 +563,13 @@ What a delivery sent twice does depends on the endpoint:
 - **A drop folder or an SFTP server**: there is no key. The connector compares by SHA-256: a file
   already there with the same content counts as delivered, and a different file under the same
   name is refused (`CONFLICT`) rather than overwritten.
+
+A `CONFLICT` on an interchange or a CONTRL sent to a partner (`12.edi`, `12.contrl.edi`, named after
+their control reference) means that something else writes those names in that folder. Partners that
+share one endpoint do not: the worker adds the message id to their names. Two endpoints that reach
+one folder do, and the worker cannot tell: set `fileNames` to `per-message` in the settings of their
+flows ([names](../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)), then replay the
+message.
 
 ### A letter of the worker's pipeline (`messages_dlq`)
 
@@ -589,6 +625,11 @@ segment and what to do (#335); the codes and what to do are in
    delivered or acknowledged message can be replayed, not one still in progress. In production,
    only promoted mapping versions can be chosen. A request repeated with the same Idempotency-Key
    gives back the same replay.
+
+   **A replay does not answer the partner again** (#606): an inbound interchange gets one CONTRL,
+   when its file is first read. Only a file refused before it was answered (an unknown sender, a
+   flow that could not run) is answered by its replay. When the replay accepts what the CONTRL
+   rejected, tell the partner: it may send the interchange again.
 
    **Which versions a replay runs** (#452): exactly those recorded on it when it was replayed
    (`replay_mapping_version_ids`), whatever the flow chains by the time it runs, a retired version
@@ -694,7 +735,7 @@ thirtieth of the archive, so that a month of nights reads all of it:
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Every file the database refers to is there, with its size; intact too, with `--read` |
-| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it. Also when the check then stopped: it says so |
+| 1 | Some are missing, damaged or unreadable: one line each, with the messages that need it, five at most. Also when the check then stopped: it says so |
 | 2 | The check could not be made to its end, and found nothing wrong before: the archive or the database does not answer, a wrong option, an interruption. It gives the command that goes on |
 
 What a line says, and what to do:
@@ -703,7 +744,7 @@ What a line says, and what to do:
 | --- | --- | --- |
 | `MISSING` | The database refers to a file that is not there: the message cannot be downloaded, replayed or delivered again | Bring that file back from the latest backup that has it, as below. A file of the last day may be in no backup: ask the partner, or the ERP, to send it again; the same bytes take the same place, and the message finds them |
 | `DAMAGED` | Its bytes are no longer those that were stored: the disk, or a change made by hand | As above: the good file takes the place of the damaged one. Look at the disk too (`dmesg`, its SMART report): one damaged file is seldom alone. Run `--read` without `--part` |
-| `UNREADABLE` | The disk gave an error instead of the file | Look at the disk first, then as above |
+| `UNREADABLE` | The disk gave an error instead of the file, or of the list of a folder (`objects/2c/f2/`): the files of that folder that messages need are then told one by one | Look at the disk and at the rights on the folder first, then as above |
 | `orphan` (with `--orphans`) | Nothing refers to it: a file the intake refused, the text of an alert, the file of a job that did not end | Nothing: it takes room, and no more |
 | `stray` | Something that Libredi did not put there | Look at who did, and remove it by hand |
 
@@ -932,12 +973,12 @@ each new session (`53300`, #557).
 | --- | --- | --- |
 | A worker replica | `LIBREDI_WORKER_CONCURRENCY` + 8: 12 by default (one per consumer, a pool of 2 for the heartbeats, the scheduler and, with `METRICS_PORT`, the depth of the queues, 3 that listen); 2 fewer with `LIBREDI_WORKER_NOTIFY=off` | `LIBREDI_WORKER_CONCURRENCY` |
 | An api replica | Up to 10, opened as requests need them | `LIBREDI_API_DATABASE_CONNECTIONS` |
-| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and one for each endpoint being polled | `deliver.concurrency` in `connectors.json` |
+| The connectors | The deliver concurrency + 4 (8 by default, 68 at most), for the deliveries and the files set aside after failures; 2 for the stored secrets; and 1 for the leases of the endpoints it polls, however many: 11 by default | `deliver.concurrency` in `connectors.json` |
 | The SFTP gateway | Up to 5 | `SFTPGO_DATA_PROVIDER__POOL_SIZE` |
 | `migrate` | 1, at each start, then it exits | |
 
-So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 10 + the polls + 5, under
-100 of the 197. The worker says at start how many it takes, and warns when fewer are free
+So `--scale worker=5` with the rest at one replica takes about 60 + 10 + 11 + 5, under 100 of the
+197. The worker says at start how many it takes, and warns when fewer are free
 (`PostgreSQL has fewer connections free than this replica takes`). Who holds them now:
 
 ```bash
@@ -972,7 +1013,8 @@ earlier version again ([rolling back](upgrades.md#rolling-back)).
 On `main` (#329): the connectors check the certificate of every TLS endpoint (FTPS, SMTPS, IMAPS,
 HTTPS webhooks) and the host key of every SFTP server, every 12 hours. They alert 30, 7 and 1 days
 before expiry, on expiry, on an untrusted certificate and on a host key that is not the pinned one;
-the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows the days left.
+the gauge `libredi_connector_certificate_expiry_timestamp_seconds{endpoint,environment}` gives the time
+of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days before.
 
 - **A partner's certificate expires**: ask the partner for the new one, and its date of change.
   Nothing to change on our side for a certificate signed by a trusted authority.
@@ -988,10 +1030,10 @@ the gauge `libredi_connector_certificate_days_left{endpoint,environment}` shows 
   at every poll and retry, and go through again once the partner presents a trusted
   certificate. For a partner's private authority, put its new certificate in the endpoint's
   `caFile`, then restart the connectors.
-- A transfer refused for either reason checks the endpoint at once and alerts, without waiting
-  for the next check. `LibrediEndpointUntrusted` fires while
-  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked again
-  every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
+- A transfer refused for either reason checks the endpoint at once and alerts, without waiting for
+  the next check. `LibrediEndpointUntrusted` fires while
+  `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
+  again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
 - Uploading our own certificates and rotating them (AS2) is not built yet.
 
 ## API tokens

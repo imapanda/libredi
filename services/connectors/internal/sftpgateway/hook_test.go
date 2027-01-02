@@ -106,7 +106,7 @@ func TestUploadBecomesOneMessageEvenWhenSentAgain(t *testing.T) {
 
 	var ids []string
 	for attempt := range 3 { // the first fails (503): SFTPGo keeps the file and sends it again
-		body, ct := form(t, "acme", "/in/orders.edi", "UNH+1+ORDERS'")
+		body, ct := formAt(t, "acme", "/in/orders.edi", "1797048895164265382", "UNH+1+ORDERS'")
 		w := post(t, hook, "sftpgo", "hook-secret", body, ct)
 		if attempt == 0 {
 			if w.Code != http.StatusServiceUnavailable {
@@ -193,7 +193,8 @@ func newIntakeClient(t *testing.T, url, token string) *intake.Client {
 }
 
 func TestAPIIntakeClassifiesAnswers(t *testing.T) {
-	for status, rejected := range map[int]bool{400: true, 403: true, 409: true, 429: false, 500: false, 503: false} {
+	// Only 413 refuses the file (#648): any other 4xx is the configuration's or the token's.
+	for status, rejected := range map[int]bool{413: true, 400: false, 401: false, 403: false, 404: false, 409: false, 422: false, 429: false, 500: false, 503: false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
 		_, err := (&APIIntake{Client: newIntakeClient(t, srv.URL, "")}).Receive(t.Context(), Upload{FileName: "a", Ref: archive.Ref(strings.Repeat("0", 64)), Size: 1})
 		srv.Close()
@@ -209,7 +210,7 @@ func TestAPIIntakeClassifiesAnswers(t *testing.T) {
 
 // #546: each SFTPGo user's uploads are recorded through its own endpoint in the api, whose
 // partner and direction the api takes: two partners and the ERP, side by side. A user the
-// gateway maps to none is refused (422: its file stays, and the sweeper sets it aside); without
+// gateway maps to none is refused (422: its file stays, for the sweeper once it is named); without
 // a map, every user goes through sftp-gateway, as before.
 func TestEachUserUploadsThroughItsOwnEndpoint(t *testing.T) {
 	store := &archive.Memory{}

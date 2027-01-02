@@ -349,6 +349,28 @@ func TestPushTriesAgainWhenTheArchiveDoesNotAnswerOnly(t *testing.T) {
 	}
 }
 
+// The same with the archive of the service, whose error holds the system's: a folder that is not there
+// is not a folder that the partner does not have.
+func TestPushWaitsForAnArchiveWhoseVolumeWent(t *testing.T) {
+	a := &archive.Filesystem{Root: filepath.Join(t.TempDir(), "archive")}
+	ref := put(t, a, "content")
+	if err := os.Rename(a.Root, a.Root+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(nil)
+	p := &Pusher{Dial: f.dial, Dir: "/in", Archive: a, Retry: fastRetry}
+	d, err := p.Push(t.Context(), "orders.edi", ref)
+	if !errors.Is(err, archive.ErrUnavailable) || retry.IsPermanent(err) || d.Attempts < 2 {
+		t.Fatalf("without the volume: %+v, %v, want several attempts and no permanent failure", d, err)
+	}
+	if err := os.Rename(a.Root+".gone", a.Root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Push(t.Context(), "orders.edi", ref); err != nil || !f.has("/in/orders.edi") {
+		t.Fatalf("with the volume back: %v", err)
+	}
+}
+
 // Review finding 6: a server that accepts the connection and never answers does not block
 // the dial beyond the timeout.
 func TestSFTPHandshakeIsBounded(t *testing.T) {

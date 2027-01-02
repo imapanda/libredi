@@ -21,6 +21,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/lease/leasetest"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -155,9 +156,11 @@ func replicasPoll(t *testing.T, env serverEnv, kind string, dial Dialer) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	a := &archive.Memory{}
+	schema := leasetest.Schema(t, env.db)
 	var wg sync.WaitGroup
 	for r := range replicas {
-		leases := &lease.Postgres{Config: env.db} // a connection of its own, as another process has
+		leases := &lease.Postgres{Config: env.db, Schema: schema} // a connection of its own, as another process has
+		defer leases.Close()
 		p := &Poller{Endpoint: endpoint, Dial: dial, Dir: dir, Pattern: prefix + "-*", Archive: a, Leases: leases,
 			Owner: fmt.Sprintf("replica-%d", r), LeaseTTL: 10 * time.Second,
 			Deliver: func(ctx context.Context, rec Received) error {
@@ -252,13 +255,14 @@ func TestAReplicaThatDiesFreesItsLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	schema := leasetest.Schema(t, env.db)
 	endpoint := "dies-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	stuck := make(chan struct{})
 	var stuckOnce sync.Once
 	// A lease of a few seconds: renewed every second, so that a slow runner does not lose it
 	// before the kill, and the kill is seen within a second or two.
 	dying := &Poller{Endpoint: endpoint, Dial: dial, Dir: "/", Pattern: name, Archive: &archive.Memory{}, TakeUnstable: true,
-		Leases: &lease.Postgres{Config: env.db}, Owner: "dying", LeaseTTL: 3 * time.Second,
+		Leases: &lease.Postgres{Config: env.db, Schema: schema}, Owner: "dying", LeaseTTL: 3 * time.Second,
 		Deliver: func(ctx context.Context, _ Received) error {
 			stuckOnce.Do(func() { close(stuck) })
 			<-ctx.Done() // hangs until its lease is found lost
@@ -284,7 +288,7 @@ func TestAReplicaThatDiesFreesItsLease(t *testing.T) {
 
 	var got []Received
 	other := &Poller{Endpoint: endpoint, Dial: dial, Dir: "/", Pattern: name, Archive: &archive.Memory{}, TakeUnstable: true,
-		Leases: &lease.Postgres{Config: env.db}, Owner: "other",
+		Leases: &lease.Postgres{Config: env.db, Schema: schema}, Owner: "other",
 		Deliver: func(_ context.Context, r Received) error { got = append(got, r); return nil }}
 	if _, err := other.PollOnce(t.Context()); err != nil {
 		t.Fatalf("the other replica: %v", err)

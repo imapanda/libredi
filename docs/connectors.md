@@ -23,7 +23,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -100,6 +100,17 @@ connection rather than read the rest, and move the message through a new one, in
 poll (at most 8 such cuts a poll). A message within the limit is held while it is read, and
 an attachment over the endpoint's `maxFileBytes` sends the message to the error mailbox,
 reported once.
+
+What a server answers is limited too, apart from the content of files, because it is held in
+memory:
+
+- 1 MiB for the reply to a command or a greeting;
+- 4 MiB and 50,000 entries for the listing of a folder, which is about 25,000 files over SFTP. A
+  longer one fails the poll, or the connection test, and the folder needs sorting out at its
+  source: move the files already processed elsewhere (`poll.moveTo`).
+
+The logs and the connection test say `ANSWER_TOO_LONG`. A mail whose parts are nested more than 20
+deep goes to the error mailbox without being read (`MAIL_NESTED_TOO_DEEP` in the logs).
 
 Deliveries stream the archived file too: to a drop folder, and to a webhook, which reads it
 once to sign it and once more to send it. `deliver.concurrency` is at most 16. A delivery to a
@@ -233,6 +244,11 @@ endpoint.
 - **Not counted, and the poll stops at the file:**
   - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
     the next poll otherwise);
+  - the intake refusing the connectors rather than the file (any 4xx but 413 and 429, #648): their
+    token expired or was revoked, or the api does not have the endpoint or the partner the
+    configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
+    `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
+    fires;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -273,47 +289,97 @@ poll at that file and polls again only after the `Retry-After` the api gave (a m
 gave none, a day at most): no file is downloaded again meanwhile. The SFTP gateway's uploads are
 answered 503 and sent again by the sweeper.
 
-The wait is kept by the replica that got the answer, not shared: another replica that takes the
-endpoint's lease meanwhile polls it once, gets the same answer, and waits too.
+The wait is every replica's: none polls the endpoint before it is over. A replica that starts polls
+it once within its interval, whatever the wait.
 
 ## Files in
 
 Every source runs under a lease named after it, so among N replicas one polls it at a
-time. A received file is stored in the shared archive, then recorded by the api's intake
+time, and once an interval for all of them ([who polls an endpoint](scaling.md#who-polls-an-endpoint)).
+A received file is stored in the shared archive, then recorded by the api's intake
 by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
 remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
-checks that the archive holds the object with that size. The idempotency key is
-`connectors:<endpoint>:<sha256>`: a file received twice (a poll that crashed before
-removing it) gives one message. Only then is the remote file removed or moved, the
+checks that the archive holds the object with that size. The idempotency key is made of the
+endpoint, the name of the file, its content, and its modification time at the source or the mail
+that carried it (its Message-ID, or its place in the mailbox). So a file offered twice by its
+source (a poll that crashed before removing it) gives one message, and the same file sent again is
+another one, which the api records as a `duplicate` of the first (#579). A file sent again with the
+modification time of the first, as some clients keep it, gives no new message: the log says so,
+with the message it has. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
 pass of the receiving mail server for the From domain: `requireAuthentication` is `dmarc` when
-empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: a DKIM signature need not
-cover the From header, and its alignment here (the signing domain or a parent of it) goes without
-the public suffix list, which the receiving server applies for DMARC. The verdict is read in the topmost
-`Authentication-Results` header that carries `authServId`, the authserv-id of the receiving
-server, which is therefore required; for DKIM only the signing domain (`header.d`) counts, and a
-mail must have a single From header, the address the allow-list checks.
+empty, or `dkim` for a DKIM pass aligned with that domain. Prefer `dmarc`: the alignment of a DKIM
+pass here (the domain of the signature is the From domain or a parent of it) goes without the public
+suffix list, which the receiving server applies for DMARC. Use `dkim` for a partner whose domain
+publishes no DMARC policy: the server then says `dmarc=none`, which is no pass. The verdict is
+the receiving server's, in its `Authentication-Results` headers, which carry its authserv-id:
+`authServId` is therefore required. A mail must also have a single From header, the address the
+allow-list checks.
 `"requireAuthentication": "none"` turns the check off and takes the From header as written, for a
 mailbox that only a trusted relay writes to; the service warns about it when it starts. A mailbox
 without `authServId` while the check is on, as a configuration written before it was the default,
 is left off with the error `SENDER_CHECK_NOT_CONFIGURED` in the log and
 `libredi_connector_endpoint_disabled` at 1; the other endpoints run.
 
-The check relies on the receiving mail server, which must do three things (RFC 8601, section 5):
-add its `Authentication-Results` header, with its authserv-id, at the top of every mail it takes
-in; remove the ones that arrive from outside with that id; and quote the values it copies from
-the mail (the sender's address, a signature's domain), as the RFC asks. If it does not add one,
-the topmost header can be one the sender wrote. Libredi reads only the topmost header, refuses a
-mail that has a second one with the same id below, which a server that removes them never lets
-through, and refuses a mail whose header holds a pass and another result of the method for the
-same domain. `authServId` is the id exactly as the server writes it: a server that appends a job
-id to it (OpenDMARC's `AuthservIDWithJobID`) never matches, so turn that off.
+A server writes one `Authentication-Results` header for all its checks, or one per check, as
+OpenDKIM and OpenDMARC do behind Postfix ([RFC 8601](https://www.rfc-editor.org/rfc/rfc8601),
+section 4): both are read. Servers add headers at the top of a mail, so the receiving server's are
+the ones with its id at the top, down to the first `Authentication-Results` header of another server
+or the next `Received` header. The topmost of them that reports the chosen check decides, and the
+others that report it must agree. What lies below came with the mail and is not read, whatever id it
+carries: the headers of a mailing list or of a server that forwarded the mail, and any the sender
+wrote. A mail that was changed on its
+way, as many lists do, fails its checks at the receiving server, and is refused.
+
+The check relies on that server, which must do four things:
+
+- report the chosen check in **every** mail it takes in, also when there was nothing to check: with
+  OpenDKIM and `dkim`, set `AlwaysAddARHeader yes`, since it writes nothing by default for a mail
+  without a signature;
+- remove the headers that arrive from outside with its own id (RFC 8601, section 5): OpenDKIM
+  removes those with a DKIM result that name its host; with another `AuthservID`, or for the
+  other checks, set its `RemoveARFrom` to that id and `RemoveARAll yes`;
+- quote the values it copies from the mail into its header (the sender's address, the tags of a
+  signature), as the RFC asks. OpenDKIM does not for `header.i`, so Libredi refuses a mail whose
+  signatures hold anything but plain addresses, domains and names;
+- write its id exactly as `authServId` has it: turn off what appends a job id to it (OpenDMARC's
+  `AuthservIDWithJobID`). A server that writes no id at all cannot be used with the check.
+
+Either of the first two keeps out the headers a sender wrote; a server that does neither for some
+mail lets one of them be the topmost. Check both: each protects when the other fails, for example
+while the filter that writes the headers is stopped. To see what your server writes, open the source
+of a mail it received, and read its headers from the top.
+
+For `dmarc`, the header must hold one DMARC result, a pass whose `header.from` is the From domain. For
+`dkim`, it must hold a pass for a signature whose domain is the From domain or a parent of it
+(`header.d`, or from a server that reports only `header.i`, the domain of that), no other result for
+such a domain, and no more results than the mail has signatures; and the mail must hold a
+`DKIM-Signature` of such a domain. So a partner that signs twice, with one signature that the
+server cannot check, is refused in `dkim` mode: this is one more reason to prefer `dmarc`, where the
+server weighs the signatures itself.
 
 A mail from a sender not allowed is marked as done, one whose sender is not authenticated goes to
-`errorMailbox`; both are logged as warnings with the code `SENDER_NOT_ALLOWED` or
-`SENDER_NOT_AUTHENTICATED`, and the address and the Message-ID only at the debug level.
+`errorMailbox`. Both are logged as warnings (`mail refused`) with the code `SENDER_NOT_ALLOWED` or
+`SENDER_NOT_AUTHENTICATED`, the address and the Message-ID only at the debug level, and counted in
+`libredi_connector_mails_refused_total` by `reason`, which the log gives too:
+
+| Reason | The mail | What to do when a partner's mails have it |
+| --- | --- | --- |
+| `sender_not_allowed` | Its From address is not in `allowedSenders` | Add the partner's address or domain, if it is theirs |
+| `no_verdict` | The server added no `Authentication-Results` header | Turn the checks on in the mail server |
+| `other_server` | The topmost header has another id | Set `authServId` to the id the server writes |
+| `not_checked` | The server's headers at the top do not report the chosen check | Turn that check on in the mail server, or choose the other one. If a first server checks and passes the mail on to a second, which adds its own headers, the check must be in those of the second |
+| `unreadable` | The server's header does not follow RFC 8601, or is over 64 KiB | Look at the header, in the source of the mail |
+| `ambiguous` | The server reports a pass and something else for the same check: another result for the partner's domain, or more results than there are signatures | Look at the header. For a partner that signs twice, use `dmarc` |
+| `odd_signature` | A `DKIM-Signature` of the mail holds characters that no address, domain or name has | Look at the source of the mail: genuine signatures do not |
+| `result_none` | Nothing to check: no DMARC policy, or no signature | `dkim` for a partner who signs without a DMARC policy; otherwise the partner has to set one up |
+| `result_fail`, `result_policy`, `result_neutral`, `result_permerror`, `result_other` | The check did not pass | The partner has to fix its SPF, DKIM or DMARC records, or a server in between changes its mails |
+| `result_temperror` | The server could not finish the check, often for a DNS error | Ask the partner to send the mail again; if it lasts, look at the DNS of the mail server |
+| `other_domain` | A pass, for another domain than the From address's | The partner signs with the domain of its mail provider: it has to sign with its own |
+| `no_signature` | A DKIM pass, and no `DKIM-Signature` of that domain in the mail | Check the two settings above in the mail server |
+| `several_senders` | Not exactly one From header with one address | The partner has to fix its mail program |
 
 From a mail of an allowed sender, an `imap` endpoint takes the attachments, the parts that have
 a file name (inline, or `text/plain; name="orders.edi"`, as EDI translators often send them) and
@@ -325,10 +391,11 @@ consumed silently: it goes to `errorMailbox`, or is marked as seen when there is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
 does a mail that does not parse, with a part in a transfer encoding that cannot be decoded, or
 with more than 100 files; such a mail delivers none of its files. A file the intake refuses for
-good (over what its partner may send, an object of another size) sends its mail to
+good (over what its partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
-mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
-each poll reports it, until the configuration is fixed.
+mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
+it does not have) leaves the mail unseen, and
+each poll reports it, until it is fixed.
 
 A login the server refuses for its credentials stops the mailbox's poller until the service
 restarts, so that a wrong password is not tried again and again until the account is locked: a
@@ -374,9 +441,9 @@ bytes of UTF-8: the temporary names a file is written under add up to 36 bytes t
 255 of most file systems. The media type, when there is one, is `type/subtype` with parameters,
 of at most 255 characters; a mail attachment keeps its parameters (`charset`). The schema says
 it, the connectors check it again (the schema counts characters, not bytes), and the worker
-checks the jobs it sends against the same schema. A flow whose file names break it fails at the
-worker, before anything is sent: the message is `failed`, with a reason that says which rule the
-name breaks, never the name, and none of the files of an ERP set goes out. Files that an ERP
+checks the jobs it sends against the same schema. The worker runs no flow whose file names break it:
+its messages are `failed` with `FLOW_NOT_CONFIGURED` before they are accepted, with the one rule the
+name breaks, never the name. Files that an ERP
 drops keep the looser rule of the drop folders: they are its names.
 
 Retries do not duplicate: the SFTP and FTP pushes and the drop
@@ -482,8 +549,9 @@ subject (`endpointId`, `notAfter`, `daysLeft`, `hostKeyFingerprint`, a `link` to
 endpoint in the console) and the kinds
 `certificate-expiring`, `certificate-expired`, `certificate-untrusted` and
 `host-key-changed`; they are written as error log lines until
-the alerts of the platform take endpoint incidents. `libredi_connector_certificate_days_left`
-gives the days left per endpoint and environment.
+the alerts of the platform take endpoint incidents.
+`libredi_connector_certificate_expiry_timestamp_seconds` gives the time of the expiry per endpoint and
+environment, `libredi_connector_certificate_days_left` the days that were left at the last check.
 
 A transfer refused for the host key or the certificate (a poll, a delivery) does not wait for
 the next check: the service checks that endpoint at once, at most once a minute, and alerts.
@@ -583,21 +651,35 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` (`succeeded`, `retried`, `deferred`, `dead_lettered`) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` |
-| `libredi_queue_depth` | gauge | `queue` (read every 15 s) |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` |
-| `libredi_connector_files_received_total` | counter | `endpoint` |
-| `libredi_connector_files_delivered_total` | counter | `endpoint` |
-| `libredi_connector_poll_errors_total` | counter | `endpoint` |
-| `libredi_connector_files_too_large_total` | counter | `endpoint` |
-| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`) |
-| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
+| `libredi_queue_depth` | gauge | `queue`: jobs ready to be taken (read every 15 s) |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue`: how long the one ready the longest has waited |
+| `libredi_connector_files_received_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_files_delivered_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_delivery_errors_total` | counter | `endpoint`, `environment`: each attempt that failed (alert `LibrediDeliveriesFailing`) |
+| `libredi_connector_last_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last poll that went through its whole listing, or the start (alert `LibrediEndpointNotPolled`) |
+| `libredi_connector_last_clean_poll_timestamp_seconds` | gauge | `endpoint`, `environment`: the last one in which no file failed (alert `LibrediEndpointFilesFailing`) |
+| `libredi_connector_poll_interval_seconds` | gauge | `endpoint`, `environment` |
+| `libredi_connector_poll_errors_total` | counter | `endpoint`, `environment` |
+| `libredi_connector_files_too_large_total` | counter | `endpoint`, `environment` (alert `LibrediFilesSetAside`) |
+| `libredi_connector_files_quarantined_total` | counter | `endpoint`, `environment`, `code` (`FAILED`, `REFUSED`, `TOO_LARGE`, `MAIL`; alert `LibrediFilesSetAside`) |
+| `libredi_connector_mails_refused_total` | counter | `endpoint`, `environment`, `reason` ([files in](#files-in); alert `LibrediMailsRefused` on any but `sender_not_allowed`) |
+| `libredi_connector_certificate_expiry_timestamp_seconds` | gauge | `endpoint`, `environment`: when the certificate expires, as the last check that reached the server read (alert `LibrediCertificateExpiring`) |
+| `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment`: the days that were left at that check |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
-| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start, or whose polling stopped (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_last_sweep_timestamp_seconds`, `libredi_sftp_gateway_last_clean_sweep_timestamp_seconds`, `libredi_sftp_gateway_sweep_interval_seconds` | gauge | none: the last sweep that read a user's folder, the last without an error (alerts `LibrediSftpGatewayFailing`, `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_files_left` | gauge | none: files in an `in/` folder for more than a day (alert `LibrediSftpGatewayFilesLeft`) |
+| `libredi_sftp_gateway_sweep_errors_total` | counter | none |
+| `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
-`endpoint` is the name from the configuration, never a value a partner sends; a job type
-that does not match the envelope's pattern is counted as `unknown`. Each metric keeps at
+`endpoint` is the name from the configuration, never a value a partner sends, and always goes with
+its environment, as a name may be used in both. Their
+series exist from the start, at zero, so that an alert sees the first error. A job type that does not
+match the envelope's pattern is counted as `unknown`. A metric by endpoint keeps every endpoint of the
+configuration (500 partners, in and out, are 15,000 series and 1.5 MB a reading); any other keeps at
 most 1000 label sets and counts the others in `libredi_metric_series_dropped_total`.
 
 ## Testing an endpoint

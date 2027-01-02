@@ -153,14 +153,17 @@ describe("the check of an archive", () => {
     for (const at of [3, 77, 198]) await archive.remove(addresses[at] as Sha256);
     for (const n of [1, 3, 7, 30]) {
       let references = 0;
+      let objects = 0;
       const missing: string[] = [];
       for (let k = 1; k <= n; k++) {
         const range = addressesOfPart(k, n);
         const { counts, findings } = await check({ ...range, references: listed(range.after) });
         references += counts.references;
+        objects += counts.objects;
         for (const finding of findings) if ("sha256" in finding) missing.push(finding.sha256);
       }
       expect(references, `${n} parts`).toBe(200);
+      expect(objects, `${n} parts`).toBe(197); // and no part looks at the objects of another
       expect(missing, `${n} parts`).toEqual([3, 77, 198].map((at) => addresses[at]));
     }
     const after = addresses[77] as Sha256;
@@ -219,6 +222,74 @@ describe("the check of an archive", () => {
     });
     for (const sha256 of addresses) failing.add(sha256);
     await expect(check({ read: true })).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("goes on past a folder that cannot be listed, whatever it holds, and stops when none can", async () => {
+    const { archive, addresses, references, check } = await world(8000);
+    const [list, stat] = [archive.list.bind(archive), archive.stat.bind(archive)];
+    const failing = new Set(["7a"]);
+    const error = (path: string) => new ArchiveError("UNAVAILABLE", `EIO: i/o error, ${path}`);
+    archive.list = async function* (options: ListOptions = {}) {
+      let told = "";
+      for await (const object of list(options)) {
+        const folder = object.sha256.slice(0, 2);
+        if (!failing.has(folder)) yield object;
+        else if (folder !== told) options.unlisted?.(`objects/${folder}`, error(folder));
+        told = folder;
+      }
+    };
+    archive.stat = async (sha256) => {
+      if (failing.has(sha256.slice(0, 2))) throw error(sha256);
+      return stat(sha256);
+    };
+    const inside = addresses.filter((sha256) => sha256.startsWith("7a"));
+    expect(inside.length).toBeGreaterThan(20);
+    references.delete(inside[0] as Sha256); // what nothing needs there is not known
+    const { counts, findings } = await check();
+    expect(findings[0]).toEqual({
+      kind: "unlisted",
+      path: "objects/7a",
+      detail: "EIO: i/o error, 7a",
+    });
+    expect(findings.slice(1).map((finding) => "sha256" in finding && finding.sha256)).toEqual(
+      inside.slice(1),
+    );
+    expect(counts).toMatchObject({
+      references: 7999,
+      objects: 8000 - inside.length,
+      unreadable: inside.length,
+      missing: 0,
+    });
+    // It is of the parts that have its addresses, and of no other.
+    const until = `79${"f".repeat(62)}`;
+    expect((await check({ after: until })).counts.unreadable).toBe(inside.length);
+    const before = async function* () {
+      for (const sha256 of addresses) if (sha256 <= until) yield { sha256, size: 9 };
+    };
+    expect((await check({ until, references: before() })).counts.unreadable).toBe(0);
+
+    // A few more here and there are still folders; that many in a row are the disk.
+    for (let i = 0x10; i < 0x50; i += 2) failing.add(i.toString(16));
+    expect((await check()).counts.objects).toBeGreaterThan(5000);
+    for (let i = 0x10; i < 0x50; i++) failing.add(i.toString(16));
+    const told: Finding[] = [];
+    await expect(check({ onFinding: (finding) => void told.push(finding) })).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+    expect(told.filter(({ kind }) => kind === "unlisted")).toHaveLength(20);
+  });
+
+  it("does not catch up after a slow stretch", async () => {
+    // The database restarts for two seconds, as it were, before the files are read.
+    const { check, listed } = await world(20); // 130 bytes
+    async function* late() {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      yield* listed();
+    }
+    const start = performance.now();
+    await check({ read: true, bytesPerSecond: 100, references: late() });
+    // 1.3 s of reading at that pace, of which a second at most was saved up.
+    expect(performance.now() - start).toBeGreaterThan(2250);
   });
 
   it("reads at the pace it is given, and stops when it is told", async () => {

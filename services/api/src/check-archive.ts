@@ -6,9 +6,10 @@
  *   LIBREDI_DATABASE_URL=postgres://... LIBREDI_ARCHIVE_DIR=... node dist/check-archive.js [options]
  *
  * scripts/check-archive.sh runs it in the stack, from the image of the api, with the archive mounted
- * read-only, and its --help says what the options are. Exit codes: 0, every file the database refers to is there; 3, some are missing or
- * damaged (not 1, which Node.js and docker compose give for failures of their own; the script gives
- * 1); 2, the check could not be made, or not to its end.
+ * read-only, and its --help says what the options are. Exit codes: 0, every file the database refers
+ * to is there; 3, some are missing or damaged, whether or not the check went to its end (not 1, which
+ * Node.js and docker compose give for failures of their own; the script gives 1); 2, the check could
+ * not be made to its end, and found nothing wrong before.
  */
 import { parseArgs } from "node:util";
 import {
@@ -20,7 +21,7 @@ import {
   type Finding,
   isAddress,
 } from "@libredi/archive";
-import { ArchiveReferences, type Referrer } from "./storage/archive-references.ts";
+import { ArchiveReferences, REFERRERS, type Referrer } from "./storage/archive-references.ts";
 
 const MIB = 1024 * 1024;
 
@@ -97,9 +98,10 @@ const size = (bytes: number) =>
  * name that is not of the archive is quoted: it may hold anything.
  */
 export function describeFinding(finding: Finding, referrers?: readonly Referrer[]): string {
-  const who = referrers?.map(
-    ({ message, environment, as }) => `${as} of ${environment} ${message}`,
-  );
+  const who = referrers
+    ?.slice(0, REFERRERS)
+    .map(({ message, environment, as }) => `${as} of ${environment} ${message}`);
+  if (who && referrers && referrers.length > REFERRERS) who.push("and others");
   const needed =
     who === undefined
       ? ": the messages that need it could not be read"
@@ -111,12 +113,20 @@ export function describeFinding(finding: Finding, referrers?: readonly Referrer[
       return `DAMAGED    ${finding.sha256} (${finding.detail})${needed}`;
     case "unreadable":
       return `UNREADABLE ${finding.sha256} (${finding.detail})${needed}`;
+    case "unlisted":
+      return `UNREADABLE ${finding.path}/ (${finding.detail}): a folder; the files that messages need there are told one by one`;
     case "orphan":
       return `orphan     ${finding.sha256} (${size(finding.size)}, stored ${finding.storedAt.toISOString()})`;
     case "stray":
       return `stray      ${JSON.stringify(finding.path)} is not a file of the archive`;
   }
 }
+
+/** The same for a program: the messages, and whether there are more of them. */
+const said = (referrers: readonly Referrer[] | undefined) => ({
+  referrers: referrers?.slice(0, REFERRERS),
+  ...(referrers && referrers.length > REFERRERS ? { moreReferrers: true } : {}),
+});
 
 /** The end of a report: what was checked, what is wrong, and what to do about it. */
 export function summary(
@@ -193,7 +203,7 @@ export async function run(
   }
   let references: ArchiveReferences | undefined;
   let reached = options.after;
-  let said = 0;
+  let told = 0;
   let bad = 0;
   try {
     references = await ArchiveReferences.connect(url, options.database);
@@ -211,21 +221,22 @@ export async function run(
       signal,
       onProgress: (address, { objects }) => {
         reached = address;
-        if (objects - said < 100_000) return;
-        said = objects;
+        if (objects - told < 100_000) return;
+        told = objects;
         err(`${objects} files checked, up to ${address}`);
       },
       onFinding: async (finding) => {
         if (finding.kind === "orphan" && !options.orphans) return;
-        const needed = finding.kind !== "orphan" && finding.kind !== "stray";
-        if (needed) bad++;
+        const needed =
+          finding.kind === "missing" || finding.kind === "damaged" || finding.kind === "unreadable";
+        if (needed || finding.kind === "unlisted") bad++;
         // A finding is told whatever happens to what is said of it.
         const referrers = needed
           ? await database.referrers(finding.sha256).catch(() => undefined)
           : [];
         await out(
           options.json
-            ? JSON.stringify({ ...finding, ...(needed ? { referrers } : {}) })
+            ? JSON.stringify({ ...finding, ...(needed ? said(referrers) : {}) })
             : describeFinding(finding, referrers),
         );
       },
@@ -233,10 +244,14 @@ export async function run(
     await out(
       options.json ? JSON.stringify({ kind: "summary", ...counts }) : summary(counts, options),
     );
-    const whole = options.after === undefined && options.until === undefined;
-    if (whole && counts.references === 0 && counts.orphans > 0) {
-      err("check-archive: the database refers to no file at all: is it the one of this archive?");
-      return 2;
+    // Recent files too: a copy of the archive made by hand may have given all of them the date of
+    // the copy. And for one part: no reference in it is not none at all.
+    const unknown = counts.orphans + counts.recent;
+    if (counts.references === 0 && unknown > 0 && !(await database.any())) {
+      err(
+        "check-archive: the database refers to no file at all: is it the one of this archive? (A new installation has none before its first message.)",
+      );
+      return bad > 0 ? 3 : 2;
     }
     return bad > 0 ? 3 : 0;
   } catch (error) {

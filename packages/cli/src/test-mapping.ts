@@ -95,12 +95,13 @@ function parseArguments(argv: readonly string[]): { file: string; timeoutMs: num
 
 /**
  * Runs the fixtures of a mapping in the sandbox, and says for each whether it gives what it
- * expects. Shared by `libredi test` and `libredi recheck`.
+ * expects. Shared by `libredi test` and `libredi recheck`. `invalid` counts those that give what
+ * they expect and fail all the same, because the fixture itself is not one a real message can give.
  */
 export async function runFixtures(
   mapping: MappingDocument,
   timeoutMs: number,
-): Promise<{ lines: string[]; passed: number; total: number }> {
+): Promise<{ lines: string[]; passed: number; invalid: number; total: number }> {
   const pool = createMappingPool({
     size: Math.max(1, Math.min(4, mapping.fixtures.length)),
     limits: { timeoutMs },
@@ -117,6 +118,7 @@ export async function runFixtures(
   const lines: string[] = [];
   const problems = fixtureProblems(mapping);
   let passed = 0;
+  let invalid = 0;
   for (const outcome of outcomes) {
     const details: string[] = [];
     if ("error" in outcome) {
@@ -129,7 +131,10 @@ export async function runFixtures(
     }
     // The fixture itself is wrong: what the mapping gives on it says nothing of real messages.
     const problem = problems.get(outcome.fixture.name);
-    if (problem !== undefined) details.push(`${FIXTURE_INVALID}: ${problem}`);
+    if (problem !== undefined) {
+      if (details.length === 0) invalid++;
+      details.push(`${FIXTURE_INVALID}: ${problem}`);
+    }
     if (details.length === 0) {
       passed++;
       lines.push(`pass ${outcome.fixture.name}`);
@@ -143,7 +148,7 @@ export async function runFixtures(
       ? `Result: ${total === 1 ? "the fixture passes" : `all ${total} fixtures pass`}.`
       : `Result: ${total - passed} of ${total} ${total === 1 ? "fixture fails" : "fixtures fail"}.`,
   );
-  return { lines, passed, total };
+  return { lines, passed, invalid, total };
 }
 
 /** `libredi test`. The arguments are those after the command. Returns the exit status. */

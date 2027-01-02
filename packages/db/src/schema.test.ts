@@ -871,4 +871,25 @@ describe.skipIf(TEST_DATABASE_URL === "")("the schema", () => {
     expect(await as("libredi_api", quarantined, key)).toBe("42501");
     expect(await as("libredi_worker", failed, key)).toBe("42501");
   });
+
+  it("lets the connectors, and them only, keep when their sources are due", async () => {
+    const { rows } = await client.query<{ owner: string }>(
+      "SELECT tableowner AS owner FROM pg_tables WHERE schemaname = 'connectors' AND tablename = 'turns'",
+    );
+    expect(rows[0]?.owner).toBe("libredi_owner");
+    // The statements of services/connectors/internal/lease/postgres.go.
+    const rest = `INSERT INTO connectors.turns AS t (key, replica, ran_at, next_at, open_at)
+      VALUES ($1, 'r1', clock_timestamp(), clock_timestamp() + interval '5 min', clock_timestamp() + interval '5 min 30 s')
+      ON CONFLICT (key) DO UPDATE SET replica = excluded.replica, ran_at = excluded.ran_at,
+        next_at = excluded.next_at, open_at = excluded.open_at`;
+    const due = "SELECT next_at, open_at FROM connectors.turns WHERE key = $1";
+    const hasten =
+      "UPDATE connectors.turns SET next_at = clock_timestamp(), open_at = clock_timestamp() WHERE key = $1";
+    const key = ["remote:test/partner-sftp"];
+    for (const statement of [rest, rest, due, hasten]) {
+      expect(await as("libredi_connectors", statement, key)).toBeNull();
+    }
+    expect(await as("libredi_api", due, key)).toBe("42501");
+    expect(await as("libredi_worker", rest, key)).toBe("42501");
+  });
 });

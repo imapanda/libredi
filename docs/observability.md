@@ -82,11 +82,14 @@ served when `METRICS_PORT` is not set, which is the default; Compose publishes n
 | `libredi_jobs_total` | counter | `queue`, `type`, `outcome` | Jobs processed; `outcome` is `succeeded`, `retried` or `dead_lettered` (a failure on the last attempt) |
 | `libredi_job_duration_seconds` | histogram | `queue`, `type` | Time to process a job |
 | `libredi_job_wait_seconds` | histogram | `queue`, `type` | Time a job waited in its queue before it was taken (latency) |
-| `libredi_queue_depth` | gauge | `queue` | Messages waiting in a queue |
-| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | Age of the oldest message waiting: a queue that is not drained |
+| `libredi_queue_depth` | gauge | `queue` | Jobs of a queue that can be taken now |
+| `libredi_queue_oldest_message_age_seconds` | gauge | `queue` | How long the job that has been ready the longest has waited to be taken: a queue that is not drained. A job between two tries is not ready |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_uptime_seconds`, `nodejs_eventloop_lag_seconds` | gauge | | The process (the event loop lag is the 99th percentile since the previous reading: each reading starts a new window, so one scraper should read them) |
 | `process_cpu_seconds_total` | counter | | CPU time of the process |
 | `tracing_spans_exported_total`, `tracing_spans_dropped_total` | counter | | Spans sent to the collector, and spans lost |
+
+The translator adds the ones of its workers and of the limits that documents reach
+([translator](translator.md#starting-stopping-and-failing)).
 
 The api adds gauges of the messages, counted in the database every minute while `METRICS_PORT` is
 set ([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
@@ -144,9 +147,10 @@ spans still waiting are sent before the service exits, for at most two seconds.
   stays inside `service-kit`.
 - **Calls to other services are not traced for you**: add `propagationHeaders()` to the headers of
   the call. There is no span for the client side of a call yet.
-- **The depth of the queues** is read in two places: the connectors export `libredi_queue_depth`
-  and `libredi_queue_oldest_message_age_seconds` for the queues they consume, and
-  `scripts/check-postgres.sh` writes the length and age of every pgmq queue for node_exporter
+- **The depth of the queues** is read in three places: the connectors and the worker export
+  `libredi_queue_depth` and `libredi_queue_oldest_message_age_seconds` for the queues they
+  consume, and `scripts/check-postgres.sh` writes the length and age of every pgmq queue for
+  node_exporter
   ([health dashboards](health-dashboards.md)).
 - **No collector, Prometheus or Grafana in `compose.yaml`.** The dashboards, the alert rules and
   the Prometheus configuration are in `infra/observability`

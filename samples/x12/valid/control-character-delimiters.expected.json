@@ -1,0 +1,57 @@
+{
+  "sample": "control-character-delimiters.x12",
+  "kind": "valid",
+  "description": "The separators are the ones that ASCII has for this, 0x1C to 0x1F.",
+  "encoding": "utf-8",
+  "interchanges": [
+    {
+      "delimiters": {
+        "element": "\u001d",
+        "component": "\u001f",
+        "repetition": "\u001e",
+        "terminator": "\u001c"
+      },
+      "segments": [
+        [
+          "ISA",
+          [["Q0"]],
+          [["          "]],
+          [["Q0"]],
+          [["          "]],
+          [["QA"]],
+          [["SAMPLEBUYER    "]],
+          [["QB"]],
+          [["SAMPLESELLER   "]],
+          [["301015"]],
+          [["0830"]],
+          [["\u001e"]],
+          [["00000"]],
+          [["000000001"]],
+          [["Q"]],
+          [["Q"]],
+          [["\u001f"]]
+        ],
+        [
+          "GS",
+          [["QQQ"]],
+          [["BUYERAPP"]],
+          [["SELLERAPP"]],
+          [["20301015"]],
+          [["0830"]],
+          [["1"]],
+          [["Q"]],
+          [["Q00100"]]
+        ],
+        ["ST", [["Q50"]], [["0001"]]],
+        ["QHD", [["PO-0001"]], [["20301015"]]],
+        ["QPT", [["BUYER"]], [["SAMPLE RETAIL ONE"]]],
+        ["QPT", [["SELLER"]], [["SAMPLE SUPPLIES"]]],
+        ["QLN", [["1"]], [["12"]], [["EACH"]], [["ITEM-100"]]],
+        ["QTL", [["1"]]],
+        ["SE", [["7"]], [["0001"]]],
+        ["GE", [["1"]], [["1"]]],
+        ["IEA", [["1"]], [["000000001"]]]
+      ]
+    }
+  ]
+}

@@ -185,16 +185,16 @@ func TestReceivedFilesAreRecordedInTheEnvironmentOfTheirEndpoint(t *testing.T) {
 	defer srv.Close()
 	cfg := &Config{Intake: &IntakeConfig{URL: srv.URL, Token: secret.Ref{Env: "T"}, Environment: "test"},
 		SFTPGateway: &SFTPGatewayConfig{Environments: map[string]string{"retail-prod": "production"}}}
-	in, err := newIntake(cfg.Intake, func(string) string { return "tok" })
+	in, err := newIntake(cfg.Intake, func(string) string { return "tok" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ref := archive.Ref(strings.Repeat("ab", 32))
 	prod := Endpoint{Name: "partner-sftp", Environment: "production"}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", "a.edi", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(prod), prod.Name, "", receivedFile{"a.edi", "", ref, 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", "b.csv", ref, 1); err != nil {
+	if _, err := receive(t.Context(), in, cfg.EndpointEnvironment(Endpoint{Name: "erp-out"}), "erp-out", "", receivedFile{"b.csv", "", ref, 1}); err != nil {
 		t.Fatal(err)
 	}
 	gateway := &sftpgateway.APIIntake{Client: in, Environment: cfg.GatewayEnvironment}

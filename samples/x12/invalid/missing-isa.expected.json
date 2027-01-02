@@ -1,0 +1,22 @@
+{
+  "sample": "missing-isa.x12",
+  "kind": "invalid",
+  "description": "The ISA segment was lost: the file starts with GS.",
+  "basedOn": "valid/order-minimal.x12",
+  "complete": false,
+  "expectedErrors": [
+    {
+      "code": "MISSING_ISA",
+      "severity": "error",
+      "layer": "tokenizer",
+      "position": {
+        "segment": 1,
+        "tag": null,
+        "element": null,
+        "component": null
+      },
+      "expected": null,
+      "found": null
+    }
+  ]
+}

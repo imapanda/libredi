@@ -144,6 +144,8 @@ services:
       LIBREDI_API_DB_PASSWORD: ${LIBREDI_API_DB_PASSWORD:?LIBREDI_API_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_WORKER_DB_PASSWORD: ${LIBREDI_WORKER_DB_PASSWORD:?LIBREDI_WORKER_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
       LIBREDI_CONNECTORS_DB_PASSWORD: ${LIBREDI_CONNECTORS_DB_PASSWORD:?LIBREDI_CONNECTORS_DB_PASSWORD is missing from .env, run scripts/init-env.sh}
+      # How long an upgrade may hold the large tables, 60 s unless set (docs/upgrades.md).
+      LIBREDI_MIGRATE_MAX_WAIT_SECONDS: ${LIBREDI_MIGRATE_MAX_WAIT_SECONDS:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -235,7 +237,8 @@ services:
   translator:
     <<: *service
     user: *archive-user
-    # A worker process of the mapping pool takes about 77 MiB, and the pool has one per CPU.
+    # 192 MiB for the service and 288 for each worker at its limit, one per CPU: the pool has fewer
+    # workers when the memory is less (docs/translator.md, "Capacity and overload").
     mem_limit: 768m
     memswap_limit: 768m
     cpus: 2
@@ -290,6 +293,9 @@ services:
     build: ./services/connectors
     environment:
       CONNECTORS_CONFIG: /etc/libredi/connectors/connectors.json
+      # Under mem_limit: the garbage collector works harder as the memory nears it, rather than let
+      # it grow to twice what is in use.
+      GOMEMLIMIT: 200MiB
       LIBREDI_DATABASE_URL: postgres://libredi_connectors_login:${LIBREDI_CONNECTORS_DB_PASSWORD:?Run scripts/init-env.sh}@postgres:5432/libredi
       # The api's calls carry it (contracts/openapi/connectors.yaml); empty, every call is refused.
       CONNECTORS_API_SECRET: ${CONNECTORS_API_SECRET:-}
@@ -344,7 +350,8 @@ services:
       # Partners reach it from the Internet (#464). Its defender bans an address whose logins fail:
       # a refused key of a known user scores 1, an unknown user name 3, a connection refused for
       # the rate or the connections of an address 1, and an address that reaches 10 within 10
-      # minutes is banned for 30 minutes, longer each time. Docs: sftp-gateway.md, "Against password
+      # minutes is banned for 30 minutes, longer each time. SFTPGo does not start with a threshold of 3
+      # or less: it must be over the score of an unknown name. Docs: sftp-gateway.md, "Against password
       # guessing and floods".
       SFTPGO_COMMON__DEFENDER__ENABLED: "true"
       # In memory: one replica. Several share their bans with `provider` (PostgreSQL).
@@ -361,7 +368,7 @@ services:
       # Connections at once, per address and in all (0 would mean no limit); a session idle for 5
       # minutes is closed by a check every 3 minutes. A connection that does not log in stays up to
       # 2 minutes (fixed in SFTPGo). New SFTP connections of an address: 10 a second, bursts of 20.
-      # The REST API, on the machine only, is not counted.
+      # The calls of the REST API count in both, those of the connectors' sweeper among them.
       SFTPGO_COMMON__MAX_PER_HOST_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS_PER_ADDRESS:-20}
       SFTPGO_COMMON__MAX_TOTAL_CONNECTIONS: ${LIBREDI_SFTP_CONNECTIONS:-200}
       SFTPGO_COMMON__IDLE_TIMEOUT: "5"

@@ -35,7 +35,14 @@ case "$*" in
   "compose ps --format json") [ -z "\${STUB_PS_FAILS:-}" ] || exit 1; printf '%s\\n' "$STUB_PS_JSON" ;;
   *pg_isready*) [ -z "\${STUB_DB_DOWN:-}" ] ;;
   "compose port sftp-gateway 8080") [ -z "\${STUB_ADMIN_PORT:-}" ] || echo "$STUB_ADMIN_PORT" ;;
-  *"--dbname=sftpgo"*) cat >/dev/null; [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1; rows "\${STUB_SFTP_USERS:-}" ;;
+  *"--dbname=sftpgo"*)
+    query=$(cat)
+    [ -z "\${STUB_SFTP_FAILS:-}" ] || exit 1
+    case "$query" in
+      *events_rules*) rows "\${STUB_SFTP_RULES:-2}" ;;
+      *) rows "\${STUB_SFTP_USERS:-}" ;;
+    esac ;;
+  *"exec -T api node"*) [ -z "\${STUB_UNSWEPT:-}" ] || echo "$STUB_UNSWEPT" ;;
   *psql*)
     query=$(cat)
     case "$query" in
@@ -91,10 +98,23 @@ const READY: Record<string, string> = {
     published("sftp-gateway", "0.0.0.0", 2022, 2022),
     JSON.stringify({ Service: "api", Publishers: [] }),
   ].join("\n"),
-  // user | password | keys | max_sessions | allowed addresses | the sweeper may act as it |
-  // password denied (the sweeper's key too) | what the sweeper lacks on /in
-  STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|2|4|0|1|0|\n",
+  // user | password | keys | max_sessions | allowed addresses | an API key may act as it |
+  // password denied (an API key too) | what the sweeper lacks on /in | overwrites in /in |
+  // makes folders in /in | home folder | what else it may do that a partner does not need
+  STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||0|0|", "wholesale|0|2|4|0|0|1||0|0|"),
+  STUB_UNSWEPT: "0",
 };
+/** The users of the gateway: the sweeper's account, and the partners given, without their folders. */
+function gatewayUsers(...partners: string[]) {
+  return ["libredi-sweeper|0|0|0|0|1|0||0|0|/srv/sftpgo|", ...partners.map(homed)]
+    .map((row) => `${row}\n`)
+    .join("");
+}
+/** A user with its home folder in its place: the last column but one. */
+function homed(row: string) {
+  const cells = row.split("|");
+  return [...cells.slice(0, 10), `/srv/sftpgo/${cells[0]}`, cells[10] ?? ""].join("|");
+}
 // An age private key of the right shape, made here so that no file of the repository holds one.
 const AGE_KEY = `AGE-SECRET-${"KEY-1"}${"Q".repeat(58)}`;
 
@@ -106,6 +126,7 @@ const CONNECTORS = {
     sweep: {
       url: "http://sftp-gateway:8080",
       apiKey: { file: "/etc/libredi/secrets/sftpgo-api-key" },
+      account: "libredi-sweeper",
     },
   },
   endpoints: [],
@@ -199,7 +220,9 @@ const lines = (out: string, kind: "PROBLEM" | "note") =>
     .map((line) => line.replace(/^ {2}(PROBLEM|note) +/, ""));
 const problems = (out: string) => lines(out, "PROBLEM");
 
-describe("scripts/check-go-live.sh", () => {
+// A test here runs the script up to four times, a second or more each on a GitHub runner: the
+// default limit of 5 s is under what the longest ones take.
+describe("scripts/check-go-live.sh", { timeout: 30_000 }, () => {
   beforeEach(layout);
 
   it("finds no problem on an installation ready to go live, and lists what to confirm by hand", () => {
@@ -227,7 +250,7 @@ describe("scripts/check-go-live.sh", () => {
     expect(run.out).toContain("ok       3 flows are enabled in production");
     expect(run.out).toContain("ok       the connectors record what they take in production");
     expect(run.out).toContain(
-      "ok       2 active users log in with keys only, each with a session limit",
+      "ok       2 active users log in with keys only, each with a session limit, and overwrite nothing in in/",
     );
     expect(run.out).toContain("ok       installed with install.sh: v1.0.0-rc.1, complete");
     expect(lines(run.out, "note")).toEqual([
@@ -237,9 +260,11 @@ describe("scripts/check-go-live.sh", () => {
     ]);
     expect(run.out).toContain("To confirm by hand");
     expect(run.out).toContain("[ ] a copy of LIBREDI_SEAL_PRIVATE_KEYS (.env), kept apart");
+    expect(run.out).toContain("ok       the gateway's rules are those of this version");
     expect(run.out).toContain(
-      "ok       the sweeper sends again what a failed hook left in in/, for 2 users",
+      "ok       the settings let the sweeper send again the files whose hook call failed, for 2 users",
     );
+    expect(run.out).toContain("ok       its last sweep looked at every user");
     expect(run.out).toContain("[ ] one alert sent end to end and received, on each channel");
     expect(run.out).toContain("[ ] something outside this machine tells you when it stops");
     expect(run.out).toContain("[ ] an upgrade from the previous release tried on a copy");
@@ -428,7 +453,11 @@ describe("scripts/check-go-live.sh", () => {
     );
     const run = check(
       {
-        STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|1|0|0|0|1|0|\nnobody|0|0|1|0|0|0|\n",
+        STUB_SFTP_USERS: gatewayUsers(
+          "retail|0|1|2|1|0|1||0|0|",
+          "wholesale|1|0|0|0|0|0||0|0|",
+          "nobody|0|0|1|0|0|0||0|0|",
+        ),
         STUB_ADMIN_PORT: "0.0.0.0:8090",
       },
       [],
@@ -529,11 +558,14 @@ describe("scripts/check-go-live.sh", () => {
   it("strips C1 and bidirectional characters of what the database says, and notes risky permissions", () => {
     const run = check({
       STUB_SENDERS: "test|Sample\u009b2J\u202e Retail|no identifiers|add the identifier\n",
-      STUB_SFTP_USERS: "retail|0|1|2|1|1|0||*\nwholesale|0|2|4|0|1|0||chmod,delete\n",
+      STUB_SFTP_USERS: gatewayUsers(
+        "retail|0|1|2|1|0|1||0|0|delete",
+        "wholesale|0|2|4|0|0|1||0|0|chmod,delete",
+      ),
     });
     expect(run.out).toContain("note     test, Sample2J Retail: no identifiers");
     expect(run.out).not.toMatch(/[\u0080-\u009f\u202a-\u202e\u2066-\u2069]/);
-    expect(run.out).toContain("note     retail may *: no more than a partner needs");
+    expect(run.out).toContain("note     retail may delete: no more than a partner needs");
     expect(run.out).toContain("note     wholesale may chmod,delete: no more than a partner needs");
     expect(problems(run.out)).toEqual([]);
   });
@@ -550,30 +582,76 @@ describe("scripts/check-go-live.sh", () => {
 
     writeFileSync(join(install, "config/connectors/connectors.json"), JSON.stringify(CONNECTORS));
     rmSync(join(install, "config/secrets/sftpgo-api-key"));
-    const run = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\nwholesale|0|1|2|1|0|0|\n" });
-    expect(problems(run.out)).toEqual([
+    const noAccount = check({ STUB_SFTP_USERS: `${homed("retail|0|1|2|1|0|1||0|0|")}\n` });
+    expect(problems(noAccount.out)).toEqual([
       "the sweeper's API key /etc/libredi/secrets/sftpgo-api-key is not in ./config/secrets: create it (docs/sftp-gateway.md#files-left-in-in)",
-      "wholesale does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again",
+      "the sweeper's account libredi-sweeper is not an active user of the gateway with what it needs: a file whose hook call fails is never sent again (scripts/sftp-gateway.sh sweeper)",
     ]);
-    expect(run.out).toContain(
-      "ok       the sweeper sends again what a failed hook left in in/, for 1 users",
+    expect(noAccount.out).toContain(
+      "note     the sweeper looks at wholesale, which is no active user of the gateway",
     );
+    expect(noAccount.out).not.toContain("let the sweeper send again");
 
     writeFileSync(join(install, "config/secrets/sftpgo-api-key"), "key-of-the-test\n", {
       mode: 0o600,
     });
+    const wide = `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo|\n", "/srv/sftpgo|*\n")}`;
+    expect(problems(check({ STUB_SFTP_USERS: wide }).out)).toEqual([
+      "the sweeper's account libredi-sweeper may *, which it does not need, in the folders of every partner (scripts/sftp-gateway.sh sweeper)",
+    ]);
+    const elsewhere = check({
+      STUB_SFTP_USERS: `${READY["STUB_SFTP_USERS"]?.replace("/srv/sftpgo/wholesale", "/srv/sftpgo/data/wholesale")}`,
+      STUB_UNSWEPT: "1",
+    });
+    expect(problems(elsewhere.out)).toEqual([
+      "the home folder of wholesale is not /srv/sftpgo/wholesale, where the sweeper looks for its files (docs/sftp-gateway.md#the-sweepers-account)",
+      "its last sweep could not look at 1 users: docker compose logs connectors | grep SFTPGO_ says why (docs/runbook.md#libredisftpgatewayusersnotswept)",
+    ]);
+    expect(check({ STUB_UNSWEPT: "" }).out).toContain(
+      "note     no figure of the connectors' last sweep of the gateway",
+    );
+  });
+
+  it("names a user that may overwrite in in/, and rules of another version", () => {
+    const run = check({
+      STUB_SFTP_USERS: gatewayUsers("retail|0|1|2|1|0|1||1|1|", "wholesale|0|2|4|0|0|1||0|0|"),
+      STUB_SFTP_RULES: "0",
+    });
+    expect(problems(run.out)).toEqual([
+      "retail may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user retail)",
+      "the gateway's rules are not those of this version: a file whose hook call fails stays in in/, where the next one of its name meets it (scripts/sftp-gateway.sh rules)",
+    ]);
+    expect(run.out).toContain("note     retail may make folders in in/, where nothing looks");
+    expect(run.out).toMatch(/2 problems to fix before real traffic\n$/);
+  });
+
+  it("checks that each user lets the sweeper act as it, when the sweeper has no account", () => {
+    const { account: _, ...sweep } = CONNECTORS.sftpGateway.sweep;
+    writeFileSync(
+      join(install, "config/connectors/connectors.json"),
+      JSON.stringify({ ...CONNECTORS, sftpGateway: { ...CONNECTORS.sftpGateway, sweep } }),
+    );
+    const users = (...rows: string[]) => rows.map((row) => `${homed(row)}\n`).join("");
+    const run = check({
+      STUB_SFTP_USERS: users("retail|0|1|2|1|1|0||0|0|", "wholesale|0|1|2|1|0|0||0|0|"),
+    });
+    expect(problems(run.out)).toEqual([
+      "wholesale does not let the sweeper act as it (filters.allow_api_key_auth): its files left in in/ are never sent again",
+    ]);
+    expect(run.out).toContain("note     the sweeper has no account of its own");
+    expect(run.out).toContain("note     retail may connect from the addresses it has only");
+    expect(run.out).toContain("files whose hook call failed, for 1 users");
+
     const denied = check({
-      STUB_SFTP_USERS: "retail|0|1|2|1|1|1|\nwholesale|0|1|2|1|1|0|download,rename_files\n",
+      STUB_SFTP_USERS: users(
+        "retail|0|1|2|1|1|1||0|0|",
+        "wholesale|0|1|2|1|1|0|download,rename_files|0|0|",
+      ),
     });
     expect(problems(denied.out)).toEqual([
       "retail denies the login method password, which SFTPGo applies to the sweeper's API key too: deny password-over-SSH and keyboard-interactive instead (docs/sftp-gateway.md#files-left-in-in)",
       "wholesale lacks download,rename_files on /in, which the sweeper needs to send a file left there again (docs/sftp-gateway.md#files-left-in-in)",
     ]);
-
-    const gone = check({ STUB_SFTP_USERS: "retail|0|1|2|1|1|0|\n" });
-    expect(gone.out).toContain(
-      "note     the sweeper looks at wholesale, which is no active user of the gateway",
-    );
   });
 
   it("checks the sealing key pair of the secrets, and notes flow folders left in .env", () => {
