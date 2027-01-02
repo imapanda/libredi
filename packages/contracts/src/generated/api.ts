@@ -677,6 +677,9 @@ export interface Flow {
   associationCode: string;
   sourceEndpointId: string | null;
   destinationEndpointId: string | null;
+  /**
+   * Always `strict`, or `lenient` for a flow stored by 1.0.0-rc.1, which is validated strictly all the same: nothing ever read this field (#704).
+   */
   validation: "strict" | "lenient";
   acknowledgement: "none" | "contrl";
   settings: {
@@ -700,6 +703,10 @@ export interface NewFlow {
   associationCode?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
+  /**
+   * @deprecated
+   * Only `strict` is taken: `lenient` is refused, as it was never applied. What a partner may bend is in `settings.overrides` (#704).
+   */
   validation?: "strict" | "lenient";
   acknowledgement?: "none" | "contrl";
   settings?: {
@@ -756,6 +763,10 @@ export interface FlowUpdate {
   name?: string;
   sourceEndpointId?: string | null;
   destinationEndpointId?: string | null;
+  /**
+   * @deprecated
+   * Only `strict` is taken, or the `lenient` that the flow already has: it was never applied. What a partner may bend is in `settings.overrides` (#704).
+   */
   validation?: "strict" | "lenient";
   acknowledgement?: "none" | "contrl";
   settings?: {
@@ -1771,6 +1782,23 @@ export interface Problem {
    * Identifier of the request, as in the X-Request-Id header.
    */
   requestId?: string;
+  /**
+   * The reason, for a program: it never changes once it is published, while `detail` is for a
+   * person and may be reworded. Not every problem has one, and there may be new ones.
+   *
+   * - `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was
+   *   done: send the request again after `Retry-After`.
+   * - `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.
+   * - `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be
+   *   done: check before sending it again, or send it again with its `Idempotency-Key`.
+   * - `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again
+   *   after `Retry-After`.
+   * - `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,
+   *   `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner
+   *   of the file may send.
+   *
+   */
+  code?: string;
   promotion?: PromotionReport1;
   /**
    * Each part of the request that does not match the schema (status 400).
