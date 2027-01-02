@@ -87,7 +87,8 @@ export class SimApi {
   async find(name: string, sha256: string, since: number): Promise<IntakeAnswer> {
     const [found] = [...this.#database.committed(messages).values()]
       .filter((row) => row.fileName === name && row.fileSha256 === sha256)
-      .filter((row) => row.replayOf === null && row.receivedAt.getTime() >= since)
+      // A time of receipt is in whole ms, unlike the calls of a run, which may take less than one.
+      .filter((row) => row.replayOf === null && row.receivedAt.getTime() >= Math.floor(since))
       .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
     return found === undefined ? { status: 200 } : { status: 200, messageId: found.id };
   }
