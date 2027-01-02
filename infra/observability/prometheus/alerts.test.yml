@@ -503,8 +503,6 @@ tests:
         values: '2x10 0x10'
       - series: 'libredi_archive_check_files{part="2/30",read="true",finished="false",state="damaged"}'
         values: '1x10 _x10 stale'
-      - series: 'libredi_archive_check_stopped_timestamp_seconds{part="2/30",read="true"}'
-        values: '1800000000x10 _x10 stale'
       # Harmless.
       - series: 'libredi_archive_check_files{part="2/30",read="true",finished="true",state="orphan"}'
         values: '700x20'
@@ -538,6 +536,24 @@ tests:
         alertname: LibrediArchiveNotChecked
         exp_alerts: []
 
+  - name: an archive that was never checked
+    interval: 1m
+    input_series:
+      - series: 'up{job="libredi-host", instance="host:9100"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: LibrediArchiveNotChecked
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
+              summary: "The archive, or a part of it, is a week late for its check against the database"
+              description: "The cron job of scripts/check-archive.sh is not there, stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
+
   - name: a part of the archive that is no longer checked
     interval: 1m
     input_series:
@@ -559,8 +575,8 @@ tests:
           - exp_labels: { severity: warning, read: "true" }
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
-              summary: "Part of the archive is a week late for its check against the database"
-              description: "The cron job of scripts/check-archive.sh stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
+              summary: "The archive, or a part of it, is a week late for its check against the database"
+              description: "The cron job of scripts/check-archive.sh is not there, stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
 
   # Every minute, as a scrape would: a series not sampled for 5 minutes is gone.
 

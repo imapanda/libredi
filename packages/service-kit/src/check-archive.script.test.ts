@@ -144,7 +144,13 @@ exit "\${STUB_STATUS:-0}"
     });
 
     /** A result as the check writes it. */
-    const result = (name: string) => `# check ${name}\nmetric 1\n# end`;
+    const result = (name: string) =>
+      [
+        `# check ${name}`,
+        'libredi_archive_check_files{state="missing"} 0',
+        ...(name.endsWith("unfinished") ? [] : ["libredi_archive_check_timestamp_seconds{} 1"]),
+        "# end",
+      ].join("\n");
     const made = (args: string[], name: string, status = "0") =>
       check([...args, "--metrics", folder_], { STUB_METRICS: result(name), STUB_STATUS: status });
 
@@ -204,7 +210,13 @@ exit "\${STUB_STATUS:-0}"
       const last = join(folder_, "libredi_archive_check.prom");
       writeFileSync(last, "metric 0\n");
       // None: an image that is older than the script, or Docker that fails; and half of one.
-      for (const written of ["", "# check \nmetric 1\nmetr", "# a check\nmetric 1\n# end"]) {
+      for (const written of [
+        "",
+        result("").slice(0, -7),
+        result("").replace("# check", "# a check"),
+        result("").replace("timestamp", "time"),
+        result("").replace("files", "file"),
+      ]) {
         for (const [status, code] of [
           ["0", 2],
           ["2", 2],
@@ -232,7 +244,7 @@ exit "\${STUB_STATUS:-0}"
         join(folder, "bin/docker"),
         `#!/bin/sh
 written=$(printf '%s\\n' "$@" | sed -n 's|:/tmp/check-archive.prom$||p')
-trap 'kill "$!"; printf "# check unfinished\\n# end\\n" >"$written"; exit 2' TERM
+trap 'kill "$!"; printf "%s\\n" "$STUB_METRICS" >"$written"; exit 2' TERM
 sleep 30 &
 echo started
 wait
@@ -243,7 +255,10 @@ wait
         [join(install, "scripts/check-archive.sh"), "--metrics", folder_],
         {
           detached: true,
-          env: { PATH: `${join(folder, "bin")}:${process.env["PATH"]}` },
+          env: {
+            PATH: `${join(folder, "bin")}:${process.env["PATH"]}`,
+            STUB_METRICS: result("unfinished"),
+          },
           stdio: ["ignore", "pipe", "ignore"],
         },
       );

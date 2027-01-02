@@ -113,9 +113,11 @@ publish() {
   head -n 1 "$written" | grep -q '^# check [a-z0-9_]*$' || return 1
   name=$(sed -n '1s/^# check //p' "$written")
   file="$metrics/libredi_archive_check${name:+_$name}"
+  grep -q '^libredi_archive_check_files{' "$written" || return 1
   case "$name" in
     # It stopped as the one before it, which may have found something: this one did not.
     *unfinished) if [ "$status" != 1 ] && [ -e "$file.prom" ]; then return 0; fi ;;
+    *) grep -q '^libredi_archive_check_timestamp_seconds{' "$written" || return 1 ;;
   esac
   chmod 0644 "$written" && mv "$written" "$file.prom" || return 1
   case "$name" in

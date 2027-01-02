@@ -569,9 +569,9 @@ Told by `scripts/check-archive.sh --metrics`, when it runs from cron
 ### LibrediArchiveNotChecked
 
 - **Means**: a part of the archive was not checked for a week more than it takes to come back to it,
-  one part a night. A file damaged there is not known.
+  one part a night, or no check ever left its result. A file damaged there is not known.
 - **Confirm**: the dates of the files `libredi_archive_check*.prom` in the folder of node_exporter.
-- **Do**: put the cron line back, or run the check of that part by hand. After a change in the number
+- **Do**: put the [cron line](operations.md#the-check-of-the-archive) in place, or run the check of that part by hand. After a change in the number
   of parts, or from parts to the whole, remove the `.prom` files of the old ones: nothing writes them
   any more.
 - **Resolved when**: every part that has a file there was checked within that time.

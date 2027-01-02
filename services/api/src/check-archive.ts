@@ -194,12 +194,6 @@ export function prometheus(
   const name = [n === "1" ? "" : `${k}_of_${n}`, read ? "read" : "", finished ? "" : "unfinished"];
   const labels = `part="${part}",read="${read}"`;
   const { missing, damaged, unreadable, orphans: orphan } = counts;
-  const [time, help] = finished
-    ? ["timestamp_seconds", "When scripts/check-archive.sh last checked each part to its end."]
-    : [
-        "stopped_timestamp_seconds",
-        "When a check of a part stopped before its end, until one goes to its end.",
-      ];
   return [
     `# check ${name.filter(Boolean).join("_")}`,
     "# HELP libredi_archive_check_files Files of the archive that scripts/check-archive.sh found wrong, or that nothing refers to, in each part.",
@@ -208,9 +202,13 @@ export function prometheus(
       ([state, files]) =>
         `libredi_archive_check_files{${labels},finished="${finished}",state="${state}"} ${files}`,
     ),
-    `# HELP libredi_archive_check_${time} ${help}`,
-    `# TYPE libredi_archive_check_${time} gauge`,
-    `libredi_archive_check_${time}{${labels}} ${Math.floor(now.getTime() / 1000)}`,
+    ...(finished
+      ? [
+          "# HELP libredi_archive_check_timestamp_seconds When scripts/check-archive.sh last checked each part to its end.",
+          "# TYPE libredi_archive_check_timestamp_seconds gauge",
+          `libredi_archive_check_timestamp_seconds{${labels}} ${Math.floor(now.getTime() / 1000)}`,
+        ]
+      : []),
     "# end",
     "",
   ].join("\n");

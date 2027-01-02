@@ -113,10 +113,7 @@ describe("the command line of the check of the archive", () => {
     const part = prometheus({ counts, finished: false }, args, now);
     expect(part).toContain("# check 3_of_30_read_unfinished\n");
     expect(part).toContain('{part="3/30",read="true",finished="false",state="damaged"} 2');
-    expect(part).not.toContain("check_timestamp_seconds");
-    expect(part).toContain(
-      'libredi_archive_check_stopped_timestamp_seconds{part="3/30",read="true"} 1900000000',
-    );
+    expect(part).not.toContain("timestamp");
   });
 
   it("says plainly whether the archive is sound", () => {

@@ -556,7 +556,7 @@ groups:
           description: "Storage and backups are not watched while it is down."
 
   # The files of the archive, from those scripts/check-archive.sh writes with --metrics, one for each
-  # part it checks (docs/operations.md#the-check-of-the-archive). Silent where it does not run.
+  # part it checks (docs/operations.md#the-check-of-the-archive).
   - name: libredi-archive
     rules:
       # What a check that stopped had found counts too, beside the last one that went to its end.
@@ -571,7 +571,7 @@ groups:
           description: "The database refers to them: their messages can no longer be downloaded, replayed or delivered again. The output of scripts/check-archive.sh names them, and the messages that need them. See docs/operations.md#the-check-of-the-archive."
 
       - alert: LibrediArchiveCheckStopped
-        expr: max by (part, read) (libredi_archive_check_stopped_timestamp_seconds) > 0
+        expr: count by (part, read) (libredi_archive_check_files{finished="false"}) > 0
         for: 1m
         labels:
           severity: warning
@@ -585,13 +585,14 @@ groups:
         expr: >-
           time() - min by (read) (libredi_archive_check_timestamp_seconds)
             > 86400 * (7 + count by (read) (libredi_archive_check_timestamp_seconds))
+          or (absent(libredi_archive_check_timestamp_seconds) and on () (count(up{job="libredi-host"} == 1) > 0))
         for: 1h
         labels:
           severity: warning
         annotations:
           runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediarchivenotchecked"
-          summary: "Part of the archive is a week late for its check against the database"
-          description: "The cron job of scripts/check-archive.sh stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
+          summary: "The archive, or a part of it, is a week late for its check against the database"
+          description: "The cron job of scripts/check-archive.sh is not there, stopped or leaves a part out, or a .prom file is of a part that is no longer checked. See docs/operations.md#the-check-of-the-archive."
 
   # PostgreSQL itself, from the file scripts/check-postgres.sh writes every minute for the textfile
   # collector of node_exporter (job libredi-host); and the disks of the machine, from node_exporter.
