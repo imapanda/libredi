@@ -623,40 +623,29 @@ describe("tokens the server can tell apart before asking the api", () => {
           )
         : undefined,
     );
-    // The api answers once those over the limit have their answer, not after a time: on a busy
-    // machine they would come when it has refused the token already, and get a 401 from memory.
+    // The api answers the burst once those over the limit have been refused, however slow the machine.
     const over = 20;
-    let answerAll = () => {};
-    const answered = new Promise<void>((resolve) => {
-      answerAll = resolve;
-    });
-    let asked = 0;
+    const refused = Promise.withResolvers<void>();
     const held = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (revoked) {
-        // More than the limit: no answer is to come first, and the expectations below say it.
-        asked += 1;
-        if (asked > KNOWN_CHECKS_AT_ONCE) answerAll();
-        await answered;
-      }
+      if (revoked) await refused.promise;
       return api.fetch(input, init);
     }) as typeof globalThis.fetch;
     const { post, close } = await serve(held);
     try {
       expect((await post(GOOD, "203.0.113.7")).status).toBe(200);
       revoked = true;
-      let answers = 0;
+      let count = 0;
       const burst = await Promise.all(
         Array.from({ length: KNOWN_CHECKS_AT_ONCE + over }, async () => {
-          const answer = await post(GOOD, "203.0.113.7");
-          answers += 1;
-          if (answers === over) answerAll();
-          return answer.status;
+          const { status } = await post(GOOD, "203.0.113.7");
+          if (status === 429 && ++count === over) refused.resolve();
+          return status;
         }),
       );
-      // KNOWN_CHECKS_AT_ONCE of them reach the api, and the others are refused at once.
-      expect(asked).toBe(KNOWN_CHECKS_AT_ONCE);
-      expect(burst.filter((status) => status === 429)).toHaveLength(over);
+      // KNOWN_CHECKS_AT_ONCE of them reach the api, which refuses them; the others do not.
+      expect(api.calls).toHaveLength(KNOWN_CHECKS_AT_ONCE + 1);
       expect(burst.filter((status) => status === 401)).toHaveLength(KNOWN_CHECKS_AT_ONCE);
+      expect(burst.filter((status) => status === 429)).toHaveLength(over);
     } finally {
       await close();
     }
