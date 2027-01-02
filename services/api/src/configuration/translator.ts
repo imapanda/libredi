@@ -7,6 +7,7 @@ import {
   type FixtureResult,
   type FixtureRunner,
   FixturesBusy,
+  runEach,
 } from "./mappings.ts";
 
 /**
@@ -118,11 +119,9 @@ export class TranslatorFixtureRunner implements FixtureRunner {
       // is limited to 1 MiB.
       const { fixtures: _fixtures, ...mapping } = document;
       const fixtures = (document["fixtures"] ?? []) as readonly Fixture[];
-      const results: FixtureResult[] = [];
-      for (const fixture of fixtures) {
-        results.push(await this.#runFixture(mapping as unknown as Mapping, fixture));
-      }
-      return results;
+      return await runEach(fixtures, (fixture) =>
+        this.#runFixture(mapping as unknown as Mapping, fixture),
+      );
     } finally {
       this.#pending -= 1;
     }

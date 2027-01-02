@@ -67,7 +67,8 @@
     "endpoints": {
       "retail": "sftp-gateway",
       "globex": "globex-sftp",
-      "erp": "erp-sftp"
+      "erp": "erp-sftp",
+      "zenith": "sftp-gateway"
     },
     "partners": {
       "retail": "1",
@@ -78,6 +79,7 @@
       "apiKey": {
         "env": "LIBREDI_SFTPGO_API_KEY"
       },
+      "account": "libredi-sweeper",
       "after": "10s",
       "interval": "10s"
     }
