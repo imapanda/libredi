@@ -123,7 +123,7 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   extension `pg_trgm`, which the image of `infra/postgres` has; on a PostgreSQL of your own, the role
   that runs the migrations must be able to create it. A message that failed without a recorded error
   gets the code `UNKNOWN`. A search (`q`) finds the start of a message id, no longer any part of it.
-- **ERP formats** (#741, #742): the `erp-formats` check
+- **ERP formats** (#741, #963): the `erp-formats` check
   ([`scripts/upgrade-checks/erp-formats.sql`](../scripts/upgrade-checks/erp-formats.sql)) lists the
   flows whose format the new version refuses, because it changed data without a word. Some files and
   documents that rc.1 took are now an error of their message, with the position: a file read as
@@ -134,7 +134,9 @@ refused the connectors' token, before #648, have [a way back](sftp-gateway.md#fi
   (a mapping replaces it with a space), and a fixed-width file that ends with a carriage return
   alone. A CSV value that holds `=`, `+`, `-` or `@` after a comma, a semicolon, a bar, a tab or a
   line break now gets an apostrophe there, as it did at its start, and with `formulaGuard: reject`
-  its document is refused ([formulas in cells](../contracts/erp-formats/README.md#csv)).
+  its document is refused ([formulas in cells](../contracts/erp-formats/README.md#csv)). Save a
+  description that uses a new key or a new encoding once every worker is upgraded: an old one
+  refuses it.
 - **Mappings** (#515): the promoted and retired mappings are checked against the new engine
   (step 2 of a git checkout).
 - **File names** (#486, #654): a flow whose ERP files have a name that Windows refuses, or that

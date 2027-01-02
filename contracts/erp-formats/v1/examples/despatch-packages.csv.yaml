@@ -6,7 +6,8 @@ description: >-
   The despatch file of a fictitious warehouse: one H row per despatch, an L row per line, then each
   pallet (P) with its cartons (K) and what is in each of them (C). A row belongs to the one above it
   that can hold it, and repeats no number of it. Written from the canonical despatch advice, and
-  read back into the same structure.
+  read back into the same structure; this warehouse always packs in cartons, so that goods lying on
+  a pallet without one have no row here.
 encoding: utf-8
 lineEnding: crlf
 separator: ";"

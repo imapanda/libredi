@@ -278,6 +278,24 @@ describe("what the sample does not say", () => {
     expect(choiceAt(proposal, "/files/0/records/1/columns/3")?.confidence).toBe("guess");
   });
 
+  it("is a guess beside a version that is all that shows a decimal mark", () => {
+    const proposal = propose(
+      "H;1.0;PO-1\nL;SCREW;1.500;12\nL;BOLT;2.000;7\nH;1.0;PO-2\nL;NUT;3.000;9\n",
+    );
+    expect(choiceAt(proposal, "/decimalMark")).toMatchObject({
+      confidence: "likely",
+      because: expect.stringContaining("may be a version"),
+    });
+    expect(choiceAt(proposal, "/files/0/records/1/columns/2")).toMatchObject({
+      confidence: "guess",
+      because: expect.stringContaining('"1.500" has "." before exactly three digits'),
+      otherwise: expect.stringContaining("is a whole number"),
+    });
+    // A price shows the mark for good.
+    const priced = propose("num;qty;price\nA;1.500;12.75\nB;2.250;13.10\n");
+    expect(choiceAt(priced, "/decimalMark")?.confidence).toBe("sure");
+  });
+
   it("is the encoding of a sample without a special character", () => {
     expect(choiceAt(propose("a;b\n1;2\n"), "/encoding")).toMatchObject({
       confidence: "guess",
@@ -422,6 +440,22 @@ describe("a fixed-width draft, on another file than its sample", () => {
     expect(choiceAt(digits, "/files/0/records/0/columns/1")?.confidence).toBe("guess");
   });
 
+  it("leaves on the left what is on the left, digits and numbers too", () => {
+    const left = (text: string, value: string) => `${text.padEnd(14)}${value.padEnd(10)}X\n`;
+    for (const values of [
+      ["12", "100", "3"],
+      ["12.00", "99.95", "3.10"],
+      ["1250.00", "3.10", "99.95"],
+    ]) {
+      const [a = "", b = "", c = ""] = values;
+      const codes = propose(left("BISCUITS", a) + left("JAM", b) + left("TEA", c));
+      expect(codes.trial, a).toMatchObject({ reads: true, same: true });
+      expect(readNext(codes, left("JAM", a) + left("JAM", c))).toMatchObject([
+        { rows: [{ column_2: a }, { column_2: c }] },
+      ]);
+    }
+  });
+
   it("keeps the zeros in front of a number, and what is before it apart", () => {
     const zeros = propose(line("BISCUITS", "000012.00") + line("JAM", "000003.10"));
     expect(zeros.trial).toMatchObject({ reads: true, same: true });
@@ -492,7 +526,11 @@ describe("what a sample has that no description can have", () => {
       reads: false,
       problem: expect.stringContaining("QTY_2"),
     });
-    // Without a number under it, the first line may be one of values.
+    // A code under a name has digits too.
+    expect(propose("ORDER;ITEM;NAME;NAME\nA1;SCREW;X;Y\nA2;BOLT;Z;W\n").format).toMatchObject({
+      files: [{ header: true }],
+    });
+    // Without a digit under it, the first line may be one of values.
     expect(propose("FR;FR;A\nBE;FR;B\n").format).not.toMatchObject({ files: [{ header: true }] });
   });
 

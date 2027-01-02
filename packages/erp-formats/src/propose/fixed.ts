@@ -286,7 +286,11 @@ function shareSpaces(pieces: readonly Piece[], lines: readonly string[]): Piece[
     const onTheRight =
       filled.some((cell) => cell.startsWith(" ")) && filled.every((cell) => !cell.endsWith(" "));
     const digits = values.length > 0 && values.every((value) => /^[0-9]+$/.test(value));
-    const right = given.number || (!settled && (onTheRight || digits));
+    // All of them start in one place and end in several: whatever they are, they are on the left.
+    const onTheLeft =
+      filled.every((cell) => !cell.startsWith(" ")) &&
+      new Set(values.map((value) => value.length)).size > 1;
+    const right = !onTheLeft && (given.number || (!settled && (onTheRight || digits)));
     const piece = { ...given, right };
     const previous = shared.at(-1);
     if (previous === undefined || !right) {
