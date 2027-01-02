@@ -85,7 +85,21 @@ flows:
       - { records: line=LINE, reason: the provider numbers lines from 0 }
     ignore:
       - { column: header.CREATED, reason: the time of creation differs by nature }
+  - name: retail-acknowledgements
+    edifact: [CONTRL]                   # EDIFACT messages of these types, instead of ERP files
+    ours: libredi/retail-out
+    theirs: provider/retail-out         # the copy of what the provider sent the partner
+    mayBeEmpty: the partner sends about two orders a week
 ```
+
+**EDIFACT messages** (criterion 6: the CONTRLs; and the despatch advices, invoices and order
+responses for the partners) are compared with
+[`libredi compare-edifact`](../packages/cli/README.md#libredi-compare-edifact), message by message
+and element by element. What may differ between two tools, such as the control references and the
+time an interchange was written, is taken as equal by rules that each have a name; the summary says
+how often each was used, and the report of the flow has every pair of values. A rule is turned on or
+off with its reason (`rules`), and a place left out with its own (`ignore`). Several flows may read
+the same folders, one per type of message: the summary names the messages that no flow compares.
 
 Each morning, cron compares the day before, with the cron lines of
 [the pilot kit](pilot.md#every-day) (nothing mailed, what it prints kept in `reports/cron.log`).
@@ -104,11 +118,23 @@ Each morning, cron compares the day before, with the cron lines of
   this one included, which criterion 5 needs to reach 10. Saturdays and Sundays do not count and
   are not read: a difference found on one is dealt with like any other, without ending the run. A
   working day with no summary ends the run, and so does a run that stopped half-way, which leaves
-  none; a day without any file on either side (a public holiday, or nothing delivered) proves
-  nothing: it neither counts nor ends the run, and its summary says to check that both sides
-  delivered.
-- **The exit status** is 0 when every flow is identical, 1 when one differs, 3 when the pilot file
-  cannot be read or a flow could not be compared (its folders are missing, its flow is not valid):
+  none; a day on which every flow has nothing to compare, as the pilot file says (a public holiday),
+  proves nothing: it neither counts nor ends the run.
+- **What was not compared is never identical** (#669): a working day is *not confirmed*, which ends
+  the run of clean days, while something of it was left aside and nobody said why. Look at it, say
+  what you found in the pilot file, and compare the day again:
+  - a flow with nothing to compare on either side (no file, or no message of its types): two feeds
+    that stopped, or two folders that are not the right ones, look so.
+    `quiet: [{ date: 2030-10-15, reason: … }]` in the flow explains that day, and at the top of the
+    file it does for every flow (a public holiday); `mayBeEmpty: <reason>` is for a flow that often
+    has nothing;
+  - an entry of the day that is no file to compare (a subfolder, a hidden file, a link to nothing):
+    move it;
+  - messages of a type that no flow compares: add a flow, or say why not with
+    `notCompared: [{ type: APERAK, reason: … }]`.
+- **The exit status** is 0 when every flow is identical, or has nothing to compare as expected, 1
+  when one differs or something was not compared without a reason, 3 when the pilot file cannot be
+  read or a flow could not be compared (its folders are missing, its flow is not valid):
   `summary.json` says why; 4 when the reports cannot be written, or another run compares the same
   day (it holds `reports/.run-<date>/`, which a run that was killed leaves behind: remove it). The
   command prints the summary of the day: counts and rules only, so the reason, which can name a
@@ -132,7 +158,7 @@ category below, the decision, and who decided.
 | --- | --- | --- |
 | **Libredi is wrong** | A mapping, a format or the engine gives a wrong value | Fixed in Libredi, with a regression fixture made of **fictitious** data that shows the case; the day is compared again after the fix |
 | **The provider is wrong** | The provider's value is the wrong one (a rounding, a truncated name) | Explained and accepted, with the evidence (the EDIFACT value); the business is told if it matters |
-| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or an `--ignore` or `--sort` rule is written with its reason |
+| **A convention** | Both values are right, written differently (a code list, an empty column against a zero) | Either Libredi follows the provider's convention, or a rule is written in the pilot file with its reason |
 | **Timing** | The two sides did not process the same messages that day (a late file) | The day is compared again once both sides have the message; not a difference if it then matches |
 | **Not understood** | None of the above, yet | Stays open: the pilot cannot end while one is open |
 

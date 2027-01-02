@@ -6,7 +6,12 @@ export type {
   RecordDifference,
   Side,
 } from "./compare.ts";
-export { CompareOptionError, compareFiles, normalizeValue } from "./compare.ts";
+export {
+  alignSequences,
+  CompareOptionError,
+  compareFiles,
+  normalizeValue,
+} from "./compare.ts";
 export type { CsvFile, CsvFormat, RenderedFile } from "./csv.ts";
 export {
   type FormulaGuard,
