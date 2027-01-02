@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -399,6 +400,36 @@ func TestIMAPTakesAMailWithOneHeaderPerCheck(t *testing.T) {
 		if n := mailboxCount(t, user, "Errors"); n != 2 {
 			t.Fatalf("%q: %d mails in Errors, want 2", mode, n)
 		}
+	}
+}
+
+// Two mails that hold the same file, neither with a Message-ID: the place of each in the mailbox
+// tells them apart, as their Message-ID would (#579).
+func TestIMAPNamesEachMailItTakesAFileFrom(t *testing.T) {
+	verdict := []string{"mx.libredi.test; dmarc=pass header.from=partner.test"}
+	strip := func(raw []byte) []byte {
+		return regexp.MustCompile(`(?m)^Message-Id:.*\r\n`).ReplaceAll(raw, nil)
+	}
+	cfg, _ := startIMAP(t,
+		strip(signedMessage(t, "orders@partner.test", "gone@partner.test", verdict, "same")),
+		strip(signedMessage(t, "orders@partner.test", "gone@partner.test", verdict, "same")),
+		signedMessage(t, "orders@partner.test", "3@partner.test", verdict, "same"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	got, err := p.PollOnce(t.Context())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got[0].MessageID != "" || got[1].MessageID != "" || got[2].MailID != "3@partner.test" {
+		t.Fatalf("got %+v", got)
+	}
+	if got[0].MailID == "" || got[0].MailID == got[1].MailID {
+		t.Fatalf("the two mails are named %q and %q", got[0].MailID, got[1].MailID)
 	}
 }
 

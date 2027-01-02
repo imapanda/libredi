@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
 	gomessage "github.com/emersion/go-message"
@@ -31,6 +32,8 @@ const (
 	// around it, so that the time to read a mail grows with the square of their number, and a mail that
 	// people or programs write has a few: an answer with files, forwarded, signed.
 	maxNesting = 20
+	// maxParts bounds the parts of a mail, whatever they are: an empty one costs seven bytes.
+	maxParts = 1000
 )
 
 // unreadable is what makes a mail one Libredi cannot take, whenever it is read again.
@@ -45,7 +48,13 @@ var (
 	errNesting error = unreadable{"MAIL_NESTED_TOO_DEEP", fmt.Sprintf("parts nested more than %d deep", maxNesting)}
 	errHeaders error = unreadable{"MAIL_HEADERS_TOO_LONG",
 		fmt.Sprintf("the headers of the mail and its parts are over %d KiB or %d lines", maxMailHeader>>10, maxMailHeaderLines)}
+	errParts error = unreadable{"MAIL_TOO_MANY_PARTS", fmt.Sprintf("more than %d parts in the mail", maxParts)}
 )
+
+// malformed is the error of a parser, which may quote a line of the mail of any length.
+func malformed(err error) error {
+	return unreadable{"MAIL_MALFORMED", "the mail does not parse: " + brief(err.Error())}
+}
 
 // errStore marks a failure of the archive to keep a file: not the mail's.
 var errStore = errors.New("the archive did not keep the file")
@@ -57,7 +66,17 @@ type file struct {
 	size int64
 }
 
-// readHeader reads the header of a mail, within the limits on headers.
+// nowhere is an archive that reads files and keeps none.
+type nowhere struct{ archive.Archive }
+
+// Put implements archive.Archive.
+func (nowhere) Put(_ context.Context, r io.Reader) (archive.Ref, int64, error) {
+	n, err := io.Copy(io.Discard, r)
+	return "", n, err
+}
+
+// readHeader reads the header of a mail, within the limits on headers. With an error, it gives the
+// fields before what does not parse.
 func readHeader(raw []byte) (mail.Header, error) {
 	m := newMeter(bytes.NewReader(raw))
 	h, err := m.topHeader(bufio.NewReader(m))
@@ -87,20 +106,21 @@ type walk struct {
 	archive archive.Archive
 	files   []file
 	count   int
+	parts   int
 }
 
 // entity reads a mail or a part of one, made with the error err; depth multiparts are around it.
 func (w *walk) entity(e *gomessage.Entity, err error, depth int) error {
 	// An encoding that go-message cannot decode is an error even when that of the charset hides it:
 	// the bytes would be taken undecoded. It ignores the one of a multipart, which has none.
-	if enc := token(e.Header.Get("Content-Transfer-Encoding")); !encodings[enc] && e.MultipartReader() == nil {
-		return fmt.Errorf("unknown transfer encoding %q", enc)
+	if enc := strings.ToLower(e.Header.Get("Content-Transfer-Encoding")); !encodings[enc] && e.MultipartReader() == nil {
+		return unreadable{"MAIL_MALFORMED", fmt.Sprintf("unknown transfer encoding %q", brief(enc))}
 	}
 	// A text in a charset other than UTF-8 or US-ASCII comes with an "unknown charset" error and its
 	// bytes as sent, which is what an interchange in ISO 8859-1 (UNOC) needs: Libredi registers no
 	// charset converter, and that error is not one.
 	if err != nil && !gomessage.IsUnknownCharset(err) {
-		return err
+		return malformed(err)
 	}
 	if e.MultipartReader() == nil {
 		return w.leaf(e)
@@ -118,7 +138,10 @@ func (w *walk) entity(e *gomessage.Entity, err error, depth int) error {
 			return nil
 		}
 		if err != nil {
-			return err
+			return malformed(err)
+		}
+		if w.parts++; w.parts > maxParts {
+			return errParts
 		}
 		h := gomessage.Header{Header: p.Header}
 		if err := w.m.charge(h); err != nil {
@@ -130,7 +153,7 @@ func (w *walk) entity(e *gomessage.Entity, err error, depth int) error {
 		}
 		// What is left of the part, as sent, so that only a header is read with the next one.
 		if _, err := io.Copy(io.Discard, p); err != nil {
-			return err
+			return malformed(err)
 		}
 	}
 }
@@ -155,9 +178,9 @@ func (w *walk) leaf(e *gomessage.Entity) error {
 	case errors.Is(err, archive.ErrTooLarge):
 		return tooLargeFile{name, size, err}
 	case body.err != nil:
-		return fmt.Errorf("the file %q cannot be read: %w", name, body.err)
+		return unreadable{"MAIL_MALFORMED", fmt.Sprintf("the file %q cannot be read: %s", brief(name), brief(body.err.Error()))}
 	default:
-		return fmt.Errorf("%w %q: %w", errStore, name, err)
+		return fmt.Errorf("%w %q: %w", errStore, brief(name), err)
 	}
 }
 
@@ -168,7 +191,7 @@ type tooLargeFile struct {
 	err  error
 }
 
-func (t tooLargeFile) Error() string { return fmt.Sprintf("the file %q: %v", t.name, t.err) }
+func (t tooLargeFile) Error() string { return fmt.Sprintf("the file %q: %v", brief(t.name), t.err) }
 func (t tooLargeFile) Unwrap() error { return t.err }
 
 // failing keeps the error of a reader, other than its end.
@@ -222,7 +245,7 @@ func (m *meter) Read(b []byte) (int, error) {
 
 // why is the error to give for err, of a parser: some do not say what stopped their reading.
 func (m *meter) why(err error) error {
-	if m.over {
+	if m.over && err != nil {
 		return errHeaders
 	}
 	return err
@@ -247,7 +270,7 @@ func (m *meter) topHeader(br *bufio.Reader) (gomessage.Header, error) {
 	m.leaveHeader()
 	header := gomessage.Header{Header: h}
 	if err != nil {
-		return header, m.why(err)
+		return header, m.why(malformed(err))
 	}
 	return header, m.charge(header)
 }
@@ -260,12 +283,15 @@ var ediTypes = map[string]bool{
 }
 
 // signatureTypes are the media types of the signature that mail programs add to a signed mail (S/MIME,
-// PGP): a part of its own, often sent as an attachment (smime.p7s).
+// PGP): a part of its own, often sent as an attachment. Only under the names they give it (smime.p7s): a
+// file under another name is one, whatever its type says.
 var signatureTypes = map[string]bool{
 	"application/pkcs7-signature":   true,
 	"application/x-pkcs7-signature": true,
 	"application/pgp-signature":     true,
 }
+
+var signatureNames = map[string]bool{".p7s": true, ".asc": true, ".sig": true}
 
 // filePart says whether a part of a mail is a file to take, from its header, and gives its name,
 // which may be empty. A file is a part sent as an attachment; a part of an EDI type; a part that is
@@ -287,7 +313,7 @@ func filePart(h gomessage.Header) (string, bool) {
 		name = typeParams["name"]
 	}
 	switch {
-	case signatureTypes[mediaType]:
+	case signatureTypes[mediaType] && (name == "" || signatureNames[strings.ToLower(path.Ext(name))]):
 		return "", false
 	case disp == "attachment", ediTypes[mediaType]:
 		return name, true

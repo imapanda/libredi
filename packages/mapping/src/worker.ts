@@ -1,6 +1,6 @@
 // A worker thread of the pool (isolation "thread").
 import { parentPort, workerData } from "node:worker_threads";
-import type { Limits } from "./evaluate.ts";
+import type { Limits } from "./limits.ts";
 import { createHandler, isStatsRequest, type Job, type StatsRequest } from "./serve.ts";
 
 export type { Job, Reply, StatsReply, StatsRequest } from "./serve.ts";

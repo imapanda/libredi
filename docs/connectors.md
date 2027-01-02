@@ -23,7 +23,7 @@ only, `{"stored": "password"}` ([stored secrets](#stored-secrets)).
 | `archiveDir` | The shared archive volume, with the layout of `@libredi/archive` |
 | `intake` | `url`, `token` (an operator API token, for every environment the endpoints serve) and `environment` of the api, whose `POST /messages/archived` records received files; `environment` is also the one of the endpoints that name none ([environments](#environments)). Required when an endpoint polls |
 | `certificateCheck` | `interval` (12 h by default) or `off`, and the `environment` (`test` or `production`) and `consoleUrl` every alert names: the checks of certificates and host keys, below |
-| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files a failed hook call left in `/in` ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
+| `sftpGateway` | The hook SFTPGo's upload action calls, served at `/hooks/sftpgo/upload`: `username` and `password` (a secret reference) of the action's HTTP basic credentials, and `endpoints`, the api endpoint each SFTPGo user's uploads are recorded through (one per partner and one for the ERP, #546: once it names a user, the others are refused; without it, every user goes through `sftp-gateway`); `partners`, the partner id of each SFTPGo user; `environments`, the environment of each SFTPGo user's uploads (`intake.environment` for the others); `sweep`, the sweeper that sends again the files whose hook call failed, with the `account` it acts as on the gateway ([files left in in](sftp-gateway.md#files-left-in-in)). Needs `intake` ([SFTP gateway](sftp-gateway.md)) |
 | `deliver` | Takes `transport.deliver` jobs from `queue` (`connectors_deliver` by default) with `concurrency` workers, at most `perEndpoint` (2) of them for one endpoint; `foreignWait` (30 minutes by default) is how long a job of an environment no destination here serves is given back for another deployment ([environments](#environments)). Needs `database`. The queues (`connectors_deliver`, its `_dlq`, and `worker_events` for the results) are created by the database migrations; the service checks they exist at start-up and stops with their names if not |
 | `connectionTest` | `allowedDirs`: the folders the connection test may read files from (secrets, CA bundles, known hosts) and test as drop folders, `/run/secrets` only when absent; `allowedEnvPrefixes`: prefixes of the environment variables no endpoint uses that it may read, for endpoints not configured yet. The variables and files an endpoint uses are read only for a test of that endpoint, by its `id`, at its own destination ([testing an endpoint](#testing-an-endpoint)) |
 | `egress` | `allow`: the internal destinations endpoints may reach, as CIDRs, addresses or host names ([outbound destinations](#outbound-destinations)) |
@@ -97,11 +97,13 @@ no file over the largest `maxFileBytes` of the configuration.
 A mailbox reads a message at most `maxMessageSize` bytes, whatever size the server gives:
 a message over it is reported once and goes to the error mailbox. The connectors close the
 connection rather than read the rest, and move the message through a new one, in the same
-poll. A message within the limit is not held either: its header is read first, which tells whether
-its sender is allowed and checked, then its files go to the archive as they come. An attachment
-over the endpoint's `maxFileBytes` sends the message to the error mailbox, reported once. The headers
-of a message and of all its parts may take 256 KiB and 5,000 lines together: over it, the message
-goes to the error mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
+poll. A message within the limit is not held either, but for the small ones (1 MiB): its header is
+read first, which tells whether its sender is allowed and checked; then the message is read to its
+end, to know that it parses and that its files can be taken; then its files go to the archive as they
+come. A message over 1 MiB is therefore asked for twice. An attachment over the endpoint's
+`maxFileBytes` sends the message to the error mailbox, reported once. The headers of a message and of
+all its parts may take 256 KiB and 5,000 lines together: over it, the message goes to the error
+mailbox (`MAIL_HEADERS_TOO_LONG` in the logs).
 
 What a server answers is limited too, apart from the content of files, because it is held in
 memory:
@@ -246,6 +248,11 @@ endpoint.
 - **Not counted, and the poll stops at the file:**
   - the intake unavailable (5xx, 408, a timeout: after its `Retry-After` when it gives one, at
     the next poll otherwise);
+  - the intake refusing the connectors rather than the file (any 4xx but 413 and 429, #648): their
+    token expired or was revoked, or the api does not have the endpoint or the partner the
+    configuration names. The log has `INTAKE_TOKEN_REFUSED` or `INTAKE_REFUSED`,
+    `libredi_connector_intake_refusals_total` counts them, and the alert `LibrediIntakeRefused`
+    fires;
   - the archive unable to store (a disk full);
   - a server that no longer answers.
 
@@ -295,9 +302,13 @@ Every source runs under a lease named after it, so among N replicas one polls it
 time. A received file is stored in the shared archive, then recorded by the api's intake
 by reference, `POST /messages/archived`: only the SHA-256, the size, the endpoint, the
 remote name and the time travel, never the bytes again (ADR 10, section 4), and the api
-checks that the archive holds the object with that size. The idempotency key is
-`connectors:<endpoint>:<sha256>`: a file received twice (a poll that crashed before
-removing it) gives one message. Only then is the remote file removed or moved, the
+checks that the archive holds the object with that size. The idempotency key is made of the
+endpoint, the name of the file, its content, and its modification time at the source or the mail
+that carried it (its Message-ID, or its place in the mailbox). So a file offered twice by its
+source (a poll that crashed before removing it) gives one message, and the same file sent again is
+another one, which the api records as a `duplicate` of the first (#579). A file sent again with the
+modification time of the first, as some clients keep it, gives no new message: the log says so,
+with the message it has. Only then is the remote file removed or moved, the
 drop-folder file moved to `done/`, or the mail flagged.
 
 An `imap` endpoint takes mail only from its `allowedSenders`, and by default only with the DMARC
@@ -379,17 +390,18 @@ the parts of an EDI type (`application/edifact`, `application/edi-x12`,
 `application/edi-consent`). It keeps their bytes as sent: a text part is not converted from its
 charset, so an interchange in ISO 8859-1 stays as it was. The text of the mail and the pictures
 of an HTML body (inline, with a `Content-ID`) are not files, nor is the signature of a signed mail
-(`smime.p7s`, a PGP signature). What holds other files is taken as it is, and not opened: a zip, or
+(`smime.p7s`, `.asc`, `.sig`), which is not checked either. What holds other files is taken as it is, and not opened: a zip, or
 a mail attached to the mail (`message/rfc822`). Such a message fails in the worker as a file of an
 unknown format, where a person sees it. A mail without any file is never
 consumed silently: it goes to `errorMailbox`, or is marked as seen when there is none, and is
 reported as a failed poll (`poll failed` in the logs, `libredi_connector_poll_errors_total`). So
 does a mail that does not parse or was cut short, with a file that cannot be decoded, or with more
-than 100 files; such a mail delivers none of its files. A file the intake refuses for
-good (over what its partner may send, an object of another size) sends its mail to
+than 100 files or 1,000 parts; such a mail delivers none of its files, and leaves none in the archive.
+A file the intake refuses for good (over what its partner may send, or empty) sends its mail to
 `errorMailbox` too, after the other files of the mail, and the poller goes on with the next
-mails; a refusal of the endpoint itself (a token the api refuses) leaves the mail unseen, and
-each poll reports it, until the configuration is fixed.
+mails; a refusal of the connectors or of their configuration (a token the api refuses, an endpoint
+it does not have) leaves the mail unseen, and
+each poll reports it, until it is fixed.
 
 A mailbox with many messages, or a server with trouble, does not stop the others:
 
@@ -671,7 +683,9 @@ The connectors follow the conventions of the TypeScript services (`docs/observab
 | `libredi_connector_certificate_days_left` | gauge | `endpoint`, `environment` |
 | `libredi_connector_endpoint_untrusted` | gauge | `endpoint`, `environment` (1 while its host key or certificate is refused) |
 | `libredi_connector_endpoint_disabled` | gauge | `endpoint`, `environment`: 1 for an endpoint left off at start (alert `LibrediEndpointDisabled`) |
+| `libredi_connector_intake_refusals_total` | counter | `endpoint`, `environment`: files left at their source, at each poll, because the api refused the connectors rather than the file (alert `LibrediIntakeRefused`) |
 | `libredi_sftp_gateway_swept_total` | counter | `outcome` (`recorded`, `rejected`, `failed`) |
+| `libredi_sftp_gateway_unswept_users` | gauge | none: the users the sweeper cannot look at, SFTPGo refusing it or having no `in/` of theirs (alert `LibrediSftpGatewayUsersNotSwept`) |
 | `process_uptime_seconds`, `process_resident_memory_bytes`, `go_goroutines`, `go_heap_inuse_bytes` | gauge | |
 
 `endpoint` is the name from the configuration, never a value a partner sends; a job type

@@ -1,6 +1,7 @@
 package email
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -8,14 +9,17 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"mime"
 	"net"
+	netmail "net/mail"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -115,12 +119,14 @@ const (
 // Received is one attachment stored in the archive.
 type Received struct {
 	Endpoint  string
-	MessageID string // Message-ID header, for idempotency: the same message is never processed twice
-	From      string
-	Subject   string
-	Filename  string
-	Ref       archive.Ref
-	Size      int64
+	MessageID string // Message-ID header
+	// MailID names the mail, for idempotency: its Message-ID, or its place in the mailbox when
+	// it has none. The same mail is never processed twice; the same file in another mail is.
+	MailID   string
+	From     string
+	Filename string
+	Ref      archive.Ref
+	Size     int64
 }
 
 // ErrRefused marks, in the error Deliver returns, a refusal of the file itself (over what its
@@ -133,7 +139,10 @@ type Poller struct {
 	Endpoint string
 	Config   IMAPConfig
 	Archive  archive.Archive
-	// Deliver hands an attachment over. It must be idempotent on MessageID and Ref: a crash
+	// MaxFile is the largest file the Archive takes, so that a mail with a larger one leaves nothing
+	// in it; zero when there is no such limit.
+	MaxFile int64
+	// Deliver hands an attachment over. It must be idempotent on MailID, Filename and Ref: a crash
 	// before the message is flagged delivers it again. An error that wraps ErrRefused refuses
 	// that file only, and its mail goes to the error mailbox; any other error leaves the mail
 	// for a later poll.
@@ -287,7 +296,8 @@ type pollRun struct {
 	until    time.Time         // no message is started after
 	got      []Received
 	problems problems
-	left     int // messages in a row left in the mailbox
+	left     int  // messages in a row left in the mailbox
+	loggedIn bool // the server took the password in this poll
 }
 
 // session processes, through one connection, the unseen messages not tried yet. again is true when
@@ -300,15 +310,24 @@ func (p *Poller) session(ctx context.Context, run *pollRun) (again bool, err err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close(); _ = client.Close() })
 	defer func() {
-		if stop() && !again {
+		if !stop() {
+			return
+		}
+		if !again {
 			conn.Allow(replies.Reply)
 			_ = client.Logout().Wait()
-			_ = client.Close()
 		}
+		_ = conn.Close()
+		_ = client.Close()
 	}()
-	if err := client.Login(c.User, p.password).Wait(); err != nil {
+	switch err := client.Login(c.User, p.password).Wait(); {
+	case err != nil && run.loggedIn:
+		// The password is good: the server has enough of our connections.
+		return false, loginFailed{fmt.Errorf("imap %s: login again: %w", c.Host, err)}
+	case err != nil:
 		return false, loginError(c.Host, err)
 	}
+	run.loggedIn = true
 	mailbox := c.Mailbox
 	if mailbox == "" {
 		mailbox = "INBOX"
@@ -435,19 +454,21 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	conn.Allow(replies.Reply + maxMailHeader)
 	head, err := fetchHead(client, conn, uids)
 	switch {
-	case errors.Is(err, errHeaders), err != nil && conn.Exceeded():
-		return cut(errors.Join(errHeaders, err))
+	case errors.Is(err, errVanished):
+		return false, nil
+	case errors.Is(err, replies.ErrTooLong), err != nil && conn.Exceeded():
+		return cut(err)
 	case err != nil:
 		return true, fmt.Errorf("fetch the header: %w", ofConnection(err))
 	}
-	env := head.envelope
-	from := ""
-	if len(env.From) == 1 {
-		from = env.From[0].Addr()
-	}
+	header, headerErr := readHeader(head.raw)
+	from, single := sender(header)
+	messageID := messageIDOf(header)
 	switch {
-	case from == "" || !Allowed(from, p.Config.AllowedSenders):
-		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: env.MessageID})
+	case headerErr != nil && (from == "" || Allowed(from, p.Config.AllowedSenders)):
+		return refuse(headerErr)
+	case !Allowed(from, p.Config.AllowedSenders):
+		p.rejected(Refusal{Code: RefusedSender, From: from, MessageID: messageID})
 		conn.Allow(replies.Reply)
 		err := ofConnection(p.done(client, uids))
 		return err != nil, err
@@ -455,36 +476,39 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		p.tooLarge("message", head.size)
 		return refuse(fmt.Errorf("message of %d bytes over the %d limit", head.size, limit))
 	}
-	header, err := readHeader(head.raw)
-	if err != nil {
-		return refuse(fmt.Errorf("parse: %w", err))
-	}
 	// Before the body, which may be large, is asked for.
-	if ok, why := p.authenticated(header, from); !ok {
-		p.rejected(Refusal{Code: RefusedAuthentication, Reason: why, From: from, MessageID: env.MessageID})
+	if ok, why := p.authenticated(header, from, single); !ok {
+		p.rejected(Refusal{Code: RefusedAuthentication, Reason: why, From: from, MessageID: messageID})
 		return refuse(nil)
 	}
-	messageID := env.MessageID
-	if id, err := header.MessageID(); err == nil && id != "" {
-		messageID = id
+	mailID := messageID
+	if mailID == "" {
+		mailID = fmt.Sprintf("uid:%d:%d", p.validity, uid)
 	}
 
-	// The files go to the archive as the message comes, never read past the limit: the server's
-	// RFC822.SIZE is its own word. They are handed over once it was read to its end, so that a mail
-	// that does not parse, holds no file or too many delivers none.
-	conn.Allow(limit + limit/8 + replies.Reply) // with what TLS adds
-	files, count, err := p.fetchFiles(ctx, client, conn, uids, limit)
+	// The message is read to its end, its files into nothing, before any goes to the archive: a mail
+	// that does not parse, holds no file, too many, or one that is too large, leaves none there, where
+	// nobody would count it. A small message is held for the second reading, and a large one asked for
+	// twice. Neither is read past the limit: the server's RFC822.SIZE is its own word.
+	read := p.reader(ctx, client, conn, uids, limit)
+	files, count, err := read(archive.Limit(nowhere{}, cmp.Or(p.MaxFile, math.MaxInt64)))
+	if err == nil && count > 0 && count <= maxFilesPerMail {
+		files, count, err = read(p.Archive)
+	}
 	where := "marked as seen"
 	if p.Config.ErrorMailbox != "" {
 		where = "moved to " + p.Config.ErrorMailbox
 	}
 	var large tooLargeFile
 	var broken connectionError
+	var answer *imap.Error
 	switch {
+	case errors.Is(err, errVanished):
+		return false, nil
 	case errors.As(err, &broken) && (errors.Is(err, archive.ErrTooLarge) || conn.Exceeded()):
 		p.tooLarge("message", limit+1)
 		return cut(fmt.Errorf("%w: message over the %d limit", archive.ErrTooLarge, limit))
-	case errors.As(err, &broken):
+	case errors.As(err, &broken), errors.As(err, &answer), errors.Is(err, errNoBody):
 		return true, fmt.Errorf("fetch the message: %w", err)
 	case errors.Is(err, errStore):
 		return true, retry.Later(err)
@@ -493,7 +517,7 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 		p.tooLarge(safeName(large.name), large.size)
 		return refuse(fmt.Errorf("%w; %s", err, where))
 	case err != nil:
-		return refuse(fmt.Errorf("parse: %w; %s", err, where))
+		return refuse(fmt.Errorf("%w; %s", err, where))
 	case count == 0:
 		// Marked as done, a mail without a file would be consumed without a message, an error or a log.
 		return refuse(fmt.Errorf("no file in the mail: no attachment, and no part with a file name or an EDI type; %s", where))
@@ -508,15 +532,15 @@ func (p *Poller) process(ctx context.Context, run *pollRun, client *imapclient.C
 	awake := p.keepAwake(client, conn)
 	defer awake()
 	for _, f := range files {
-		r := Received{Endpoint: p.Endpoint, MessageID: messageID, From: from, Subject: env.Subject,
+		r := Received{Endpoint: p.Endpoint, MessageID: messageID, MailID: mailID, From: from,
 			Filename: safeName(f.name), Ref: f.ref, Size: f.size}
 		if err := p.Deliver(ctx, r); err != nil {
 			if errors.Is(err, ErrRefused) {
 				// The other files of the mail go on; the mail goes to the error mailbox.
-				refused = append(refused, refusedFile{fmt.Errorf("deliver %q: %w", f.name, err)})
+				refused = append(refused, refusedFile{fmt.Errorf("deliver %q: %w", brief(f.name), err)})
 				continue
 			}
-			return stopped(fmt.Errorf("deliver %q: %w", f.name, err))
+			return stopped(fmt.Errorf("deliver %q: %w", brief(f.name), err))
 		}
 		run.got = append(run.got, r)
 	}
@@ -562,44 +586,51 @@ func (p *Poller) keepAwake(client *imapclient.Client, conn *replies.Conn) func()
 
 // head is what is read of a message before its body.
 type head struct {
-	envelope *imap.Envelope
-	size     int64
-	raw      []byte
+	size int64
+	raw  []byte // the header, maxMailHeader+1 bytes of it at most
 }
 
-// fetchHead reads the envelope, the size and the header of a message, errHeaders when the header is
-// over its limit: the connection is then closed, and nothing more of the answer read.
+var (
+	// errVanished means the message is no longer in the mailbox: another client moved it.
+	errVanished = errors.New("the message is no longer there")
+	errNoBody   = errors.New("the server did not give what was asked")
+)
+
+// fetchHead reads the size and the header of a message, as far as its limit: the server cuts a longer
+// one. A server that sends more than it was asked for is cut off (replies.ErrTooLong).
 func fetchHead(client *imapclient.Client, conn net.Conn, uids imap.UIDSet) (head, error) {
 	var h head
-	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true}
-	fetch := client.Fetch(uids, &imap.FetchOptions{Envelope: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}})
-	if msg := fetch.Next(); msg != nil {
-		for item := msg.Next(); item != nil; item = msg.Next() {
-			switch item := item.(type) {
-			case imapclient.FetchItemDataEnvelope:
-				h.envelope = item.Envelope
-			case imapclient.FetchItemDataRFC822Size:
-				h.size = item.Size
-			case imapclient.FetchItemDataBodySection:
-				if item.Literal == nil {
-					continue
-				}
-				if item.Literal.Size() > maxMailHeader {
-					abandon(conn, fetch)
-					return h, errHeaders
-				}
-				h.raw = make([]byte, item.Literal.Size())
-				if _, err := io.ReadFull(item.Literal, h.raw); err != nil {
-					return h, errors.Join(err, fetch.Close())
-				}
+	section := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, Peek: true,
+		Partial: &imap.SectionPartial{Offset: 0, Size: maxMailHeader + 1}}
+	fetch := client.Fetch(uids, &imap.FetchOptions{RFC822Size: true, BodySection: []*imap.FetchItemBodySection{section}})
+	msg := fetch.Next()
+	if msg == nil {
+		return h, cmp.Or(fetch.Close(), errVanished)
+	}
+	for item := msg.Next(); item != nil; item = msg.Next() {
+		switch item := item.(type) {
+		case imapclient.FetchItemDataRFC822Size:
+			h.size = item.Size
+		case imapclient.FetchItemDataBodySection:
+			if item.Literal == nil {
+				continue
+			}
+			if item.Literal.Size() > maxMailHeader+1 {
+				abandon(conn, fetch)
+				return h, fmt.Errorf("%w: a header of %d bytes", replies.ErrTooLong, item.Literal.Size())
+			}
+			h.raw = make([]byte, item.Literal.Size())
+			if _, err := io.ReadFull(item.Literal, h.raw); err != nil {
+				abandon(conn, fetch)
+				return h, err
 			}
 		}
 	}
 	if err := fetch.Close(); err != nil {
 		return h, err
 	}
-	if h.envelope == nil || h.raw == nil {
-		return h, errors.New("the server did not give the envelope and the header")
+	if h.raw == nil {
+		return h, errNoBody
 	}
 	return h, nil
 }
@@ -621,20 +652,46 @@ func (c connectionError) Unwrap() error { return c.err }
 // connection then still works.
 func ofConnection(err error) error {
 	var answer *imap.Error
-	if err == nil || errors.As(err, &answer) {
+	if err == nil || errors.As(err, &answer) || errors.Is(err, errNoBody) || errors.Is(err, errVanished) {
 		return err
 	}
 	return connectionError{err}
 }
 
-// fetchFiles puts the files of a message in the archive as it comes (readMail), and reads it to its end.
-// A message over the limit is read no further, and the connection closed: a connectionError with
-// archive.ErrTooLarge.
-func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit int64) ([]file, int, error) {
+// holdUpTo is the size of the messages held in memory rather than asked for twice.
+const holdUpTo = 1 << 20
+
+// reader returns what reads a message, once or more, into an archive.
+func (p *Poller) reader(ctx context.Context, client *imapclient.Client, conn *replies.Conn, uids imap.UIDSet, limit int64) func(archive.Archive) ([]file, int, error) {
+	var held []byte
+	return func(a archive.Archive) (files []file, count int, err error) {
+		if held != nil {
+			return readMail(ctx, bytes.NewReader(held), a)
+		}
+		conn.Allow(limit + limit/8 + replies.Reply) // with what TLS adds
+		err = fetchBody(client, conn, uids, limit, func(r io.Reader, size int64) error {
+			if size <= holdUpTo {
+				raw := make([]byte, size)
+				if _, err := io.ReadFull(r, raw); err != nil {
+					return err
+				}
+				held, r = raw, bytes.NewReader(raw)
+			}
+			files, count, err = readMail(ctx, r, a)
+			return err
+		})
+		return files, count, err
+	}
+}
+
+// fetchBody asks for a whole message and gives it to read as it comes, with its size, then reads what is
+// left of it. Its error is that of read, or a connectionError; or the server's answer. A message over
+// the limit is read no further, and the connection closed: a connectionError with archive.ErrTooLarge.
+func fetchBody(client *imapclient.Client, conn net.Conn, uids imap.UIDSet, limit int64, read func(r io.Reader, size int64) error) error {
 	fetch := client.Fetch(uids, &imap.FetchOptions{BodySection: []*imap.FetchItemBodySection{{Peek: true}}})
 	msg := fetch.Next()
 	if msg == nil {
-		return nil, 0, connectionError{errors.Join(errors.New("no message"), fetch.Close())}
+		return ofConnection(cmp.Or(fetch.Close(), errVanished))
 	}
 	var literal imap.LiteralReader
 	for item := msg.Next(); item != nil; item = msg.Next() {
@@ -645,24 +702,24 @@ func (p *Poller) fetchFiles(ctx context.Context, client *imapclient.Client, conn
 	}
 	switch {
 	case literal == nil:
-		return nil, 0, connectionError{errors.Join(errors.New("no body"), fetch.Close())}
+		return ofConnection(cmp.Or(fetch.Close(), errNoBody))
 	case literal.Size() > limit:
 		abandon(conn, fetch)
-		return nil, 0, connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
+		return connectionError{fmt.Errorf("%w: message of %d bytes over the %d limit", archive.ErrTooLarge, literal.Size(), limit)}
 	}
 	source := &failing{r: archive.AtMost(literal, limit)}
-	files, count, err := readMail(ctx, source, p.Archive)
+	err := read(source, literal.Size())
 	if source.err == nil {
 		_, _ = io.Copy(io.Discard, source) // what the parsers did not need
 	}
 	if source.err != nil {
 		abandon(conn, fetch)
-		return nil, 0, connectionError{source.err}
+		return connectionError{source.err}
 	}
 	if closeErr := fetch.Close(); closeErr != nil {
-		return nil, 0, connectionError{closeErr}
+		return ofConnection(closeErr)
 	}
-	return files, count, err
+	return err
 }
 
 // refusedFile is a file Deliver refused for good. It does not unwrap: its permanence stays the
@@ -676,12 +733,13 @@ func (r refusedFile) Error() string { return r.err.Error() }
 func (r refusedFile) Code() string { return "FILE_REFUSED" }
 
 // authenticated reports whether the sender of a mail is checked, and why not.
-func (p *Poller) authenticated(h mail.Header, from string) (bool, string) {
+func (p *Poller) authenticated(h mail.Header, from string, single bool) (bool, string) {
 	mode := p.Config.Authentication()
 	switch {
 	case mode == AuthNone:
 		return true, ""
-	case !singleFrom(h, from):
+	case !single:
+		// The server's verdict and the allow-list could be about different ones.
 		return false, ReasonSeveralSenders
 	}
 	return Authenticated(fieldsOf(h), domainOf(from), p.Config.AuthServID, mode)
@@ -708,15 +766,51 @@ func (p *Poller) tooLarge(what string, size int64) {
 	}
 }
 
-// singleFrom reports whether a mail has one From header, of one address, the one the IMAP
-// server read: the receiving server's verdict is about that header and the allow-list about
-// that address, so they must be the same.
-func singleFrom(h mail.Header, from string) bool {
-	if len(h.Values("From")) != 1 {
-		return false
+// names reads the names of addresses whatever their charset: only the addresses are looked at.
+var names = &mime.WordDecoder{CharsetReader: func(_ string, r io.Reader) (io.Reader, error) { return r, nil }}
+
+// maxAddress and maxMessageID bound what is kept of a header (RFC 5321, section 4.5.3.1, and the longest
+// line of RFC 5322).
+const (
+	maxAddress   = 320
+	maxMessageID = 998
+)
+
+// sender is the address a mail says it is from, or nothing; single is false when the mail has not
+// exactly one From header with one address, and the first is given.
+func sender(h mail.Header) (address string, single bool) {
+	values := h.Values("From")
+	if len(values) == 0 {
+		return "", false
 	}
-	list, err := h.AddressList("From")
-	return err == nil && len(list) == 1 && strings.EqualFold(list[0].Address, from)
+	list, err := (&netmail.AddressParser{WordDecoder: names}).ParseList(values[0])
+	if err != nil {
+		// A name that should be in quotes (Orders, North <orders@partner.example>), or in no charset: the
+		// address is still the only one there.
+		v := strings.TrimSpace(values[0])
+		start := strings.IndexByte(v, '<')
+		if start < 0 || strings.Count(v, "<") != 1 || strings.Index(v, ">") != len(v)-1 || strings.Count(v, "@") != 1 {
+			return "", false
+		}
+		list = []*netmail.Address{{Address: strings.TrimSpace(v[start+1 : len(v)-1])}}
+	}
+	if len(list) == 0 || len(list[0].Address) > maxAddress {
+		return "", false
+	}
+	return list[0].Address, len(values) == 1 && len(list) == 1
+}
+
+// messageIDOf is the Message-ID of a mail, without its brackets, or nothing when it has none that can be
+// kept.
+func messageIDOf(h mail.Header) string {
+	id, err := h.MessageID()
+	if err != nil || id == "" {
+		id = strings.Trim(strings.TrimSpace(h.Get("Message-Id")), "<>")
+	}
+	if len(id) > maxMessageID {
+		return ""
+	}
+	return id
 }
 
 // failed moves a message Libredi cannot take to the error mailbox, where a person sees it,
@@ -741,23 +835,42 @@ func (p *Poller) done(client *imapclient.Client, uids imap.UIDSet) error {
 	return p.markSeen(client, uids)
 }
 
-// safeName keeps the last path element of an attachment name, decoded, without control
-// characters: senders choose it, and it may end up as a file name.
+// maxName is the longest file name kept, in bytes: what file systems take.
+const maxName = 255
+
+// safeName keeps the last path element of an attachment name, decoded, without the characters that are
+// not seen (controls, direction marks, line separators), and as long as a file name may be, with its
+// extension: senders choose it, and it may end up as a file name.
 func safeName(name string) string {
 	if decoded, err := new(mime.WordDecoder).DecodeHeader(name); err == nil {
 		name = decoded
 	}
-	name = path.Base(strings.ReplaceAll(name, `\`, "/"))
+	name = path.Base(strings.ReplaceAll(strings.ToValidUTF8(name, "_"), `\`, "/"))
 	name = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return -1
 		}
 		return r
 	}, name)
+	if len(name) > maxName {
+		ext := path.Ext(name)
+		if len(ext) > 32 {
+			ext = ""
+		}
+		name = strings.ToValidUTF8(name[:maxName-len(ext)], "") + ext
+	}
 	if name == "." || name == "/" || name == ".." {
 		return ""
 	}
 	return name
+}
+
+// brief is a text of the sender as an error may quote it.
+func brief(s string) string {
+	if kept := []rune(s); len(kept) > 200 {
+		return string(kept[:200]) + "…"
+	}
+	return s
 }
 
 // Run polls every interval until ctx is done. Polls skipped because another replica holds

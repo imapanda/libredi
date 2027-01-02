@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
+	gomail "github.com/emersion/go-message/mail"
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/config"
@@ -107,7 +109,6 @@ func TestReadMailBoundsTheHeaders(t *testing.T) {
 		"fields of a part":           io.MultiReader(strings.NewReader(top+"\r\n--b\r\n"), repeated("a:b\r\n", mib), strings.NewReader(end)),
 		"one field of a part":        io.MultiReader(strings.NewReader(top+"\r\n--b\r\na: "), repeated("b", 4*mib), strings.NewReader(end)),
 		"one folded field":           io.MultiReader(strings.NewReader(top+"\r\n--b\r\na: "), repeated("\r\n b", mib), strings.NewReader(end)),
-		"many parts":                 io.MultiReader(strings.NewReader(top+"\r\n"), repeated("--b\r\nX-A: b\r\n\r\n\r\n", mib), strings.NewReader("--b"+end)),
 		"many parts, long headers":   io.MultiReader(strings.NewReader(top+"\r\n"), repeated("--b\r\nX-A: "+strings.Repeat("b", 9000)+"\r\n\r\n\r\n", 500), strings.NewReader("--b"+end)),
 		"what precedes the parts":    io.MultiReader(strings.NewReader(top+"\r\n"), repeated("text\r\n", mib), strings.NewReader("--b"+end)),
 		"fields of a part, no end":   io.MultiReader(strings.NewReader(top+"\r\n--b\r\n"), repeated("a:b\r\n", mib)),
@@ -152,6 +153,9 @@ func TestReadMailOfOddMails(t *testing.T) {
 		{"base64 in lines with spaces", part(edi+"\r\nContent-Transfer-Encoding: BASE64", " VU5I\r\n\tVU5I"), []string{"UNHUNH"}, ""},
 		{"quoted-printable", part(edi+"\r\nContent-Transfer-Encoding: quoted-printable", "UNH=2B1=\r\n+ORDERS=E9"), []string{"UNH+1+ORDERS\xe9"}, ""},
 		{"a charset nobody knows", part("Content-Type: text/plain; charset=x-none; name=o.txt", "UNH\xff"), []string{"UNH\xff"}, ""},
+		{"an encoding nobody knows, hidden by a charset", part("Content-Type: text/plain; charset=iso-8859-1; name=o.edi\r\nContent-Transfer-Encoding: base64; x", "VU5I"), nil, "unknown transfer encoding"},
+		{"many empty parts", strings.Repeat("--b\r\n\r\n", maxParts+1), nil, "more than 1000 parts"},
+		{"a file said to be a signature", part("Content-Type: application/pkcs7-signature; name=orders.edi", "UNH"), []string{"UNH"}, ""},
 		{"an encoding nobody knows", part(edi+"\r\nContent-Transfer-Encoding: x-uuencode", "begin"), nil, "unknown transfer encoding"},
 		{"a multipart in a multipart", part("Content-Type: multipart/alternative; boundary=c", "--c\r\nContent-Type: text/plain\r\n\r\nhello\r\n--c\r\n"+edi+"\r\n\r\nUNH1\r\n--c--\r\nafter") +
 			part(edi, "UNH2"), []string{"UNH1", "UNH2"}, ""},
@@ -212,7 +216,11 @@ func FuzzReadMail(f *testing.F) {
 		}
 		if h, err := readHeader(mail); err == nil {
 			_, _ = h.MessageID()
-			_ = singleFrom(h, "a@partner.test")
+			from, _ := sender(h)
+			_ = Allowed(from, []string{"@partner.test"})
+			if name := safeName(from + messageIDOf(h)); len(name) > maxName {
+				t.Fatalf("a name of %d bytes", len(name))
+			}
 			_, _ = Authenticated(fieldsOf(h), "partner.test", testMX, AuthDKIM)
 		}
 	})
@@ -369,11 +377,12 @@ func TestIMAPPollDoesNotHoldALargeMail(t *testing.T) {
 func TestIMAPPollKeepsItsConnectionDuringASlowHandOver(t *testing.T) {
 	s := &mailServer{}
 	p := s.poller(t, sequence(2)...)
-	p.Config.Timeout = config.Duration(600 * time.Millisecond)
+	p.Config.Timeout = config.Duration(2 * time.Second)
 	offered := map[string]int{}
 	p.Deliver = func(_ context.Context, r Received) error {
-		offered[r.Filename]++
-		time.Sleep(1500 * time.Millisecond)
+		if offered[r.Filename]++; r.Filename == "1.edi" {
+			time.Sleep(3 * time.Second)
+		}
 		return nil
 	}
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 2 {
@@ -572,10 +581,244 @@ func TestIMAPPollOfAMailboxMadeAnew(t *testing.T) {
 	}
 }
 
+const orderHeader = "Authentication-Results: mx.libredi.test; dmarc=pass header.from=partner.test\r\nFrom: orders@partner.test\r\nContent-Type: application/edifact\r\n\r\n"
+
+// scripted is an IMAP server that answers each command as a test says, by its connection, from 1, and
+// its text; an empty answer closes the connection. It completes every answer but one with a tag.
+func scripted(t *testing.T, answer func(connection int, command string) string) *Poller {
+	t.Helper()
+	ln, port := listen(t, nil)
+	go func() {
+		for n := 1; ; n++ {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.WriteString(conn, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
+				for lines := bufio.NewScanner(conn); lines.Scan(); {
+					tag, command, _ := strings.Cut(lines.Text(), " ")
+					reply := answer(n, command)
+					if reply == "" {
+						return
+					}
+					if no, ok := strings.CutPrefix(reply, "NO "); ok {
+						_, _ = io.WriteString(conn, tag+" NO "+no+"\r\n")
+						continue
+					}
+					_, _ = io.WriteString(conn, strings.TrimPrefix(reply, "OK")+tag+" OK done\r\n")
+				}
+			}()
+		}
+	}()
+	return pollerOf(port)
+}
+
+// usual is what an IMAP server answers to the commands around the messages.
+func usual(command, unseen string) string {
+	switch {
+	case strings.HasPrefix(command, "CAPABILITY"):
+		return "* CAPABILITY IMAP4rev1 MOVE\r\n"
+	case strings.HasPrefix(command, "SELECT"):
+		return "* 2 EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n"
+	case strings.HasPrefix(command, "UID SEARCH"):
+		return "* SEARCH " + unseen + "\r\n"
+	}
+	return "OK"
+}
+
+// A message that went since the search, or that the server cannot give, costs no connection, and the
+// first not even an error.
+func TestIMAPPollOfMessagesTheServerDoesNotGive(t *testing.T) {
+	var connections atomic.Int64
+	p := scripted(t, func(n int, command string) string {
+		connections.Store(int64(n))
+		if strings.HasPrefix(command, "UID FETCH 2 ") {
+			return "NO [SERVERBUG] the message cannot be read"
+		}
+		return usual(command, "1 2")
+	})
+	got, err := p.PollOnce(t.Context())
+	if len(got) != 0 || err == nil || !strings.Contains(err.Error(), "message 2: fetch the header") || strings.Contains(err.Error(), "message 1:") {
+		t.Fatalf("got %+v, %v; want the error of message 2 only", got, err)
+	}
+	if n := connections.Load(); n != 1 || len(p.failures) != 1 {
+		t.Fatalf("%d connections, remembered %v; want one of each", n, p.failures)
+	}
+}
+
+// A login refused on a connection opened again, when the server took the password a moment before, says
+// nothing of the password: the poller does not stop for good.
+func TestIMAPPollSurvivesALoginRefusedOnAnotherConnection(t *testing.T) {
+	p := scripted(t, func(n int, command string) string {
+		switch {
+		case strings.HasPrefix(command, "LOGIN") && n > 1:
+			return "NO too many connections"
+		case strings.HasPrefix(command, "UID FETCH"):
+			return "" // drops
+		}
+		return usual(command, "1 2")
+	})
+	_, err := p.PollOnce(t.Context())
+	var failed loginFailed
+	if !errors.As(err, &failed) || retry.IsPermanent(err) {
+		t.Fatalf("got %v (permanent: %v), want a login to try again", err, retry.IsPermanent(err))
+	}
+	first := scripted(t, func(int, string) string { return "NO wrong password" })
+	if _, err := first.PollOnce(t.Context()); !retry.IsPermanent(err) {
+		t.Fatalf("a password refused at once: %v, want it for good", err)
+	}
+}
+
+// Nothing of a mail that is refused is left in the archive, which would keep it for ever, out of any
+// quota: whatever its first files are, it is read to its end before any is stored.
+func TestIMAPPollLeavesNothingOfARefusedMailInTheArchive(t *testing.T) {
+	file := func(headers, body string) string {
+		return "Content-Type: application/edifact; name=o.edi\n" + headers + "\n" + body
+	}
+	mail := func(id string, parts ...string) []byte {
+		headers, body := multipartMixed(parts...)
+		return mime822("orders@partner.test", id+"@partner.test", headers, body)
+	}
+	many := make([]string, maxFilesPerMail+1)
+	for i := range many {
+		many[i] = file("", fmt.Sprintf("UNH+%d", i))
+	}
+	good, large := file("", "UNH+1"), file("", strings.Repeat("x", 3<<20))
+	short := mail("4", good)
+	s := &mailServer{}
+	p := s.poller(t, mail("1", good, file("Content-Transfer-Encoding: base64\n", "*")), mail("2", many...),
+		mail("3", good, file("", strings.Repeat("x", 2000))), short[:len(short)-20])
+	a := &archive.Memory{}
+	p.Archive, p.MaxFile = archive.Limit(a, 1000), 1000
+	var tooLarge []string
+	p.TooLarge = func(what string, _ int64) { tooLarge = append(tooLarge, what) }
+	p.Deliver = func(context.Context, Received) error { t.Error("handed over"); return nil }
+	_, err := p.PollOnce(t.Context())
+	if n := mailboxCount(t, s.user, "Errors"); err == nil || n != 4 || len(tooLarge) != 1 {
+		t.Fatalf("%v; %d messages in Errors, want 4; %v too large, want one file", err, n, tooLarge)
+	}
+	// And a message too large to be held, which goes wrong at its end.
+	p.Archive, p.MaxFile = archive.Limit(a, 4<<20), 4<<20
+	s.add(t, mail("5", large, file("Content-Transfer-Encoding: base64\n", "*")))
+	if _, err := p.PollOnce(t.Context()); err == nil || mailboxCount(t, s.user, "Errors") != 5 {
+		t.Fatalf("a large message: %v", err)
+	}
+	if n := a.Len(); n != 0 {
+		t.Fatalf("%d files in the archive, want none", n)
+	}
+	// A large mail that is good is asked for twice, and its files are all there.
+	p.Deliver = func(context.Context, Received) error { return nil }
+	s.add(t, mail("6", good, large))
+	commands := s.commands.Load()
+	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 2 || got[1].Size != 3<<20 || a.Len() != 2 {
+		t.Fatalf("%d files, %v, %d in the archive", len(got), err, a.Len())
+	}
+	if n := s.commands.Load() - commands; n > 4+10 {
+		t.Fatalf("%d commands", n)
+	}
+}
+
+// Anyone can send mails with headers without end: they cost no connection, and the mails behind them no
+// poll.
+func TestIMAPPollOfHeadersWithoutEnd(t *testing.T) {
+	var connections atomic.Int64
+	s := &mailServer{}
+	s.onWrite(func(n int, _ []byte) bool { connections.Store(int64(n)); return true })
+	var mails [][]byte
+	for i := range 2 * maxReconnects {
+		mails = append(mails, mailWith("X-A: "+strings.Repeat("a", maxMailHeader+i)+"\n", "anyone@evil.test", fmt.Sprint(i), "Content-Type: text/plain", "x"))
+	}
+	got, err := s.poller(t, append(mails, order(1))...).PollOnce(t.Context())
+	if len(got) != 1 || err == nil || !strings.Contains(err.Error(), errHeaders.Error()) {
+		t.Fatalf("%d files, %v", len(got), err)
+	}
+	if n := connections.Load(); n != 1 {
+		t.Fatalf("%d connections, want one", n)
+	}
+	if n := mailboxCount(t, s.user, "Errors"); n != uint32(len(mails)) {
+		t.Fatalf("%d messages in Errors, want %d", n, len(mails))
+	}
+}
+
+// A header that does not parse sends its mail to the error mailbox, unless what it says before that is
+// from someone else; and the error quotes little of it.
+func TestIMAPPollOfAHeaderThatDoesNotParse(t *testing.T) {
+	line := "no field " + strings.Repeat("b", 9000) + "\r\n"
+	for header, moved := range map[string]bool{line + "From: orders@partner.test\r\n\r\n": true,
+		"From: orders@partner.test\r\n" + line + "\r\n": true, "From: anyone@evil.test\r\n" + line + "\r\n": false} {
+		var moves, stores atomic.Int64
+		p := scripted(t, func(_ int, command string) string {
+			switch {
+			case strings.HasPrefix(command, "UID FETCH"):
+				return fmt.Sprintf("* 1 FETCH (UID 1 RFC822.SIZE 100 BODY[HEADER]<0> {%d}\r\n%s)\r\n", len(header), header)
+			case strings.HasPrefix(command, "UID MOVE"):
+				moves.Add(1)
+			case strings.HasPrefix(command, "UID STORE"):
+				stores.Add(1)
+			}
+			return usual(command, "1")
+		})
+		_, err := p.PollOnce(t.Context())
+		if moved && (moves.Load() != 1 || err == nil || !strings.Contains(err.Error(), "does not parse") || len(err.Error()) > 500) ||
+			!moved && (stores.Load() != 1 || moves.Load() != 0 || err != nil) {
+			t.Errorf("%.40q: moved %d times, flagged %d, %.600v", header, moves.Load(), stores.Load(), err)
+		}
+	}
+}
+
+func TestSender(t *testing.T) {
+	const a = "orders@partner.test"
+	for _, c := range []struct {
+		from   []string
+		want   string
+		single bool
+	}{
+		{[]string{a}, a, true},
+		{[]string{"Orders <" + a + ">"}, a, true},
+		{[]string{"=?windows-1252?Q?Soci=E9t=E9?= <" + a + ">"}, a, true},
+		{[]string{"=?x-none?B?////?=\r\n\t<" + a + ">"}, a, true},
+		{[]string{"Orders, North <" + a + ">"}, a, true},
+		{[]string{"Soci\xe9t\xe9 <" + a + ">"}, a, true},
+		{[]string{`"other@evil.test" <` + a + ">"}, a, true},
+		{[]string{a + ", other@evil.test"}, a, false},
+		{[]string{a, "other@evil.test"}, a, false},
+		{[]string{"other@evil.test, North <" + a + ">"}, "other@evil.test", false},
+		{[]string{"Orders, <" + a + "> <other>"}, "", false},
+		{[]string{"Orders, <" + a + "> (x)"}, "", false},
+		{[]string{"<" + strings.Repeat("a", 400) + "@partner.test>"}, "", false},
+		{[]string{""}, "", false},
+		{nil, "", false},
+	} {
+		var h gomail.Header
+		for _, v := range slices.Backward(c.from) {
+			h.AddRaw([]byte("From: " + v + "\r\n"))
+		}
+		if got, single := sender(h); got != c.want || single != c.single {
+			t.Errorf("%q: %q, %v; want %q, %v", c.from, got, single, c.want, c.single)
+		}
+	}
+}
+
+func TestSafeName(t *testing.T) {
+	for name, want := range map[string]string{
+		"orders.edi": "orders.edi", `C:\out\orders.edi`: "orders.edi", "../../etc/passwd": "passwd", "..": "", "/": "", "": "",
+		"=?utf-8?Q?commande_=C3=A9t=C3=A9.edi?=": "commande \u00e9t\u00e9.edi", "a\r\nb\x00\u0085.edi": "ab.edi",
+		"orders\u202eide.exe": "orderside.exe", "a\u2028b\ufeff.edi": "ab.edi", "a\xffb.edi": "a_b.edi",
+		strings.Repeat("\u00e9", 300) + ".edi": strings.Repeat("\u00e9", 125) + ".edi",
+		strings.Repeat("a", 300):               strings.Repeat("a", 255),
+	} {
+		if got := safeName(name); got != want {
+			t.Errorf("%q: %q, want %q", name, got, want)
+		}
+	}
+}
+
 // A server that answers without end is cut, having made the client hold a little: on a mail, which
 // then goes to the error mailbox without being asked for again, and on a search.
 func TestIMAPPollBoundsTheAnswersOfTheServer(t *testing.T) {
-	for _, endless := range []string{"SEARCH", "ENVELOPE", "HEADER", "BODY"} {
+	for _, endless := range []string{"SEARCH", "HEADER", "BODY"} {
 		t.Run(endless, func(t *testing.T) {
 			ln, port := listen(t, nil)
 			var moved atomic.Int64
@@ -606,16 +849,11 @@ func TestIMAPPollBoundsTheAnswersOfTheServer(t *testing.T) {
 								}
 							case strings.HasPrefix(command, "UID MOVE"):
 								moved.Add(1)
-							case strings.HasPrefix(command, "UID FETCH") && strings.Contains(command, "ENVELOPE"):
-								const size, envelope = "* 1 FETCH (UID 1 RFC822.SIZE 100 ", `ENVELOPE (NIL "s" (("" NIL "orders" "partner.test")) NIL NIL NIL NIL NIL NIL "<1@partner.test>") `
-								header := "Authentication-Results: " + dmarcPass("orders@partner.test") + "\r\nFrom: orders@partner.test\r\nContent-Type: application/edifact\r\n\r\n"
-								switch endless {
-								case "ENVELOPE":
-									flood(size + "ENVELOPE (NIL {2000000000}\r\n")
-								case "HEADER":
-									flood(size + envelope + "BODY[HEADER] {2000000000}\r\n")
-								default:
-									_, _ = fmt.Fprintf(conn, "%s%sBODY[HEADER] {%d}\r\n%s)\r\n", size, envelope, len(header), header)
+							case strings.HasPrefix(command, "UID FETCH") && strings.Contains(command, "HEADER"):
+								if endless == "HEADER" {
+									flood("* 1 FETCH (UID 1 RFC822.SIZE 100 BODY[HEADER]<0> {2000000000}\r\n")
+								} else {
+									_, _ = fmt.Fprintf(conn, "* 1 FETCH (UID 1 RFC822.SIZE 100 BODY[HEADER]<0> {%d}\r\n%s)\r\n", len(orderHeader), orderHeader)
 								}
 							case strings.HasPrefix(command, "UID FETCH"):
 								flood("* 1 FETCH (UID 1 BODY[] {2000000000}\r\n")
