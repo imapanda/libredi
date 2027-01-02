@@ -498,11 +498,14 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     expect(claim?.metadata.annotations?.["helm.sh/resource-policy"]).toBe("keep");
   });
 
-  it("gives the translator one process of its pool per CPU of its limit", () => {
-    expect(
-      env("minimal", "translator").find((v) => v.name === "TRANSLATOR_POOL_SIZE")?.valueFrom
-        ?.resourceFieldRef?.resource,
-    ).toBe("limits.cpu");
+  it("sends documents only to a translator that can map them, and restarts none for its archive", () => {
+    // docs/translator.md: /readyz looks at the archive and the workers, /healthz at the process.
+    const translator = workloads(objects("minimal")).find((w) => w.component === "translator")?.pod
+      .containers[0];
+    expect(translator?.readinessProbe?.httpGet.path).toBe("/readyz");
+    expect(translator?.livenessProbe?.httpGet.path).toBe("/healthz");
+    // It makes its own pool from the limits of the container, CPU and memory.
+    expect(translator?.env?.map((v) => v.name)).not.toContain("TRANSLATOR_POOL_SIZE");
   });
 
   it("tells the garbage collector of the connectors a limit under that of the container", () => {

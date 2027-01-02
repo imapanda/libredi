@@ -443,7 +443,9 @@
               "TRANSLATOR_MEMORY_MB",
               "TRANSLATOR_IDLE_MS",
               "TRANSLATOR_MAX_IN_FLIGHT",
-              "TRANSLATOR_MAX_INPUT_BYTES"
+              "TRANSLATOR_MAX_INPUT_BYTES",
+              "TRANSLATOR_ARCHIVE_TIMEOUT_MS",
+              "TRANSLATOR_MAX_WAIT_MS"
             ]
           },
           "additionalProperties": {

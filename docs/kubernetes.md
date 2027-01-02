@@ -93,7 +93,9 @@ of its own, from your provider or an operator such as CloudNativePG. Libredi ask
    again, then `kubectl rollout restart deployment`: a pod reads its variables once.
 
 3. **The images**, by digest. A tag can move; a digest is what was signed
-   ([verifying an image](ci-cd.md#verifying-an-image)). The chart refuses anything else:
+   ([verifying an image](ci-cd.md#verifying-an-image)). The chart refuses anything else. Take the
+   chart and the images of one version: the chart of `main` goes with the images of `edge`, and not
+   with those of 1.0.0-rc.1, which came before it.
 
    ```bash
    infra/helm/image-digests.sh 1.0.0 > images.yaml
