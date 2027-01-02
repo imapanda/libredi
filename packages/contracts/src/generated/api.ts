@@ -51,7 +51,9 @@ export type AuditAction =
  * How the action came: the console or the MCP server (which say so in a `Libredi-Client`
  * header, `console` or `mcp`), or the api called directly. Informative: the token is what
  * proves who. The api records every call marked `mcp`, under its token, and allows a token
- * 300 of them a minute (429 beyond).
+ * 300 of them a minute (429 beyond). One that is not a read and acts on a production
+ * environment (named, or changed besides, as by a promotion) is refused (403), whatever its
+ * role: a person changes production (ADR 8).
  *
  */
 export type AuditVia = "api" | "console" | "mcp";
@@ -275,7 +277,8 @@ export type AlertChannelInput =
        */
       endpoint: string;
     };
-export type AlertIncidentKind = "failed" | "stuck" | "missing-acknowledgement";
+export type AlertIncidentKind =
+  "failed" | "stuck" | "missing-acknowledgement" | "acknowledgement-not-delivered";
 
 export interface Components {
   schemas: {
@@ -1443,6 +1446,12 @@ export interface MappingRunResult {
     code: string;
     field: string | null;
     message: string;
+    /**
+     * The limit that the run reached, when that is why it stopped: `timeoutMs`,
+     * `maxDepth`, `maxValueSize` and the others of packages/mapping/README.md.
+     *
+     */
+    limit?: string;
   } | null;
   durationMs: number;
 }
@@ -1605,11 +1614,13 @@ export interface AlertIncident {
    */
   state: string;
   /**
-   * When the message entered its state.
+   * When the message entered its state; for `acknowledgement-not-delivered`, when the delivery
+   * of its acknowledgement was given up.
+   *
    */
   since: string;
   /**
-   * Why the message failed, when it did.
+   * Why the message failed, or why its acknowledgement was not delivered.
    */
   error: {
     code: string;

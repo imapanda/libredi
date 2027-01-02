@@ -1,3 +1,4 @@
+export { Claims } from "./claims.ts";
 export {
   InvalidJobError,
   isMessageJob,
@@ -18,6 +19,7 @@ export {
   JobTimeoutError,
   JobTooLongError,
   LONGEST_DEFERRAL_SECONDS,
+  MAX_TIMEOUTS,
   Outage,
   type Outcome,
   type OutcomeError,

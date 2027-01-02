@@ -85,7 +85,7 @@ describe("a worker on a database that fails", () => {
   });
 
   it("stops when the database accepts its connections and then answers nothing", async () => {
-    database.behaviour = (text) => (text.includes("pgmq.read") ? "hang" : "answer");
+    database.behaviour = (text) => (text.includes("SKIP LOCKED") ? "hang" : "answer");
     let stopped = 0;
     const started = performance.now();
     await start({ LIBREDI_WORKER_NOTIFY: "off" }, () => stopped++, 50);
@@ -103,7 +103,7 @@ describe("a worker on a database that fails", () => {
     // Every read says that the queue is empty: the consumers wait for the next poll.
     let stopped = 0;
     const worker = await start({ LIBREDI_WORKER_NOTIFY: "off" }, () => stopped++);
-    await until(() => database.statements.some((text) => text.includes("pgmq.read")));
+    await until(() => database.statements.some((text) => text.includes("SKIP LOCKED")));
     expect(stopped).toBe(0);
     database.endAll();
     await until(() => stopped > 0);

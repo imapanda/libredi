@@ -1,6 +1,7 @@
 #!/bin/sh
-# Checks the invoices that packages/einvoice writes (UBL 2.1 and CII D16B, for each fixture and the
-# canonical example), in a JDK image pinned by digest, without network:
+# Checks the invoices that packages/einvoice writes (UBL 2.1 and CII D16B, for each fixture, the
+# canonical example and the INVOIC fixtures of the reference flows with an e-invoice format), in a JDK
+# image pinned by digest, without network:
 #
 # 1. against their XML Schemas: UBL 2.1 from OASIS, and CII D16B as published with the EN 16931
 #    artefacts, with the validator of the JDK (packages/einvoice/scripts/XsdCheck.java);
@@ -63,6 +64,9 @@ unzip -q -o -j "$cache/en16931-ubl-$artefacts.zip" xslt/EN16931-UBL-validation.x
 unzip -q -o -j "$cache/en16931-cii-$artefacts.zip" xslt/EN16931-CII-validation.xslt -d "$work"
 
 node packages/einvoice/scripts/write-examples.ts "$work/out"
+node packages/cli/scripts/write-einvoices.ts "$work/out"
+# Invoices that break one rule each: the official rules must refuse them for the same one.
+node packages/einvoice/scripts/write-broken.ts "$work/out"
 
 java() {
   docker run --rm --network none --user "$(id -u):$(id -g)" --entrypoint java \
@@ -71,8 +75,9 @@ java() {
 }
 
 echo "XML Schemas:"
-invoices=$(find "$work/out/ubl" -name '*.xml' ! -name 'credit-note*' | sort)
-credit_notes=$(find "$work/out/ubl" -name 'credit-note*.xml' | sort)
+# A credit note is another document in UBL, with its own schema.
+invoices=$(grep -L '<CreditNote ' "$work/out/ubl"/*.xml | sort) || true
+credit_notes=$(grep -l '<CreditNote ' "$work/out/ubl"/*.xml | sort) || true
 # shellcheck disable=SC2086 # one argument per file
 java /scripts/XsdCheck.java "$work/ubl-xsd/xsd/maindoc/UBL-Invoice-2.1.xsd" $invoices
 # shellcheck disable=SC2086
@@ -80,11 +85,17 @@ java /scripts/XsdCheck.java "$work/ubl-xsd/xsd/maindoc/UBL-CreditNote-2.1.xsd" $
 # shellcheck disable=SC2046,SC2086
 java /scripts/XsdCheck.java "$cache/CrossIndustryInvoice_100pD16B.xsd" $(find "$work/out/cii" -name '*.xml' | sort)
 
-for syntax in ubl cii; do
-  upper=$(echo "$syntax" | tr '[:lower:]' '[:upper:]')
+# Every file of a syntax in one run, so that the rules are compiled once: Saxon writes the report of
+# <name>.xml as <name>.xml in the other folder.
+for syntax in ubl cii broken-ubl broken-cii; do
+  upper=$(echo "${syntax#broken-}" | tr '[:lower:]' '[:upper:]')
+  mkdir "$work/reports-$syntax"
+  java -cp "$cache/Saxon-HE-12.9.jar:$cache/xmlresolver-5.3.3.jar:$cache/xmlresolver-5.3.3-data.jar" \
+    net.sf.saxon.Transform -s:"$work/out/$syntax" -xsl:"$work/EN16931-$upper-validation.xslt" -o:"$work/reports-$syntax"
   for file in "$work/out/$syntax"/*.xml; do
-    java -cp "$cache/Saxon-HE-12.9.jar:$cache/xmlresolver-5.3.3.jar:$cache/xmlresolver-5.3.3-data.jar" \
-      net.sf.saxon.Transform -s:"$file" -xsl:"$work/EN16931-$upper-validation.xslt" -o:"${file%.xml}.svrl"
+    name=$(basename "$file" .xml)
+    # A file without its report was not checked.
+    mv "$work/reports-$syntax/$name.xml" "$work/out/$syntax/$name.svrl"
   done
 done
 

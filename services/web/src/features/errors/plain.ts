@@ -19,12 +19,14 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
   en: {
     PROCESSING_STOPPED: "Processing stopped: the worker gave up after its retries",
     ERP_FILE_NOT_WRITTEN: "The ERP file cannot be written from this message",
+    EINVOICE_NOT_WRITTEN:
+      "The electronic invoice is not written: data is missing, or amounts do not add up",
     ERP_FILE_INVALID: "The ERP file cannot be read",
     ERP_FILE_EMPTY: "The ERP file holds no document",
     UNEXPECTED_MESSAGE: "The message is not of the type the flow reads",
     DELIVERY_FAILED: "The delivery failed",
     CONTRL_REJECTED: "The partner refused the interchange (CONTRL)",
-    CONTRL_NOT_MATCHED: "An acknowledgement that matches nothing sent",
+    CONTRL_NOT_MATCHED: "An acknowledgement that does not apply to what was sent",
     NOT_A_CONTRL: "Not an acknowledgement (CONTRL)",
     EDIFACT_NOT_WRITTEN: "The EDIFACT file cannot be written",
     DOCUMENT_NOT_EDIFACT: "The mapping gives what cannot be an EDIFACT message",
@@ -37,6 +39,8 @@ const WORKER_TITLES: Record<Language, Readonly<Record<string, string>>> = {
     CONTRL_SENDER_AMBIGUOUS:
       "The sender of the acknowledgement (CONTRL) could be more than one partner",
     INTERCHANGE_RECEIVED_ALREADY: "Some interchanges of the file were received already",
+    TOO_MANY_INTERCHANGES:
+      "The file holds too many interchanges to answer (CONTRL): ask the partner to split it",
     TOO_MANY_MESSAGES: "The file holds too many messages: ask the partner to split it",
     ARCHIVE_FILE_MISSING: "A file of the message is missing from the archive: restore it",
     ARCHIVE_FILE_DAMAGED: "A file of the message is damaged in the archive: restore it",
@@ -79,6 +83,7 @@ export function isFileProblem(code: string): boolean {
     isIssue(code) ||
     code === "INVALID" ||
     code === "TOO_MANY_MESSAGES" ||
+    code === "TOO_MANY_INTERCHANGES" ||
     code === "TOO_MANY_SENDERS" ||
     code === "CONTRL_MIXED" ||
     code === "CONTRL_NOT_UNDERSTOOD"
