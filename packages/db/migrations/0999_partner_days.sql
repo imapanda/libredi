@@ -9,11 +9,14 @@
 --
 -- A trigger keeps the row, so that it is right whoever records a message: the api, one of the
 -- version before during a rolling upgrade, or a person in SQL. The index of 0027 stays.
+--
+-- It counts from its creation: on the day of the upgrade, what was sent before is not counted, as
+-- for 0027. Counting it here would keep the intake waiting for as long as it takes to read a day.
 
 SET LOCAL ROLE libredi_owner;
 
--- The trigger and the count below have to see the same messages: whoever records one meanwhile
--- waits, for 5 seconds at most before this migration gives up, and can be run again.
+-- CREATE TRIGGER waits for the messages being recorded, and those that come wait for it: 5 seconds
+-- at most, then the migration fails and can be run again.
 SET LOCAL lock_timeout = '5s';
 
 -- One row for each partner that ever sent a file, updated for each of its files: room in its page
@@ -56,18 +59,3 @@ CREATE TRIGGER count_partner_file AFTER INSERT ON api.messages
   FOR EACH ROW WHEN (NEW.direction = 'inbound' AND NEW.partner_id IS NOT NULL
     AND NEW.replay_of IS NULL AND NEW.recorded_at IS NOT NULL)
   EXECUTE FUNCTION api.count_partner_file();
-
--- What was sent today until now, read on the index of 0027, partner by partner.
-INSERT INTO api.partner_days (partner_id, environment_id, day, files, bytes)
-SELECT p.id, p.environment_id, (now() AT TIME ZONE 'UTC')::date, sent.files, sent.bytes
-FROM api.partners p
-CROSS JOIN LATERAL (
-  SELECT count(*) AS files,
-    coalesce(sum(a.size) FILTER (WHERE m.duplicate_of IS NULL), 0) AS bytes
-  FROM api.messages m
-  LEFT JOIN api.archive_objects a ON a.sha256 = m.file_sha256
-  WHERE m.environment_id = p.environment_id AND m.partner_id = p.id
-    AND m.direction = 'inbound' AND m.replay_of IS NULL
-    AND m.recorded_at >= date_trunc('day', now(), 'UTC')
-) sent
-WHERE sent.files > 0;

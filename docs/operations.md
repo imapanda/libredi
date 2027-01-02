@@ -250,7 +250,8 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - The counts come from the messages recorded, by the time the database recorded them, whatever time
   a connector gives. The database keeps what each partner sent today in a row of
   `api.partner_days`, so that a file costs the same whether it is the first of its day or the
-  twenty-thousandth. The files of one
+  twenty-thousandth. On the day of the upgrade that adds it, the files recorded before the upgrade
+  are not counted. The files of one
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.

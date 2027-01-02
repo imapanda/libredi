@@ -136,22 +136,22 @@ const containing = (text: string) =>
 type Db = pg.Pool | pg.PoolClient;
 
 /**
- * What the partner $2 sent in the environment $1 on the day (UTC) that starts at $3, files and bytes
- * of the originals, from the row that counts its last day (migration 0999, #853); and its files
- * since $4, counted on the index messages_partner_recorded (migration 0027, #479): its inbound
- * messages but replays, by the time the database recorded them. What it reads does not grow with
- * the day, as long as $4 is a moment ago.
+ * What the partner $2 sent today in the environment $1, files and bytes of the originals, from the
+ * row that counts its last day (migration 0999, #853), and its files since $3, counted on the index
+ * messages_partner_recorded (migration 0027, #479): its inbound messages but replays, by the time
+ * the database recorded them. Today is the day (UTC) of the database, which dates what it counts.
+ * What it reads does not grow with the day, as long as $3 is a moment ago.
  */
 export const PARTNER_USAGE_SQL = `SELECT coalesce(max(d.files), 0)::text AS files,
     coalesce(max(d.bytes), 0)::text AS bytes,
     (SELECT count(*) FROM api.messages m
       WHERE m.environment_id = (SELECT id FROM api.environments WHERE key = $1)
         AND m.partner_id = $2::bigint AND m.direction = 'inbound' AND m.replay_of IS NULL
-        AND m.recorded_at >= $4::timestamptz)::text AS recent
+        AND m.recorded_at >= $3::timestamptz)::text AS recent
   FROM api.partner_days d
   WHERE d.partner_id = $2::bigint
     AND d.environment_id = (SELECT id FROM api.environments WHERE key = $1)
-    AND d.day >= ($3::timestamptz AT TIME ZONE 'UTC')::date`;
+    AND d.day = (clock_timestamp() AT TIME ZONE 'UTC')::date`;
 
 /** Longest a file waits for the other files of its partner to be recorded (#480). */
 export const PARTNER_LOCK_TIMEOUT = "5s";
@@ -498,7 +498,7 @@ export class PgMessageRepository implements MessageRepository {
   async partnerUsage(
     environment: string,
     partnerId: string,
-    day: Date,
+    _day: Date,
     recent: Date,
   ): Promise<PartnerUsage> {
     if (!isRowId(partnerId)) return { files: 0, bytes: 0, recentFiles: 0 };
@@ -506,7 +506,6 @@ export class PgMessageRepository implements MessageRepository {
       await this.#pool.query<{ files: string; bytes: string; recent: string }>(PARTNER_USAGE_SQL, [
         environment,
         partnerId,
-        day,
         recent,
       ])
     ).rows;

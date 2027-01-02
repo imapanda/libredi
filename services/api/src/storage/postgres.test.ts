@@ -195,12 +195,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           )
         ).rows[0].id,
       );
-      const minute = 60_000;
       const now = Date.now();
-      // The day in which the database records what follows, whatever time it is.
-      const today = new Date(new Date(now).setUTCHours(0, 0, 0, 0));
+      const usage = (minutes: number) =>
+        messages.partnerUsage("test", other, new Date(), new Date(now - minutes * 60_000));
       const nothing = { files: 0, bytes: 0, recentFiles: 0 };
-      expect(await messages.partnerUsage("test", other, today, today)).toEqual(nothing);
+      expect(await usage(1)).toEqual(nothing);
       const original = message({ partnerId: other, size: 100 });
       await messages.insert(original);
       // The same bytes again: a file, but no new bytes.
@@ -220,29 +219,29 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       await messages.insert(message({ size: 7 }));
       // The last minute is counted on the messages, by the time the database recorded them
       // (migration 0027), not by the one the caller gave.
-      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE partner_id = $1", [
-        other,
-        new Date(now - 5 * minute),
-      ]);
-      await owner.query("UPDATE api.messages SET recorded_at = $2 WHERE id = $1", [
-        last.id,
-        new Date(now),
-      ]);
-      const usage = (day: Date, recent: number) =>
-        messages.partnerUsage("test", other, day, new Date(now - recent * minute));
-      expect(await usage(today, 1)).toEqual({ files: 3, bytes: 150, recentFiles: 1 });
-      expect(await usage(today, 10)).toEqual({ files: 3, bytes: 150, recentFiles: 3 });
-      // The next day, nothing yet; but the minute goes on over midnight.
-      const tomorrow = new Date(today.getTime() + 24 * 60 * minute);
-      expect(await usage(tomorrow, 1)).toEqual({ files: 0, bytes: 0, recentFiles: 1 });
-      // By a clock of the api that is late, the day of the database counts all the same.
-      const yesterday = new Date(today.getTime() - 24 * 60 * minute);
-      expect(await usage(yesterday, 1)).toMatchObject({ files: 3, bytes: 150 });
-      expect(await messages.partnerUsage("production", other, today, today)).toEqual(nothing);
-      // An id no bigint holds is no partner's.
-      expect(await messages.partnerUsage("test", "9999999999999999999", today, today)).toEqual(
+      await owner.query(
+        "UPDATE api.messages SET recorded_at = $3 WHERE partner_id = $1 AND id <> $2",
+        [other, last.id, new Date(now - 5 * 60_000)],
+      );
+      expect(await usage(1)).toEqual({ files: 3, bytes: 150, recentFiles: 1 });
+      expect(await usage(10)).toEqual({ files: 3, bytes: 150, recentFiles: 3 });
+      expect(await messages.partnerUsage("production", other, new Date(0), new Date(0))).toEqual(
         nothing,
       );
+      // An id no bigint holds is no partner's.
+      expect(
+        await messages.partnerUsage("test", "9999999999999999999", new Date(0), new Date(0)),
+      ).toEqual(nothing);
+      // After midnight, nothing yet: by the database's day, whatever the api believes. But the
+      // minute goes on.
+      await owner.query("UPDATE api.partner_days SET day = day - 1 WHERE partner_id = $1", [other]);
+      for (const day of [new Date(0), new Date(now), new Date(now + 86_400_000)]) {
+        expect(await messages.partnerUsage("test", other, day, new Date(now - 60_000))).toEqual({
+          files: 0,
+          bytes: 0,
+          recentFiles: 1,
+        });
+      }
     });
 
     it("falls back to the only flow of the partner in the direction given, without an endpoint", async () => {
@@ -738,7 +737,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         ).rows[0].id,
       );
       let sent = 0;
-      /** Files of the partner, recorded a few minutes ago, and nine times as many of others. */
+      /** Files of the partner, and nine times as many of others. */
       const send = async (files: number) => {
         await owner.query(
           `INSERT INTO api.archive_objects (sha256, size)
@@ -749,8 +748,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           `WITH others AS (
             INSERT INTO api.partners (environment_id, name)
             SELECT $1, 'Bulk ' || $3 || ' ' || o FROM generate_series(1, 9) o RETURNING id)
-          INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256, recorded_at)
-            SELECT $1, 'inbound', p.id, sha256(('bulk ' || n)::bytea), now() - interval '3 minutes'
+          INSERT INTO api.messages (environment_id, direction, partner_id, file_sha256)
+            SELECT $1, 'inbound', p.id, sha256(('bulk ' || n)::bytea)
             FROM generate_series($3::int + 1, $4::int) n
             CROSS JOIN (SELECT $2::bigint AS id UNION ALL SELECT id FROM others) p`,
           [count, bulk, sent, sent + files],
@@ -764,6 +763,8 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
         ((step["Actual Rows"] ?? 0) + (step["Rows Removed by Filter"] ?? 0)) *
           (step["Actual Loops"] ?? 1) +
         (step.Plans ?? []).reduce((sum, inner) => sum + rowsOf(inner), 0);
+      /** As if none was of the last minute: those, as many as its limit, are read one by one. */
+      const soon = () => new Date(Date.now() + 60_000);
       const read = async () => {
         const client = await owner.connect();
         try {
@@ -772,7 +773,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
           await client.query("SET LOCAL enable_seqscan = off");
           const { rows } = await client.query(
             `EXPLAIN (ANALYZE, FORMAT JSON) ${PARTNER_USAGE_SQL}`,
-            ["count", bulk, new Date(Date.now() - 180_000), new Date(Date.now() - 60_000)],
+            ["count", bulk, soon()],
           );
           return rowsOf(rows[0]["QUERY PLAN"][0].Plan);
         } finally {
@@ -786,12 +787,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the api's PostgreSQL adapters", () =>
       expect(await read()).toBe(few);
       expect(few).toBeLessThan(10);
       expect(
-        await new PgMessageRepository(api).partnerUsage(
-          "count",
-          bulk,
-          new Date(Date.now() - 180_000),
-          new Date(Date.now() - 60_000),
-        ),
+        await new PgMessageRepository(api).partnerUsage("count", bulk, new Date(), soon()),
       ).toEqual({ files: 1000, bytes: 10_000, recentFiles: 0 });
     });
   });
