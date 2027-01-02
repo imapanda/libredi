@@ -338,9 +338,14 @@ func TestPollOutlivesABugInTheSession(t *testing.T) {
 	p, _ := quarantinePoller(newStub("a.edi"), func(Received) error { return nil })
 	p.Dial = func(context.Context) (Session, error) { panic("an answer nobody expected") }
 	var bug *guard.Panic
-	if _, err := p.PollOnce(t.Context()); !errors.As(err, &bug) {
-		t.Fatalf("%v, want the bug as an error", err)
+	if _, wait, err := p.pollOnce(t.Context(), time.Minute); !errors.As(err, &bug) || wait != time.Minute {
+		t.Fatalf("%v, want the bug as an error; the next poll in %v, want a minute", err, wait)
 	}
+	// The other replicas leave the endpoint alone for as long.
+	if _, err := p.PollOnce(t.Context()); !errors.Is(err, lease.ErrHeld) {
+		t.Errorf("%v, want a poll that is not due", err)
+	}
+	p.Leases = &lease.Memory{}
 	p.Dial = newStub("a.edi").dial
 	if got, err := p.PollOnce(t.Context()); err != nil || len(got) != 1 {
 		t.Errorf("the next poll took %v, %v; want the file", got, err)

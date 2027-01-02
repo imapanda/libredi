@@ -1,0 +1,181 @@
+# @libredi/x12
+
+The ANSI X12 engine of Libredi. It reads, checks and writes the **envelope** of an X12 file:
+interchanges (ISA to IEA), groups (GS to GE) and transaction sets (ST to SE), with any delimiters.
+The file is in memory, up to 2 GiB; reading and checking it takes the memory of one segment more,
+whatever its size. Every function runs to its end without a pause: in a service, read a large file
+in a worker thread (2 GiB take several seconds).
+
+**It knows no transaction set.** The X12 standard is copyrighted, and its transaction sets, its
+dictionaries of segments and elements and its code lists may not be redistributed. None of them is
+here, nor in the samples: the engine holds the syntax of the envelope, described in our own words,
+and what a transaction set holds is to come from a schema the user supplies
+([ADR 7](../../docs/adr/0007-standards-licensing.md)). The schemas, the acknowledgement and the
+command line are the next steps of epic [#179](https://github.com/imapanda/libredi/issues/179); no
+service uses this package yet.
+
+Like the other packages it is private to the monorepo and exports its TypeScript source. It has no
+dependency. Its shape is the one of [`@libredi/edifact`](../edifact/README.md): bytes in, a stream
+out, one validator whose issues have the same fields.
+
+## Read
+
+```ts
+import { readSegments, readTransactionSets } from "@libredi/x12";
+
+for (const set of readTransactionSets(bytes)) {
+  set.st.text(1); // the kind of transaction set, as ST says it
+  set.gs?.text(8); // the version, as its group says it
+  set.interchange.header.sender; // what ISA says, without the spaces that fill it
+  for (const segment of set.segments) {
+    segment.tag; // "QLN"
+    segment.text(4); // element 4, or undefined
+    segment.text(4, 2); // its second component
+    segment.element(4)?.repetitions; // a list of components for each repetition
+  }
+}
+
+for (const segment of readSegments(bytes)) {
+  // every segment of the file, ISA and IEA among them, one at a time
+}
+```
+
+- **The delimiters come from ISA**, the one segment with fixed widths: the character after its tag
+  separates elements, its sixteenth element is the component separator, the character after that
+  ends the segment, and its eleventh is the repetition separator, unless it is a letter, a digit or
+  a space, as in older versions, and then there is none. Punctuation marks and ASCII control
+  characters can be delimiters; a line break can only end a segment. Each interchange of a file has
+  its own.
+- **X12 has no escape character.** A delimiter in the file is always a delimiter, which is why a
+  segment is found by looking for the next terminator, and its elements only when they are asked
+  for.
+- **The elements of ISA are never cut**, as two of them hold a separator. A delimiter in any other
+  of its values is refused: a reader that goes by the delimiters and not by the widths would find
+  other segments in the same file.
+- **Skipped**: CR and LF between segments, a UTF-8 byte order mark at the start and, after the last
+  segment, spaces, tabs, NUL bytes and 0x1A up to the end of the file.
+- **The encoding** is not in the file, so it is an option: `utf-8` (default) or `iso-8859-1`. UTF-8
+  is the default because it notices a mistake, where ISO 8859-1 gives wrong text without a word.
+- **The structure is not judged** here: a transaction set without SE ends at the next envelope
+  segment, one outside a group has no `gs`, and **`readTransactionSets` passes over any segment that
+  is in no transaction set**. The validator reports all of these: validate a file before you take
+  its transaction sets for the whole of it.
+- **Positions**: segments count from 1 in their interchange (ISA is 1), elements and components from
+  1; `start` and `end` are bytes of the input, and `interchange.locate(offset)` gives line and
+  column.
+
+When the reader cannot go on it throws an `X12ReadError`, after everything before the problem has
+been given. It has a `code`, a `detail`, and the `offset`, `line`, `column`, `segment`, `tag` and
+`element` of the problem. The codes are those of the
+[validator](../../docs/x12-validation-errors.md#file-integrity), and three of their own:
+
+| Code | When |
+| --- | --- |
+| `TRANSACTION_SET_TOO_LARGE` | The list of segments of one transaction set needs more than `memoryBudget` (64 MiB, which is 8 million segments). |
+| `NOT_TEXT` | A value of a file read as data is not text in its encoding. Written back, it would be another value: read such a file with `values: "bytes"`. |
+| `TOO_MANY_VALUES` | A file read as data has more than `maxValues` elements and components (1,000,000). |
+
+`maxSegmentBytes` (1 MiB) limits one segment: a file that does not use the terminator its ISA
+declares would otherwise be one segment as long as the file. An input of 2 GiB or more is refused
+with a `RangeError`, by every function: offsets are signed 32-bit integers.
+
+**Not supported**: segments that carry binary data, whose length is in the element before it. Such
+data can hold any byte, the terminator too, which cuts the segment; the validator then reports what
+follows as tags that are not valid. The security envelope is not read either: its segments are
+reported as out of place.
+
+## Validate
+
+```ts
+import { formatIssue, validate } from "@libredi/x12";
+
+const report = validate(bytes);
+report.valid; // no error was found
+for (const issue of report.issues) {
+  console.log(formatIssue(issue));
+  // error SE_COUNT_MISMATCH at line 9, column 4 (segment 9 SE, element 1)
+  //   SE01 gives the number of segments as 8, but the transaction set has 7 (ST and SE included).
+  //   Hint: Count the segments from ST to SE inclusive and write that number in the first element of SE.
+}
+```
+
+It reads the file once, a segment at a time, and never throws for a problem in the file: one that
+stops the reader ends the check with an issue (`complete` is then false). It checks the layout of
+ISA, the tags and the characters, the data the envelope segments must have and its form, that every
+ISA, GS and ST is closed, and the counts and control numbers of SE, GE and IEA. One cause gives one
+issue. **[X12 validation errors](../../docs/x12-validation-errors.md)** lists the codes, with what
+each means and what to do; the page is written from `ISSUE_CATALOGUE`, and a test keeps them in
+step.
+
+- The control numbers of groups and interchanges are compared as numbers (`1` is `000000001`), those
+  of transaction sets as written. One used twice in its group or interchange is a warning.
+- `valid` means that the file can be read and that its envelopes are well formed. Whether the
+  qualifiers, the versions and the flags of ISA and GS are the ones you expect is for you to check:
+  their codes belong to the standard.
+- `complete` is false when a problem stopped the check, and `stoppedBy` is that problem: one tag
+  that is not valid, and nothing after it has been checked.
+- `maxIssues` (1,000) is how many issues are kept; all are counted. An issue has the `interchange`
+  of the file it is in, from 0, and its `position` counts within that.
+
+## Write
+
+```ts
+import { readInterchanges, serialize, serializeData } from "@libredi/x12";
+
+serialize(set); // the bytes of a transaction set, or of a segment, as they were read
+
+const [data] = readInterchanges(bytes); // a file as plain data, one item for each interchange
+serializeData(data); // ... and back: the same bytes, when its line breaks are all alike
+
+serializeData({
+  segments: [
+    { tag: "ISA", elements: ["Q0", "", "Q0", "", "QA", "SENDER", "QB", "RECEIVER", "301015", "0830",
+      "", "00000", "1", "Q", "Q", ""] },
+    { tag: "QTX", elements: ["A", ["B", "C"], { repetitions: [["D"], ["E"]] }, ""] },
+    { tag: "IEA", elements: ["0", "000000001"] },
+  ],
+  lineBreak: "\n",
+});
+```
+
+- An element is a value, a list of components, or `{ repetitions }` with one list for each. Every
+  one is written, trailing empty ones included. Values are text, which is encoded, or bytes.
+- **ISA is filled to its widths**, with zeros in front of the control number and spaces behind the
+  rest, and declares `delimiters` whatever its data says.
+- **A value that holds a delimiter is refused** (`DELIMITER_IN_VALUE`): it cannot be escaped, and is
+  never changed in silence. Change the value or use other delimiters, the control characters 0x1C to
+  0x1F for instance, if the partner accepts them.
+- Counts and control numbers are written as given: `validate` checks them.
+
+An `X12WriteError` has a `code` (`X12WriteErrorCode` lists them) and the `position` of the data at
+fault.
+
+## Tests
+
+`pnpm --filter @libredi/x12 test` runs the examples of each rule, and:
+
+- the [sample corpus](../../samples/x12/README.md), fictitious files whose expected results were
+  written without this package: read, validated, written back byte for byte, and cut at every byte;
+- [fast-check](https://fast-check.dev) properties on interchanges written from a model, with any
+  delimiters, line breaks and values, by a second writer that is plain string work;
+- fuzzing (`src/fuzz.test.ts`): the samples cut, joined and edited, and noise. 300 seeded runs of
+  each property here, 20,000 in the CI (see [Performance](../../docs/performance.md#fuzzing)).
+
+## Benchmark
+
+`pnpm --filter @libredi/x12 bench [megabytes] [runs]` measures a generated file of fictitious orders
+of 80 lines (5 KB, 165 segments). Measured on 2027-01-01, Node.js 24.21.0, on one core of a shared
+cloud machine that other work kept busy:
+
+| What | 10 MB | 100 MB |
+| --- | --- | --- |
+| `readSegments` | 117 MB/s | 117 MB/s |
+| ... and every value as text | 42 MB/s | 45 MB/s |
+| `readTransactionSets` | 100 MB/s | 89 MB/s |
+| `validate` | 87 MB/s, **57 µs per order** | 79 MB/s, 63 µs |
+| `readInterchanges`, the whole file as data | 27 MB/s, 650 MB of memory | for small files |
+| `serializeData` | 164 MB/s, 31 µs per order | |
+
+The memory of the first four does not follow the size of the file: what the heap grows by (9 to 17
+MB for 10 MB, 28 to 58 MB for 100 MB) is the garbage of segments already dropped and not yet
+collected.

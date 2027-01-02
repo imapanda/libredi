@@ -154,6 +154,8 @@ type Poller struct {
 	cut      []imap.UID
 	validity uint32
 	stopped  map[imap.UID]bool // the messages earlier polls stopped at: they go last
+	// The logins refused in a row, for other reasons than their credentials.
+	failedLogins int
 }
 
 // NewPoller validates the configuration and reads the password once.
@@ -171,18 +173,46 @@ func NewPoller(endpoint string, c IMAPConfig, getenv func(string) string) (*Poll
 // PollOnce processes the unseen messages under the mailbox lease. It returns
 // lease.ErrHeld when another replica holds it.
 func (p *Poller) PollOnce(ctx context.Context) ([]Received, error) {
-	var got []Received
+	got, _, err := p.pollOnce(ctx, 0)
+	return got, err
+}
+
+func (p *Poller) leaseKey() string { return "imap:" + p.Endpoint }
+
+// pollOnce is PollOnce, and the wait before the next poll: with an interval, every replica
+// leaves the mailbox alone until then.
+func (p *Poller) pollOnce(ctx context.Context, interval time.Duration) (got []Received, wait time.Duration, err error) {
+	wait = interval
 	if p.Archive == nil || p.Deliver == nil || p.Leases == nil || p.Owner == "" {
-		return nil, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
+		return nil, wait, errors.New("imap poller: Archive, Deliver, Leases and Owner are required")
 	}
-	err := lease.Hold(ctx, p.Leases, "imap:"+p.Endpoint, p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
+	err = lease.Hold(ctx, p.Leases, p.leaseKey(), p.Owner, time.Minute, func(ctx context.Context, h *lease.Held) error {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute) // bounds one poll
 		defer cancel()
-		var err error
-		got, err = p.poll(ctx, h)
+		err := guard.Run(func() (err error) { got, err = p.poll(ctx, h); return err })
+		if interval > 0 {
+			wait = p.waitAfter(err, interval)
+			h.Rest(wait)
+		}
 		return err
 	})
-	return got, err
+	return got, wait, err
+}
+
+// waitAfter is the wait after a poll: the interval, or the wait the intake asked for
+// (Retry-After), whichever is longer; longer each time after login failures in a row.
+func (p *Poller) waitAfter(err error, interval time.Duration) time.Duration {
+	var failed loginFailed
+	if errors.As(err, &failed) {
+		p.failedLogins++
+	} else {
+		p.failedLogins = 0
+	}
+	wait := retry.Wait(err, interval)
+	if p.failedLogins > 1 {
+		wait = max(wait, loginBackoff(interval, p.failedLogins))
+	}
+	return wait
 }
 
 // dial connects to the server. It returns the TCP connection under the client too: closing it
@@ -524,8 +554,44 @@ func (p *Poller) tooLarge(what string, size int64) {
 // many small parts would otherwise make as many messages.
 const maxFilesPerMail = 100
 
+// maxNesting bounds the multiparts inside multiparts of a mail. Each one is read through all those
+// around it, so that the time to read a mail grows with the square of their number, and a mail that
+// people or programs write has a few: an answer with files, forwarded, signed.
+const maxNesting = 20
+
+var errNesting error = nestedTooDeep{}
+
+type nestedTooDeep struct{}
+
+func (nestedTooDeep) Error() string { return fmt.Sprintf("parts nested more than %d deep", maxNesting) }
+
+// Code is the errorCode of the logs (obs.Coder).
+func (nestedTooDeep) Code() string { return "MAIL_NESTED_TOO_DEEP" }
+
+// checkNesting fails with errNesting when a mail nests its parts too deep, before any of them is
+// read. What else is wrong with the mail is countFiles's to say.
+func checkNesting(raw []byte) error {
+	entity, err := gomessage.Read(bytes.NewReader(raw))
+	if entity == nil {
+		return err
+	}
+	err = entity.Walk(func(path []int, _ *gomessage.Entity, _ error) error {
+		if len(path) > maxNesting {
+			return errNesting
+		}
+		return nil
+	})
+	if errors.Is(err, errNesting) {
+		return err
+	}
+	return nil
+}
+
 // countFiles reads a whole mail and counts its files, or says why it does not parse.
 func countFiles(raw []byte) (int, error) {
+	if err := checkNesting(raw); err != nil {
+		return 0, err
+	}
 	reader, err := mail.CreateReader(bytes.NewReader(raw))
 	if err != nil && !gomessage.IsUnknownCharset(err) {
 		return 0, err
@@ -676,44 +742,19 @@ func safeName(name string) string {
 	return name
 }
 
-// Run polls every interval until ctx is done. Polls skipped because another replica holds
-// the lease are silent; other errors go to onError, which may be nil. A login refused for its
+// Run polls every interval until ctx is done: one poll an interval for all the replicas of a
+// database, whichever does it (lease.Held.Rest). Polls that are another replica's are silent;
+// other errors go to onError, which may be nil. A login refused for its
 // credentials stops Run after reporting it; after other login failures in a row, Run waits
 // longer each time (loginBackoff).
 func (p *Poller) Run(ctx context.Context, interval time.Duration, onError func(error)) error {
-	failedLogins := 0
-	for {
-		_, err := p.PollOnce(ctx)
-		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil {
-			if onError != nil {
-				onError(err)
-			}
-			if retry.IsPermanent(err) {
-				return err
-			}
+	return lease.Every(ctx, p.Leases, p.leaseKey(), p.Owner, interval, func(ctx context.Context) (time.Duration, error) {
+		_, wait, err := p.pollOnce(ctx, interval)
+		if err != nil && !errors.Is(err, lease.ErrHeld) && ctx.Err() == nil && onError != nil {
+			onError(err)
 		}
-		var failed loginFailed
-		if errors.As(err, &failed) {
-			failedLogins++
-		} else if !errors.Is(err, lease.ErrHeld) {
-			failedLogins = 0
-		}
-		// The interval, or the wait the intake asked for (Retry-After), whichever is longer.
-		timer := time.NewTimer(retry.Wait(err, interval))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil
-		case <-timer.C:
-		}
-		if failedLogins > 1 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(loginBackoff(interval, failedLogins) - interval):
-			}
-		}
-	}
+		return wait, err
+	})
 }
 
 // errConnectionCut ends a session whose connection was closed in the middle of a message.

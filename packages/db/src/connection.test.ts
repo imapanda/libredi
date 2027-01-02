@@ -1,11 +1,6 @@
 import pg from "pg";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  type ConnectionLimits,
-  connectionConfig,
-  databaseFault,
-  inTransaction,
-} from "./connection.ts";
+import { connectionConfig, databaseFault, inTransaction } from "./connection.ts";
 import { FakePostgres, FaultyLink } from "./testing-faults.ts";
 
 /*
@@ -13,9 +8,18 @@ import { FakePostgres, FaultyLink } from "./testing-faults.ts";
  * restarts (docs/failure-modes.md), on a fake server in the process of the test.
  */
 
-const LIMITS: ConnectionLimits = { connectMs: 200, statementMs: 1_000 };
-/** The client's own limit is shortened, so that the tests do not wait for the margin of 5 s. */
-const settings = (url: string) => ({ ...connectionConfig(url, LIMITS), query_timeout: 150 });
+/**
+ * The client's own limits: long where the server answers, however loaded the machine of the tests is;
+ * short where the limit is what ends the wait.
+ */
+const PATIENT_MS = 10_000;
+const HURRIED_MS = 400;
+/** Less than the limits a service would have here: 1 s for the statement, and the margin of 5 s. */
+const SOON_MS = 4_000;
+const settings = (url: string, limitMs: number) => ({
+  ...connectionConfig(url, { connectMs: limitMs, statementMs: 1_000 }),
+  query_timeout: limitMs,
+});
 
 /** What `run` throws, and how long it took. */
 async function failure(run: () => Promise<unknown>): Promise<{ error: unknown; ms: number }> {
@@ -31,11 +35,22 @@ async function failure(run: () => Promise<unknown>): Promise<{ error: unknown; m
 let server: FakePostgres;
 let pool: pg.Pool;
 
+function open(url: string, limitMs: number): pg.Pool {
+  const opened = new pg.Pool({ ...settings(url, limitMs), max: 1 });
+  opened.on("error", () => undefined);
+  opened.on("connect", (client) => client.on("error", () => undefined));
+  return opened;
+}
+
+/** For the tests where the client's limit is what ends the wait. */
+async function hurry(): Promise<void> {
+  await pool.end();
+  pool = open(server.url, HURRIED_MS);
+}
+
 beforeEach(async () => {
   server = await FakePostgres.start();
-  pool = new pg.Pool({ ...settings(server.url), max: 1 });
-  pool.on("error", () => undefined);
-  pool.on("connect", (client) => client.on("error", () => undefined));
+  pool = open(server.url, PATIENT_MS);
 });
 afterEach(async () => {
   await server.stop();
@@ -59,22 +74,24 @@ describe("a connection to PostgreSQL", () => {
   });
 
   it("gives up on a server that accepts the connection and says nothing", async () => {
+    await hurry();
     server.greets = false;
     const pooled = await failure(() => pool.query("SELECT 1"));
     expect(databaseFault(pooled.error)).toBe("timeout");
-    expect(pooled.ms).toBeLessThan(1_000);
-    const client = new pg.Client(settings(server.url));
+    expect(pooled.ms).toBeLessThan(SOON_MS);
+    const client = new pg.Client(settings(server.url, HURRIED_MS));
     client.on("error", () => undefined);
     const single = await failure(() => client.connect());
     expect(databaseFault(single.error)).toBe("timeout");
-    expect(single.ms).toBeLessThan(1_000);
+    expect(single.ms).toBeLessThan(SOON_MS);
   });
 
   it("gives up on a statement that is never answered, and does not use its connection again", async () => {
+    await hurry();
     server.behaviour = (statement) => (statement === "SELECT stuck" ? "hang" : "answer");
     const { error, ms } = await failure(() => pool.query("SELECT stuck"));
     expect(databaseFault(error)).toBe("timeout");
-    expect(ms).toBeLessThan(1_000);
+    expect(ms).toBeLessThan(SOON_MS);
     // The pool has one connection: the next statement would wait behind the stuck one on it.
     await pool.query("SELECT next");
     expect(server.statements).toEqual(["SELECT stuck", "SELECT next"]);
@@ -82,11 +99,12 @@ describe("a connection to PostgreSQL", () => {
   });
 
   it("waits a limited time for a free connection of the pool", async () => {
+    await hurry();
     const held = await pool.connect();
     try {
       const { error, ms } = await failure(() => pool.query("SELECT 1"));
       expect(databaseFault(error)).toBe("timeout");
-      expect(ms).toBeLessThan(1_000);
+      expect(ms).toBeLessThan(SOON_MS);
       expect(pool.waitingCount).toBe(0);
     } finally {
       held.release();
@@ -104,10 +122,11 @@ describe("a connection to PostgreSQL", () => {
   });
 
   it("does not wait for ever for a server that answers garbage", async () => {
+    await hurry();
     server.behaviour = (statement) => (statement === "SELECT 1" ? "garbage" : "answer");
     const { error, ms } = await failure(() => pool.query("SELECT 1"));
     expect(databaseFault(error)).toBeDefined();
-    expect(ms).toBeLessThan(1_000);
+    expect(ms).toBeLessThan(SOON_MS);
     await expect(pool.query("SELECT 2")).resolves.toBeDefined();
   });
 
@@ -198,6 +217,7 @@ describe("a transaction", () => {
   });
 
   it("closes the connection of a statement that is never answered, without waiting for a ROLLBACK", async () => {
+    await hurry();
     server.behaviour = (statement) => (statement === "INSERT stuck" ? "hang" : "answer");
     const asked: unknown[] = [];
     const { error } = await failure(() =>
@@ -252,9 +272,7 @@ describe("a transaction", () => {
 describe("a link that fails (testing/faults)", () => {
   it("freezes what goes through, then works again", async () => {
     const { link, url } = await FaultyLink.to(server.url);
-    const through = new pg.Pool({ ...settings(url), max: 1 });
-    through.on("error", () => undefined);
-    through.on("connect", (client) => client.on("error", () => undefined));
+    const through = open(url, HURRIED_MS);
     try {
       await through.query("SELECT 1");
       link.freeze();

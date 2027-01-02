@@ -15,12 +15,14 @@ import (
 	"path"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jlaffaye/ftp"
 
 	"github.com/imapanda/libredi/services/connectors/internal/config"
 	"github.com/imapanda/libredi/services/connectors/internal/guard"
+	"github.com/imapanda/libredi/services/connectors/internal/replies"
 	"github.com/imapanda/libredi/services/connectors/internal/secret"
 )
 
@@ -128,15 +130,25 @@ func (c FTPConfig) Dialer(getenv func(string) string) (Dialer, error) {
 			if err != nil {
 				return nil, err
 			}
+			// The library holds a reply whole, and every entry of a listing; the content of a file
+			// it hands over as it comes, without a limit here.
 			first := s.track(conn)
-			if first {
+			switch {
+			case first:
+				conn.Allow(replies.Reply)
 				conn.until.Store(loginBy.UnixNano())
 				s.control = conn
+			case s.listing.Load():
+				conn.Allow(replies.Listing)
 			}
-			if tlsConfig == nil || (first && c.TLS != FTPImplicitTLS) {
-				return conn, nil
+			var read net.Conn = conn
+			if tlsConfig != nil && (!first || c.TLS == FTPImplicitTLS) {
+				read = tls.Client(conn, tlsConfig)
 			}
-			return tls.Client(conn, tlsConfig), nil
+			if !first && s.listing.Load() {
+				read = replies.Lines(read, replies.Entries)
+			}
+			return read, nil
 		})}
 		if c.TLS != FTPPlaintext && c.TLS != FTPImplicitTLS {
 			options = append(options, ftp.DialWithExplicitTLS(tlsConfig))
@@ -164,12 +176,13 @@ type ftpSession struct {
 	c       *ftp.ServerConn
 	control *idleConn // the control connection, set as it opens
 	mu      sync.Mutex
-	conns   []net.Conn
+	conns   []*idleConn
 	done    bool
+	listing atomic.Bool // the data connection opened now is a listing's
 }
 
 // track records a new connection and reports whether it is the first (the control one).
-func (s *ftpSession) track(conn net.Conn) bool {
+func (s *ftpSession) track(conn *idleConn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
@@ -198,8 +211,18 @@ func notExist(err error) error {
 	return err
 }
 
+// command says that a command starts: the server may send another reply.
+func (s *ftpSession) command() *ftp.ServerConn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conns[0].Allow(replies.Reply)
+	return s.c
+}
+
 func (s *ftpSession) List(dir string) ([]Entry, error) {
-	list, err := s.c.List(dir)
+	s.listing.Store(true)
+	list, err := s.command().List(dir)
+	s.listing.Store(false)
 	if err != nil {
 		return nil, notExist(err)
 	}
@@ -221,7 +244,7 @@ func (s *ftpSession) List(dir string) ([]Entry, error) {
 // works on every server.
 func (s *ftpSession) Stat(p string) (Entry, error) {
 	if s.c.IsTimePreciseInList() {
-		e, err := s.c.GetEntry(p)
+		e, err := s.command().GetEntry(p)
 		switch {
 		case err == nil && !e.Time.IsZero():
 			return Entry{Name: path.Base(p), Size: size(e.Size), ModTime: e.Time, Dir: e.Type != ftp.EntryTypeFile}, nil
@@ -245,20 +268,21 @@ func (s *ftpSession) Stat(p string) (Entry, error) {
 }
 
 // mlstFallsBack reports whether a failed MLST is answered by a listing of the folder instead:
-// anything but the connection failing (a 4xx, or the network), which a listing would meet too.
+// anything but the connection failing (a 4xx, the network, an answer too long), which a listing
+// would meet too.
 func mlstFallsBack(err error) bool {
 	var ftpErr *textproto.Error
 	if errors.As(err, &ftpErr) {
 		return ftpErr.Code >= 500 && ftpErr.Code <= 599
 	}
 	var netErr net.Error
-	return !errors.As(err, &netErr) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
+	return !errors.As(err, &netErr) && !errors.Is(err, replies.ErrTooLong) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) &&
 		!errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 func (s *ftpSession) Open(p string) (io.ReadCloser, error) {
-	r, err := s.c.Retr(p)
+	r, err := s.command().Retr(p)
 	if err != nil {
 		return nil, notExist(err)
 	}
@@ -271,7 +295,7 @@ func (s *ftpSession) Create(p string) (io.WriteCloser, error) {
 	r, w := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := guard.Run(func() error { return s.c.Stor(p, r) })
+		err := guard.Run(func() error { return s.command().Stor(p, r) })
 		_ = r.CloseWithError(err) // unblocks the writer if the server failed early
 		done <- err
 	}()
@@ -290,8 +314,8 @@ func (f *ftpWriter) Close() error {
 	return <-f.done
 }
 
-func (s *ftpSession) Rename(from, to string) error { return notExist(s.c.Rename(from, to)) }
-func (s *ftpSession) Remove(p string) error        { return notExist(s.c.Delete(p)) }
+func (s *ftpSession) Rename(from, to string) error { return notExist(s.command().Rename(from, to)) }
+func (s *ftpSession) Remove(p string) error        { return notExist(s.command().Delete(p)) }
 
 // size is the size a server gave, kept within int64: a larger one is the largest, over every
 // limit, rather than a negative one under them.

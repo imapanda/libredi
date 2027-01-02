@@ -14,7 +14,6 @@ import {
   SCHEDULES_QUEUE,
   scheduleJobs,
 } from "../pipeline/jobs.ts";
-import { LocalTranslator } from "../pipeline/memory.ts";
 import type { MessageStore, References } from "../pipeline/ports.ts";
 import { createDeadLetterHandler } from "../pipeline/stopped.ts";
 import { alertResult, createAlertSweep, loadAlertSettings } from "./alerts.ts";
@@ -24,6 +23,7 @@ import { loadRegistries, StoredFlows } from "./flows.ts";
 import { ConfigurationListener } from "./invalidation.ts";
 import { deferralNotice, outcomeEntries } from "./log.ts";
 import { consumeCounted, watchQueues } from "./metrics.ts";
+import { bundledMappingWorker, ProcessTranslator } from "./process-translator.ts";
 import { createRetentionSweep, loadRetentionFile, retentionWarnings } from "./retention.ts";
 import { runScheduler } from "./schedules.ts";
 import { HttpTranslator } from "./translator.ts";
@@ -150,31 +150,35 @@ export async function startWorker(
   // The flows the api stores, read with each job and kept until the configuration changes.
   const flows = new StoredFlows(registries);
   log({ level: "info", msg: "registries loaded", registries: registries.length });
-  const translator =
+  const local =
     config.translatorUrl === undefined
-      ? new LocalTranslator(archive)
-      : new HttpTranslator(config.translatorUrl, undefined, {
-          onChange: (state, openMs) =>
-            log(
-              state === "open"
-                ? {
-                    level: "warn",
-                    msg: "the translator keeps failing: it is left alone for a while, and the messages to map wait for it",
-                    dependency: "translator",
-                    openMs,
-                  }
-                : {
-                    level: "info",
-                    msg:
-                      state === "closed"
-                        ? "the translator works again"
-                        : "trying the translator again",
-                    dependency: "translator",
-                  },
-            ),
-        });
-  if (config.translatorUrl === undefined) {
-    log({ level: "warn", msg: "no LIBREDI_TRANSLATOR_URL: mappings run in the worker's process" });
+      ? new ProcessTranslator(archive, bundledMappingWorker(import.meta.url))
+      : undefined;
+  const translator =
+    local ??
+    new HttpTranslator(config.translatorUrl as string, undefined, {
+      onChange: (state, openMs) =>
+        log(
+          state === "open"
+            ? {
+                level: "warn",
+                msg: "the translator keeps failing: it is left alone for a while, and the messages to map wait for it",
+                dependency: "translator",
+                openMs,
+              }
+            : {
+                level: "info",
+                msg:
+                  state === "closed" ? "the translator works again" : "trying the translator again",
+                dependency: "translator",
+              },
+        ),
+    });
+  if (local !== undefined) {
+    log({
+      level: "warn",
+      msg: "no LIBREDI_TRANSLATOR_URL: mappings run one at a time, in a process of this worker",
+    });
   }
 
   // The temporary files of writes that a stopped process left in the archive: every replica can
@@ -374,6 +378,7 @@ export async function startWorker(
       await watching.catch(() => undefined);
       await Promise.all([...wakeups.values()].map((wakeup) => wakeup.close()));
       await configuration.close();
+      await local?.close();
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
       await shared.end().catch(() => undefined);
     },

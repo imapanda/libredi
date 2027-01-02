@@ -72,7 +72,8 @@ and the command line follow (their own pages say what they do today:
 | A job | Takes longer than 5 minutes | It is told to stop, rolled back, and tried again; the other jobs of the replica go on | `"errorName":"JobTooLongError"` | `packages/queue/src/unavailable.test.ts` |
 | The worker itself | Is killed, or freezes | Its jobs are read by another replica once their lease ends; PostgreSQL ends a frozen session and its locks within 6 minutes | `LibrediServiceDown` when no replica is left | `packages/queue/src/leases.test.ts` |
 | Its configuration files | `alerts.json` or `retention.json` cannot be used | It does not start, and says which line is wrong | One `error` line with the reason | `services/worker/src/runtime/start-failure.test.ts` |
-| The clock of the machine | Jumps | Leases and delays follow the clock of PostgreSQL alone, and the circuit a clock that never jumps | Nothing | `packages/queue/src/leases.test.ts` |
+| The clock of the machine | Jumps | Leases and delays follow the clock of PostgreSQL alone, and the circuit a clock that never jumps | Nothing | `packages/queue/src/postgres.test.ts` |
+| The clock of PostgreSQL | Goes back by an hour | The jobs sent before wait for an hour, then go on; nothing is lost or repeated | The queue grows, then `LibrediQueueStuck` | `packages/queue/src/postgres.test.ts` |
 
 ## The translator
 
@@ -102,7 +103,7 @@ the deliveries (`deliver.perEndpoint`), so that one that hangs holds none of the
 | PostgreSQL | Hangs, or the network drops what is sent | Each statement and each wait for a connection ends; a poll that cannot take its lease waits for the next one | `could not claim jobs`, `poll failed` | `services/connectors/internal/database/database_test.go`, `services/connectors/internal/jobs/claim_test.go` |
 | PostgreSQL | Refuses, restarts | The queue is asked again less and less often, every 10 to 15 s in the end, and the deliveries go on once it answers. A file delivered while it was down is recorded as soon as it is back. It is sent again only if the service stops before that, or if another replica takes its job first, once the lease has run out | `could not claim jobs`, with the number of `failures` in a row | `services/connectors/internal/jobs/claim_test.go`, `services/connectors/internal/jobs/complete_test.go` |
 | PostgreSQL | Is down when the service stops | The claim under way is waited for a quarter of the time given to the running jobs (8 s), then left. The jobs not finished are given back in 2 s at most; those that cannot be come back when their lease ends, one attempt spent | `jobs stopped`, with how many were `left` | `services/connectors/internal/jobs/claim_test.go` |
-| PostgreSQL | Ends the session of a lease | The poll stops before it removes a file, and another replica may take the endpoint | `lease: lost` | `services/connectors/internal/lease/postgres_test.go` |
+| PostgreSQL | Ends the session of the leases, which a replica has one of | Its polls under way stop before they remove a file, and another replica may take their endpoints | `lease: lost` | `services/connectors/internal/lease/postgres_test.go` |
 
 ## For a long time
 
