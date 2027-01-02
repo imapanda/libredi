@@ -2,7 +2,7 @@
 # patches/, and the modules of modules/ that plug it into the folders it shares with the connectors
 # (ADR 13, README.md). Upstream publishes no image. The modules and the patches are under
 # OpenAS2's licence; nothing of Libredi's services is linked with them.
-FROM eclipse-temurin:21.0.13.1_2-jdk-alpine-3.24@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13 AS builder
+FROM eclipse-temurin:24-jdk-alpine-3.22@sha256:8fdbcb6bc6b846640cea7058e6eeb56c311fae4efaa506a213789134065c6b90 AS builder
 ARG OPENAS2_COMMIT=850389f6540bdd3a76cf2a5a9c24371b1661e732
 ARG MAVEN_VERSION=3.9.9
 ARG MAVEN_SHA512=a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b
@@ -33,7 +33,7 @@ RUN mkdir -p /out/modules /out/configuration \
     && javac -Xlint:all,-serial,-path -Werror -d /out/modules -cp "/runtime/lib/*" $(find /modules -name '*.java') \
     && javac -Xlint:all -Werror -d /out/configuration /configuration/Configuration.java
 
-FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.24@sha256:5d7689f47d670aca766b9503a70bccc2d73b4eb9221ae8f714ae958313c4ce70
+FROM eclipse-temurin:24-jre-alpine-3.22@sha256:4044b6c87cb088885bcd0220f7dc7a8a4aab76577605fa471945d2e98270741f
 LABEL org.opencontainers.image.source="https://github.com/imapanda/libredi" \
       org.opencontainers.image.licenses="GPL-3.0-only" \
       org.opencontainers.image.description="AS2 gateway of Libredi, OpenAS2 4.15.0"
