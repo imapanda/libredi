@@ -1010,9 +1010,9 @@ flows:
         (_, n) => `INV-${i}-${n}`,
       );
       for (const number of numbers) {
-        const text = invoice("162.36").replace("INV-1", number);
+        const text = invoice("162.36").replace("INV-1", number).replaceAll("R1", number);
         await write(`ours/${date}/${number}.edi`, text);
-        await write(`theirs/${date}/${number}.edi`, text.replaceAll("R1", "77001"));
+        await write(`theirs/${date}/${number}.edi`, text.replaceAll(`+${number}'`, `+7${number.slice(4)}'`));
       }
       expect(await run("day", "pilot.yaml", "--date", date), out).toBe(0);
     }

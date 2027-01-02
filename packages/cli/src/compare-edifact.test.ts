@@ -204,7 +204,7 @@ describe("libredi compare-edifact", () => {
     expect(used).toEqual({
       separators: 2,
       "trailing-separators": 2,
-      "interchange-reference": 1,
+      "interchange-reference": 2, // UNB, and UNZ which repeats it
       "message-reference": 2,
       "preparation-time": 1,
       batching: 0,
@@ -265,10 +265,9 @@ describe("libredi compare-edifact", () => {
     };
     const both = text([
       ...invoice.slice(0, -1),
-      ...changed(second, { "UNH+1+INVOIC:D:96A:UN:EAN008'": "UNH+2+INVOIC:D:96A:UN:EAN008'" }).slice(
-        1,
-        -2,
-      ),
+      ...changed(second, {
+        "UNH+1+INVOIC:D:96A:UN:EAN008'": "UNH+2+INVOIC:D:96A:UN:EAN008'",
+      }).slice(1, -2),
       "UNT+27+2'",
       "UNZ+2+IC000950'",
     ]);
@@ -335,7 +334,10 @@ describe("libredi compare-edifact", () => {
 
   it("compares the segments that end a message and an interchange, and says how a count is written", async () => {
     const last = invoice.at(-1) as string;
-    const more = await compare(text(invoice), text(changed(invoice, { [last]: "UNZ+1+IC000950+X'" })));
+    const more = await compare(
+      text(invoice),
+      text(changed(invoice, { [last]: "UNZ+1+IC000950+X'" })),
+    );
     expect(more.status).toBe(1);
     expect(differences(more.report)).toMatchObject([
       { kind: "element", segment: "UNZ", element: 3, ours: { value: "" }, theirs: { value: "X" } },
@@ -369,7 +371,7 @@ describe("libredi compare-edifact", () => {
         }),
       );
     const { report } = await compare(before("AAK", "01"), before("DQ", "02"));
-    expect(differences(report).map((one) => [one.kind, one.segment])).toEqual([
+    expect(differences(report).map((one) => [one["kind"], one["segment"]])).toEqual([
       ["element", "RFF"],
       ["element", "DTM"],
     ]);
@@ -739,13 +741,14 @@ describe("libredi compare-edifact", () => {
     ]);
   });
 
+  let sent = 0;
   const contrl = (reference: string, to: string, action: string) =>
     text([
-      `UNB+UNOA:3+9520000000035:14+${to}:14+301030:1000+${action}'`,
+      `UNB+UNOA:3+9520000000035:14+${to}:14+301030:1000+${++sent}'`,
       "UNH+1+CONTRL:D:3:UN'",
       `UCI+${reference}+${to}:14+9520000000035:14+${action}'`,
       "UNT+3+1'",
-      `UNZ+1+${action}'`,
+      `UNZ+1+${sent}'`,
     ]);
 
   it("pairs the CONTRLs by the interchange they answer, and sees one that answers otherwise", async () => {

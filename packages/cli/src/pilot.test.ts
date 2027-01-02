@@ -539,7 +539,7 @@ flows:
         result: "identical",
         files: { ours: 2, theirs: 2 },
         summary: { identical: 1 },
-        absorbed: { "interchange-reference": 1, numbers: 1 },
+        absorbed: { "interchange-reference": 2, numbers: 1 },
       },
       { name: "acknowledgements", result: "identical", summary: { identical: 1 } },
     ]);
