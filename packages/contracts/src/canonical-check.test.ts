@@ -129,6 +129,61 @@ describe("the check of a canonical document (#638)", () => {
     );
   });
 
+  const change = loadCanonicalExample("order-change");
+  const received = loadCanonicalExample("receiving-advice");
+  const [changed] = change["lines"] as Json[];
+  it.each<[string, string, Json, string, string, RegExp]>([
+    [
+      "a change that names no order",
+      "orderChange",
+      { ...change, references: [{ type: "contract", value: "C-1" }] },
+      "references",
+      "contains",
+      /^it has no entry of the kind it needs$/,
+    ],
+    [
+      "lines in a cancellation",
+      "orderChange",
+      { ...change, changeKind: "cancellation" },
+      "lines",
+      "false schema",
+      /^it is not expected in this canonical orderChange$/,
+    ],
+    [
+      "a changed line that does not say what happens to it",
+      "orderChange",
+      { ...change, changeKind: "change", lines: [without(changed as Json, "action")] },
+      "lines[0].action",
+      "required",
+      /^it is missing/,
+    ],
+    [
+      "damaged goods without what is kept of them",
+      "receivingAdvice",
+      {
+        ...received,
+        lines: [
+          {
+            lineNumber: 1,
+            product: { gtin: "9520000010010" },
+            receivedQuantity: { value: "4" },
+            discrepancies: [{ reason: "damaged" }],
+          },
+        ],
+      },
+      "lines[0].acceptedQuantity",
+      "required",
+      /^it is missing, and a canonical receivingAdvice needs it$/,
+    ],
+  ])(
+    "says what a condition of the schema refuses: %s (gate)",
+    (_, type, document, path, rule, message) => {
+      const problem = checker.check(type, 1, document);
+      expect(problem).toMatchObject({ path, rule });
+      expect(problem?.message).toMatch(message);
+    },
+  );
+
   it.each([
     [null, "null"],
     [undefined, "undefined"],

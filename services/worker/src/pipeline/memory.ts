@@ -6,7 +6,7 @@ import {
 } from "@libredi/contracts/canonical-check";
 import type { SentInterchange } from "@libredi/edifact";
 import type { Transition } from "@libredi/lifecycle";
-import { compileMapping, type Mapping, MappingError } from "@libredi/mapping";
+import { type CompiledMapping, compileMapping, type Mapping, MappingError } from "@libredi/mapping";
 import {
   type Archive,
   type DocumentRecord,
@@ -46,6 +46,10 @@ export class MemoryArchive implements Archive {
 
   async has(sha256: string): Promise<boolean> {
     return this.objects.has(sha256);
+  }
+
+  async size(sha256: string): Promise<number | undefined> {
+    return this.objects.get(sha256)?.byteLength;
   }
 }
 
@@ -303,6 +307,8 @@ export class MemoryReferences implements References {
  */
 export class LocalTranslator implements Translator {
   readonly #archive: Archive;
+  /** Each mapping compiled once: a file of 10,000 messages runs the same one 10,000 times. */
+  readonly #compiled = new WeakMap<Mapping, CompiledMapping>();
   calls = 0;
 
   constructor(archive: Archive) {
@@ -313,7 +319,12 @@ export class LocalTranslator implements Translator {
     this.calls++;
     const input = JSON.parse(new TextDecoder().decode(await this.#archive.get(inputSha256)));
     try {
-      const output = await compileMapping(mapping).run(input);
+      let compiled = this.#compiled.get(mapping);
+      if (compiled === undefined) {
+        compiled = compileMapping(mapping);
+        this.#compiled.set(mapping, compiled);
+      }
+      const output = await compiled.run(input);
       const invalid = outputProblem(mapping, output);
       if (invalid !== null) {
         throw new MappingFailed(

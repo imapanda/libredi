@@ -1,0 +1,29 @@
+# A reference flow: the changes a buyer makes to its orders in its ERP, as CSV, to the ORDCHG
+# messages its fictitious supplier reads. Run it with
+#   libredi convert examples/flows/csv-to-ordchg/fixtures/poc-0200.csv \
+#     --flow examples/flows/csv-to-ordchg/flow.yaml --registry <registry of D.96A> \
+#     --reference IC000961
+formatVersion: 1
+name: ERP order changes to the supplier
+description: >-
+  Reads the order change file of the ERP, turns each change, replacement or cancellation into a canonical order
+  change (an ERP mapping), then into an ORDCHG D.96A message (the supplier's mapping), in one
+  interchange.
+mappings:
+  - purchase-order-change.mapping.yaml
+  - ordchg.mapping.yaml
+format: purchase-order-changes.csv.yaml
+message:
+  associationCode: LBR001
+envelope:
+  syntax: { identifier: UNOA, version: 3 }
+  sender: { id: "9520000000011", qualifier: "14" }
+  recipient: { id: "9520000000035", qualifier: "14" }
+  lineBreak: lf
+fixtures:
+  - name: an order of which three lines change, one cancelled and one replaced
+    input:
+      purchase-order-changes.csv: fixtures/poc-0200.csv
+    reference: IC000961
+    preparedAt: "2030-10-18T11:00"
+    expected: fixtures/poc-0200.edi
