@@ -53,7 +53,8 @@ echo $?   # 0: identical; 1: differences; 2, 3 or 4: the check itself did not ru
   own way: the order, invoice or despatch number. A file with no reference, or with the reference
   of another, is reported as not readable and counts as a difference.
 - **Normalization.** The byte order mark, the line endings, the padding, the decimal mark and the
-  zeros that do not count are never differences. Anything else is, and one exception: a number
+  zeros that do not count are never differences, nor are two ways of writing a day that the format
+  allows, or what it says stands for no value. Anything else is, and one exception: a number
   written with the other decimal mark where it may also be a thousands separator (`1.500` in a
   format with a decimal comma) is not read as a number, so `1.500` against `1,500` is a difference,
   with its reason in the report: it goes in the log like any other (#536). The report counts what

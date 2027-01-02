@@ -13,6 +13,7 @@ import {
   type AcknowledgementResult,
   type AcknowledgementSent,
   type Archive,
+  type DeliveryReceipt,
   type DocumentRecord,
   type EarlierReading,
   type Flow,
@@ -200,6 +201,15 @@ export class MemoryMessageStore implements MessageStore {
     );
     this.messages.set(id, { ...message, outputs });
     return outputs.every((file) => file.delivered === true) ? ("all" as const) : ("some" as const);
+  }
+
+  async recordReceipt(_client: unknown, id: string, sha256: string, receipt: DeliveryReceipt) {
+    const message = this.messages.get(id);
+    if (message?.outputs === undefined) return;
+    const outputs = message.outputs.map((file) =>
+      file.sha256 === sha256 && file.receipt === undefined ? { ...file, receipt } : file,
+    );
+    this.messages.set(id, { ...message, outputs });
   }
 
   /** Whether the interchange of an outbound message asked for a CONTRL, by message. */

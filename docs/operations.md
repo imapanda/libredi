@@ -246,8 +246,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
 - **An endpoint may take a different size**: `"maxFileBytes": 2097152` in its settings (the
   console's endpoint form, or the api), smaller or larger than the partner's default, up to what
   its transport carries: 50 MiB for `POST /messages` and the SFTP gateway's hook, 64 MiB for the
-  connectors' archive. For a remote server, set the endpoint's `maxSize` in the connectors'
-  configuration too: a larger file is then not even downloaded.
+  connectors' archive. Not over AS2, whose [limit](as2-gateway.md#limits) is one for all. For a remote
+  server, set the endpoint's `maxSize` in the connectors' configuration too: a larger file is then not
+  even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
   SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
@@ -264,9 +265,11 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   reason a minute, so that a partner at its limit does not fill them. The codes are
   `FILE_TOO_LARGE`, `PARTNER_RATE_REACHED`, `PARTNER_DAILY_FILES_REACHED` and
   `PARTNER_DAILY_BYTES_REACHED`.
-- The counts come from the messages recorded, by the time the database recorded them (migration
-  0027), whatever time a connector gives, on an index of the partner's own. On the day of the
-  upgrade to it, the files recorded before the upgrade are not counted. The files of one
+- The counts come from the messages recorded, by the time the database recorded them, whatever time
+  a connector gives. The database keeps what each partner sent today in a row of
+  `api.partner_days`, so that a file costs the same whether it is the first of its day or the
+  twenty-thousandth. On the day of the upgrade that adds it, the files recorded before the upgrade
+  are not counted. The files of one
   partner are recorded one at a time (a lock per partner, in the transaction that records the
   file), so files that arrive at the same moment cannot all take the last place. A file that
   waits more than 5 seconds for the others gets 503 with `Retry-After: 1`, and is sent again.
@@ -1159,7 +1162,7 @@ accident. None is needed to run Libredi.
 | --- | --- |
 | `docker compose down --volumes`, `docker volume rm`, `docker system prune --volumes` | The database, and the SFTP gateway's host keys and folders: partners refuse a server whose host key changed, and cannot log in without their folder. Restore them from a backup ([backup](backup.md#restore)) |
 | Deleting files under `./data/archive` | Files the database refers to: messages that can no longer be read, replayed or delivered again |
-| `scripts/restore.sh` while the services run | The writes of the services during the restore, and their jobs: stop `api worker connectors sftp-gateway` first |
+| `scripts/restore.sh` with an old backup | Nothing for good: what came in since is in the database that it sets aside (`libredi_before_<time>`), until you drop it. The services go on from the backup, though: messages delivered since are delivered again |
 | Restoring over an upgraded database to roll back | Nothing at once, but the tables of the newer migrations stay and the next upgrade fails: roll back into a fresh database ([upgrades](upgrades.md)) |
 | Two stacks on one database or one archive folder | Each takes the other's jobs: one stack per database |
 
@@ -1304,7 +1307,8 @@ of the expiry, and the alert `LibrediCertificateExpiring` tells of it 10 days be
   the next check. `LibrediEndpointUntrusted` fires while
   `libredi_connector_endpoint_untrusted{endpoint,environment}` is 1. A refused endpoint is checked
   again every 10 minutes, so the alert stops soon after the fix (a restart clears it too).
-- Uploading our own certificates and rotating them (AS2) is not built yet.
+- The certificates of AS2, ours and the partners', have a page of their own, with how to change one
+  without a stop: [AS2](as2-gateway.md#changing-a-certificate).
 
 ## API tokens
 

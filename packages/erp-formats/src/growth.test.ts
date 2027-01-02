@@ -137,20 +137,30 @@ describe("the positions of a reader", () => {
 });
 
 describe("decoding a file of a single-byte encoding", () => {
-  it("takes a few times its size in memory: 20 MB in a heap of 96 MiB", async () => {
-    // As numbers, the codes of the whole file would take 160 MB.
-    const script = `
+  it.each([
+    ["windows-1252, one sign at the end", "windows-1252", 0x41, 0x80, "€"],
+    ["windows-1252, nothing but signs", "windows-1252", 0x80, 0x80, "€"],
+    ["windows-1253, nothing but Greek letters", "windows-1253", 0xe1, 0xe2, "β"],
+    ["cp850, nothing but accented letters", "cp850", 0x82, 0x8a, "è"],
+  ])(
+    "takes a few times its size in memory, 20 MB in a heap of 96 MiB: %s",
+    async (...given) => {
+      const [, encoding, most, last, letter] = given;
+      // As numbers, the codes of the whole file would take 160 MB.
+      const script = `
       import { decode } from "./src/encoding.ts";
-      const bytes = new Uint8Array(20_000_000).fill(0x41);
-      bytes[bytes.length - 1] = 0x80;
-      const { text } = decode(bytes, "windows-1252");
+      const bytes = new Uint8Array(20_000_000).fill(${most});
+      bytes[bytes.length - 1] = ${last};
+      const { text } = decode(bytes, "${encoding}");
       console.log(text.length, text.at(-1));
     `;
-    const { stdout } = await promisify(execFile)(
-      process.execPath,
-      ["--max-old-space-size=96", "--input-type=module", "-e", script],
-      { cwd: new URL("../", import.meta.url), timeout: 50_000, killSignal: "SIGKILL" },
-    );
-    expect(stdout.trim()).toBe("20000000 €");
-  }, 60_000);
+      const { stdout } = await promisify(execFile)(
+        process.execPath,
+        ["--max-old-space-size=96", "--input-type=module", "-e", script],
+        { cwd: new URL("../", import.meta.url), timeout: 50_000, killSignal: "SIGKILL" },
+      );
+      expect(stdout.trim()).toBe(`20000000 ${letter}`);
+    },
+    60_000,
+  );
 });

@@ -1,61 +1,186 @@
-# Test bench for the evaluation of OpenAS2 (docs/adr/0013-as2-gateway.md). Not part of
-# the Libredi deployment. Run it with scripts/run-all.sh, under the heavy-work lock.
+# Test bench of the AS2 gateway (docs/adr/0013-as2-gateway.md). Not part of the Libredi deployment.
+# matrix.py runs it, and chooses the partners by their profile; on a shared machine, one at a time.
 #
-# - oas2: OpenAS2 4.15.0, station LIBREDI, built from its tagged commit.
-# - gosync, goasync, gosyncz, goasyncz, goslow: the AS2 test partner of Libredi
-#   (tools/as2-partner), one station per variant (synchronous or asynchronous MDN, with or
-#   without compression); goslow is reached through a proxy at 5 MB/s, for the restart test.
-# - tools: the OpenSSL partner (openssl cms, curl), its capture server, and the slow proxies.
+# - as2-gateway: the image of infra/as2-gateway, as a deployment runs it, station LIBREDI.
+# - go: the AS2 test partner of Libredi (tools/as2-partner), one station per variant (a for an
+#   asynchronous MDN, z for compressed), and goslow, reached through a proxy at 5 MB/s.
+# - phase2, mendelson: two other implementations, the same four variants.
+# - tools: the OpenSSL partner (openssl cms only), its server, the partner whose receipts are wrong,
+#   the slow proxies, and the relay that stands for the connectors.
 name: libredi-as2-eval
 
 x-go: &go
+  profiles: [go]
   image: alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
   volumes:
     - ./run/bin/as2-partner:/usr/local/bin/as2-partner:ro
     - ./run/certs:/certs:ro
     - ./run/files:/files:ro
 
+# An image is built by the first service that runs it: several at once would race for its name.
+x-phase2: &phase2
+  profiles: [phase2]
+  image: libredi-as2-eval/phase2:6.3.2
+  volumes:
+    - ./run/certs:/certs:ro
+    - ./run/files:/files:ro
+  healthcheck:
+    test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8082'"]
+    interval: 2s
+    retries: 60
+
+x-mendelson: &mendelson
+  profiles: [mendelson]
+  image: libredi-as2-eval/mendelson:1.1b69
+  init: true
+  volumes:
+    - ./run/certs:/certs:ro
+    - ./run/files:/files:ro
+
+x-gateway: &gateway
+  image: libredi-as2-eval/as2-gateway:test
+  user: "${BENCH_UID:-1000}:${BENCH_GID:-1000}"
+  init: true
+  read_only: true
+  tmpfs: ["/tmp:nosuid,nodev,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 1536m
+  memswap_limit: 1536m
+  environment: &settings
+    # Short here: the partner that never sends its receipt, a message sent again. Longer than any
+    # station of the run takes for 50 MB on a busy machine (matrix.py).
+    AS2_RECEIPT_WAIT_SECONDS: "${BENCH_RECEIPT_WAIT:-100}"
+    AS2_RESEND_SECONDS: "5"
+  volumes:
+    - ./run/config:/run/as2:ro
+    - ./run/exchange:/var/lib/libredi/as2
+  stop_grace_period: 40s
+
+
 services:
-  oas2:
-    build: ./openas2
-    image: libredi-as2-eval/openas2:4.15.0
+  as2-gateway:
+    <<: *gateway
+    build: ../as2-gateway
+
+  # Two more replicas, which only receive; the second one finds its disk full.
+  as2-receiver:
+    <<: *gateway
     environment:
-      OPENAS2_PROPERTIES_FILE: /opt/openas2/config/openas2.properties
-    volumes:
-      - ./run/oas2-config:/opt/openas2/config
-      - ./run/oas2-data:/opt/openas2/data
-    stop_grace_period: 30s
+      <<: *settings
+      AS2_SENDS: "false"
+  as2-full:
+    <<: *gateway
+    environment:
+      <<: *settings
+      AS2_SENDS: "false"
+      AS2_MIN_FREE_BYTES: "1000000000000000000"
+    healthcheck: # its own says that it cannot work, and it is right
+      test: ["CMD", "true"]
 
   gosync:
     <<: *go
     command: >-
       as2-partner -self GOSYNC -cert /certs/gosync.pem -key /certs/gosync.key
-      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -partner LIBREDI,http://as2-gateway:10080,/certs/libredi.pem,http://as2-gateway:10081
       -out /data/in
   goasync:
     <<: *go
     command: >-
       as2-partner -self GOASYNC -cert /certs/goasync.pem -key /certs/goasync.key
-      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -partner LIBREDI,http://as2-gateway:10080,/certs/libredi.pem,http://as2-gateway:10081
       -async-url http://goasync:8081/ -out /data/in
   gosyncz:
     <<: *go
     command: >-
       as2-partner -self GOSYNCZ -cert /certs/gosyncz.pem -key /certs/gosyncz.key
-      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -partner LIBREDI,http://as2-gateway:10080,/certs/libredi.pem,http://as2-gateway:10081
       -out /data/in
   goasyncz:
     <<: *go
     command: >-
       as2-partner -self GOASYNCZ -cert /certs/goasyncz.pem -key /certs/goasyncz.key
-      -partner LIBREDI,http://oas2:10080,/certs/libredi.pem,http://oas2:10081
+      -partner LIBREDI,http://as2-gateway:10080,/certs/libredi.pem,http://as2-gateway:10081
       -async-url http://goasyncz:8081/ -out /data/in
   goslow:
     <<: *go
     command: >-
       as2-partner -self GOSLOW -cert /certs/goslow.pem -key /certs/goslow.key
-      -partner LIBREDI,http://tools:9001,/certs/libredi.pem,http://oas2:10081
+      -partner LIBREDI,http://tools:9001,/certs/libredi.pem,http://as2-gateway:10081
       -out /data/in
+
+  # phase2 (formerly as2-lib), one station per variant: a for an asynchronous MDN, z for compressed.
+  phase2:
+    <<: *phase2
+    build: ./phase2
+    environment:
+      SELF: PHASE2
+      CERT: /certs/phase2.pem
+      KEY: /certs/phase2.key
+      ASYNC_MDN_URL: http://phase2:8081/
+      PARTNER_URL: http://as2-gateway:10080
+  phase2a:
+    <<: *phase2
+    environment:
+      SELF: PHASE2A
+      CERT: /certs/phase2a.pem
+      KEY: /certs/phase2a.key
+      ASYNC_MDN_URL: http://phase2a:8081/
+      PARTNER_URL: http://as2-gateway:10080
+  phase2z:
+    <<: *phase2
+    environment:
+      SELF: PHASE2Z
+      CERT: /certs/phase2z.pem
+      KEY: /certs/phase2z.key
+      ASYNC_MDN_URL: http://phase2z:8081/
+      PARTNER_URL: http://as2-gateway:10080
+  phase2az:
+    <<: *phase2
+    environment:
+      SELF: PHASE2AZ
+      CERT: /certs/phase2az.pem
+      KEY: /certs/phase2az.key
+      ASYNC_MDN_URL: http://phase2az:8081/
+      PARTNER_URL: http://as2-gateway:10080
+
+  # mendelson opensource AS2, the same four variants: it chooses them for each partner.
+  mendelson:
+    <<: *mendelson
+    build: ./mendelson
+    environment:
+      SELF: MENDELSON
+      ASYNC: "0"
+      COMPRESS: "0"
+      SELF_HOST: mendelson
+      PEER_URL: http://as2-gateway:10080
+      # The 50 MB files: it asks for 1 GB at least, and fails on them with its default of 512 MB here.
+      JAVA_XMX: 1536m
+      TIMEOUT: "300"
+  mendelsona:
+    <<: *mendelson
+    environment:
+      SELF: MENDELSONA
+      ASYNC: "1"
+      COMPRESS: "0"
+      SELF_HOST: mendelsona
+      PEER_URL: http://as2-gateway:10080
+  mendelsonz:
+    <<: *mendelson
+    environment:
+      SELF: MENDELSONZ
+      ASYNC: "0"
+      COMPRESS: "1"
+      SELF_HOST: mendelsonz
+      PEER_URL: http://as2-gateway:10080
+  mendelsonaz:
+    <<: *mendelson
+    environment:
+      SELF: MENDELSONAZ
+      ASYNC: "1"
+      COMPRESS: "1"
+      SELF_HOST: mendelsonaz
+      PEER_URL: http://as2-gateway:10080
 
   tools:
     build: ./tools
@@ -65,7 +190,9 @@ services:
       - -c
       - >-
         slowproxy.py 9000 goslow 8080 5000000 &
-        slowproxy.py 9001 oas2 10080 5000000 &
+        slowproxy.py 9001 as2-gateway 10080 5000000 &
+        receipts.py 8090 &
+        relay.py 8095 &
         exec capture.py 8080
     volumes:
       - ./run/certs:/certs:ro

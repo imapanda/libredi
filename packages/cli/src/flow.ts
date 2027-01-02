@@ -12,6 +12,9 @@ import {
   loadFixedWidthFormat,
   loadJsonFormat,
   loadXmlFormat,
+  pathOf,
+  valuesOf,
+  whyNotReadable,
   type XmlFormat,
 } from "@libredi/erp-formats";
 import { parse } from "yaml";
@@ -19,6 +22,7 @@ import { contractProblem } from "./contract.ts";
 import { type MappingDocument, readMapping } from "./mapping-file.ts";
 import { reason } from "./plain.ts";
 import { InputError, type LoadedOverrides, readOverridesFiles } from "./registries.ts";
+import { missingIn, type Schema, type Shape, shapeOfMapping, shapeOfSchema } from "./shape.ts";
 
 /*
  * A flow file (contracts/flow): which mappings and which ERP format a conversion chains, the
@@ -31,6 +35,8 @@ import { InputError, type LoadedOverrides, readOverridesFiles } from "./registri
 export class FlowError extends Error {}
 
 export type ErpFormat = CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat | EInvoiceFormat;
+/** The formats that say where each value is in a file: an e-invoice format has no column to check. */
+type FileFormat = Exclude<ErpFormat, EInvoiceFormat>;
 
 /** The envelope of what an outbound flow writes, without what changes at each conversion. */
 export type FlowEnvelope = Omit<EnvelopeSettings, "reference" | "preparedAt">;
@@ -71,6 +77,8 @@ export interface Flow {
   readonly fixtures: readonly FlowFixture[];
   /** The folder the paths of the flow are relative to. */
   readonly folder: string;
+  /** What is probably a mistake, and does not stop the flow: a column that nothing fills. */
+  readonly warnings: readonly string[];
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -165,25 +173,36 @@ function checkChain(mappings: readonly MappingDocument[], files: readonly string
   return partner;
 }
 
-/** The top-level properties of a canonical document type. */
-function canonicalProperties(documentType: string): Set<string> {
-  const documents = canonicalSchemas.documents;
+/** What a canonical document of a type holds. */
+function canonicalShape(documentType: string): Shape {
+  const { common, documents } = canonicalSchemas;
   const schema = Object.hasOwn(documents, documentType) ? documents[documentType] : undefined;
-  return new Set(Object.keys((schema?.["properties"] as object | undefined) ?? {}));
+  return schema && shapeOfSchema(schema as Schema, common as Schema);
 }
 
 /**
  * The top-level properties of the documents a format reads or writes: the first name of each
  * path of a record type without source, of each `documentField`, and the source of a record type
- * with one (`lines`, `rows`). JSON and XML write whole documents: they say nothing of their shape.
+ * with one (`lines`, `rows`), and the same for the fields and records that describe a JSON or an
+ * XML file. Without them, JSON and XML write whole documents and say nothing of their shape.
  */
-function formatProperties(format: ErpFormat): Set<string> | null {
-  if (!("files" in format)) return null;
+function formatProperties(format: FileFormat): Set<string> | null {
   const names = new Set<string>();
   const first = (path: string) => path.split(/[.[]/)[0] as string;
+  if (!("files" in format)) {
+    const { tree } = format;
+    if (tree === undefined) return null;
+    const { file, fields, records, rows } = tree;
+    const own = rows === undefined ? [...file, ...fields] : file;
+    for (const { field } of own) if (field !== undefined) names.add(first(field));
+    for (const { source } of rows === undefined ? records : [rows]) names.add(first(source));
+    return names;
+  }
   for (const file of format.files) {
     for (const record of file.records) {
-      if (record.source !== undefined) names.add(first(record.source));
+      // One with a parent is in the items of that one, and not in the document.
+      if (record.source !== undefined && record.parent === undefined)
+        names.add(first(record.source));
       for (const column of record.columns) {
         if (record.source === undefined && column.field !== undefined)
           names.add(first(column.field));
@@ -198,7 +217,9 @@ function formatProperties(format: ErpFormat): Set<string> | null {
  * Checks that the format and the mapping next to it fit. The ERP mapping next to the format must
  * be about the syntax of the format (csv, fixed-width...), and when it writes, the format must
  * read only what it gives. With no ERP mapping, the format must read or write the canonical
- * document itself: every top-level property it names is one of that document.
+ * document itself: every top-level property it names is one of that document. Returns a warning
+ * for each value further down that is not there: such a column is empty in every file, or what it
+ * holds goes nowhere, and no conversion fails for it.
  */
 function checkFormat(
   format: ErpFormat,
@@ -206,8 +227,7 @@ function checkFormat(
   mappings: readonly MappingDocument[],
   files: readonly string[],
   direction: "inbound" | "outbound",
-): void {
-  const properties = formatProperties(format);
+): string[] {
   if (format.format === "einvoice") {
     const { documentType } = (mappings[0] as MappingDocument).flow.canonical;
     if (documentType !== "invoice" || mappings.length > 1) {
@@ -217,27 +237,30 @@ function checkFormat(
           : `${formatFile} writes invoices, and ${files[0]} is about ${documentType}`,
       );
     }
-    return;
+    return [];
   }
+  const properties = formatProperties(format);
   const next = direction === "inbound" ? mappings.length - 1 : 0;
   const erp = mappings.length > 1 ? (mappings[next] as MappingDocument) : undefined;
   if (erp === undefined) {
     const documentType = (mappings[0] as MappingDocument).flow.canonical.documentType;
-    const canonical = canonicalProperties(documentType);
+    const shape = canonicalShape(documentType);
+    const canonical = shape !== undefined && "names" in shape ? shape.names : new Map();
     const unknown = [...(properties ?? [])].filter((name) => !canonical.has(name));
     if (unknown.length > 0) {
       throw new FlowError(
         `${formatFile} ${direction === "inbound" ? "writes" : "reads"} ${unknown.join(", ")}, which a canonical ${documentType} does not have: add an ERP mapping between them, or use the paths of the canonical document`,
       );
     }
-    return;
+    return missingValues(format, formatFile, shape, `a canonical ${documentType}`, direction);
   }
   if (erp.flow.message.syntax !== format.format) {
     throw new FlowError(
       `${files[next]} is about a ${erp.flow.message.syntax} file, and ${formatFile} is a ${format.format} format`,
     );
   }
-  if (direction === "inbound" && properties !== null) {
+  if (direction === "outbound") return [];
+  if (properties !== null) {
     const given = new Set(Object.keys(erp.fields));
     const missing = [...properties].filter((name) => !given.has(name));
     if (missing.length > 0) {
@@ -246,6 +269,36 @@ function checkFormat(
       );
     }
   }
+  const shape = shapeOfMapping(erp.fields);
+  return missingValues(format, formatFile, shape, files[next] as string, direction);
+}
+
+/** Names of a list that a message shows; the others are counted. */
+const SHOWN_NAMES = 12;
+
+/** A warning for each value of the format that `giver`, of that shape, does not have. */
+function missingValues(
+  format: FileFormat,
+  formatFile: string,
+  shape: Shape,
+  giver: string,
+  direction: "inbound" | "outbound",
+): string[] {
+  return (valuesOf(format) ?? []).flatMap((value) => {
+    const missing = missingIn(shape, value);
+    if (missing === undefined) return [];
+    const { names } = missing;
+    const more = names.length > SHOWN_NAMES ? ` and ${names.length - SHOWN_NAMES} others` : "";
+    const has =
+      names.length === 0 ? "" : `; it has ${names.slice(0, SHOWN_NAMES).join(", ")}${more}`;
+    const result =
+      direction === "outbound"
+        ? `is read into ${pathOf(value)}`
+        : value.required
+          ? `is required and never there, so that every document ${value.sources.length > 0 ? "that has one " : ""}fails`
+          : "is empty in every file";
+    return [`${formatFile}: ${value.place} ${result}: ${giver} has no ${missing.path}${has}`];
+  });
 }
 
 /** Reads a flow file and the mappings and format it names, and checks that they fit together. */
@@ -290,12 +343,16 @@ export async function loadFlow(path: string): Promise<Flow> {
       `${mappingFile}: the message of a flow is an EDIFACT message with a version such as D.96A, not ${syntax} ${version}`,
     );
   }
-  if (direction === "outbound" && format.format !== "csv" && format.format !== "fixed-width") {
-    throw new FlowError(
-      `${flow.format}: an outbound flow reads ERP files, and ${format.format} is written only`,
-    );
+  const unreadable =
+    direction === "inbound"
+      ? undefined
+      : format.format === "einvoice"
+        ? "einvoice is written only"
+        : whyNotReadable(format);
+  if (unreadable !== undefined) {
+    throw new FlowError(`${flow.format}: an outbound flow reads ERP files, and ${unreadable}`);
   }
-  checkFormat(format, flow.format, mappings, flow.mappings, direction);
+  const warnings = checkFormat(format, flow.format, mappings, flow.mappings, direction);
 
   // What the schema cannot say: what depends on the direction, which the partner mapping gives.
   if (direction === "inbound" && flow.envelope !== undefined) {
@@ -370,6 +427,7 @@ export async function loadFlow(path: string): Promise<Flow> {
     overrides,
     fixtures,
     folder,
+    warnings,
   };
 }
 

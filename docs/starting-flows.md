@@ -93,6 +93,9 @@ endpoint of its own.
    `libredi test` ([partner onboarding](partner-onboarding.md)).
 3. **The ERP's side**: the ERP format (separator, decimal mark, encoding, columns) and the ERP
    mapping, so that a real export of the ERP reads, and that what is written imports.
+   [Describing an ERP file](erp-files.md) starts from a sample. For an ERP that exchanges XML or
+   JSON, [`xml-to-desadv`](../examples/flows/xml-to-desadv) and
+   [`orders-to-json`](../examples/flows/orders-to-json) show the same chain with such files.
 4. **The fixtures**: replace the reference files by anonymized files of your own, and run
    `libredi convert` until the output is the one expected, byte for byte. Keep them, and the
    fixtures of the mappings: they are the tests of the flow.

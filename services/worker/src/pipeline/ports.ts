@@ -73,6 +73,17 @@ export interface OutputFile {
   readonly size?: number;
   /** The connectors delivered it (transport.result). */
   readonly delivered?: boolean;
+  /** What the partner answered, when its transport has receipts. */
+  readonly receipt?: DeliveryReceipt;
+}
+
+/** The receipt of a delivery (contracts/jobs/transport-result): what an AS2 partner answered. */
+export interface DeliveryReceipt {
+  readonly kind: "as2-mdn";
+  readonly messageId: string;
+  readonly disposition: string;
+  readonly mic: string;
+  readonly at: string;
 }
 
 /** One document of a message, as recorded for the console (#122). */
@@ -148,6 +159,16 @@ export interface MessageStore {
     id: string,
     sha256: string,
   ): Promise<"unknown" | "already" | "some" | "all">;
+  /**
+   * Keeps what the partner answered to a file of the message (the MDN of AS2), with the file: the
+   * first one stays. Nothing for a file that is not one of its outputs.
+   */
+  recordReceipt(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+    receipt: DeliveryReceipt,
+  ): Promise<void>;
   /**
    * Claims the interchanges of an inbound message, all or none, so that the same interchange is
    * processed once whatever file it comes in: empty when it claimed them (or had already), else
@@ -373,8 +394,8 @@ export interface OutboundFlow {
   readonly overrides?: readonly OverridesView[];
   /** The ERP mappings first, the partner's mapping last. */
   readonly mappings: readonly FlowMapping[];
-  /** The ERP format it reads: CSV or fixed width. */
-  readonly format: CsvFormat | FixedWidthFormat;
+  /** The ERP format it reads; an XML or JSON format describes its file (`fields`, `records`). */
+  readonly format: CsvFormat | FixedWidthFormat | JsonFormat | XmlFormat;
   /**
    * The envelope of the interchanges, without the reference and the date of each, nor the test
    * indicator, which the environment of the message gives (#604).
