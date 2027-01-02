@@ -61,7 +61,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
   const bury = (
     queue: string,
     messageId: string | undefined,
-    given: { group?: string; reason?: string; days?: number } = {},
+    given: { group?: string; reason?: string; days?: number; payload?: object } = {},
   ) =>
     owner.query(
       `INSERT INTO pgmq.q_${queue}_dlq (vt, enqueued_at, headers, message)
@@ -73,7 +73,11 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
           id: "1",
           reason: given.reason ?? "5 attempts, the last failed: 421 too many connections",
           attempts: 5,
-          message: { type: "transport.deliver", ...(messageId === undefined ? {} : { messageId }) },
+          message: {
+            type: "transport.deliver",
+            ...(messageId === undefined ? {} : { messageId }),
+            ...(given.payload === undefined ? {} : { payload: given.payload }),
+          },
         },
       ],
     );
@@ -186,38 +190,82 @@ describe.skipIf(TEST_DATABASE_URL === "")("dead letters on PostgreSQL", () => {
     expect(sent.rows).toEqual([{ headers: { "x-pgmq-group": "test/erp" }, read_ct: 0 }]);
   });
 
-  it("keeps the CONTRL that a partner still waits for, whatever became of its message", async () => {
-    const file = "a1".repeat(32);
-    const answer = "b2".repeat(32);
-    const of = async (id: string, sha256: string, reason: string | null = null) =>
+  describe("judged by its own file", () => {
+    const erp = "a1".repeat(32);
+    const second = "a2".repeat(32);
+    const contrl = "b2".repeat(32);
+    /** Records the files that a message sends; those of `delivered` have reached their endpoint. */
+    const outputs = async (id: string, files: string[], delivered: string[] = []) => {
+      for (const file of files) {
+        await owner.query(
+          "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1) ON CONFLICT DO NOTHING",
+          [file],
+        );
+      }
+      await owner.query("SELECT * FROM api.record_output($1, '{}', $2)", [
+        id,
+        JSON.stringify(files.map((sha256, i) => ({ sha256, fileName: `orders-${i}.csv` }))),
+      ]);
+      for (const file of delivered) {
+        await owner.query("SELECT api.worker_mark_delivered($1, $2, now())", [id, file]);
+      }
+    };
+    const of = async (messageId: string, archiveSha256: string, reason: string | null = null) =>
       (
         await owner.query<{ fate: string }>("SELECT api.letter_fate($1, $2, $3) AS fate", [
           DELIVER,
-          { messageId: id, payload: { archiveSha256: sha256 } },
+          { messageId, payload: { archiveSha256 } },
           reason,
         ])
       ).rows[0]?.fate;
-    await owner.query(
-      "INSERT INTO api.archive_objects (sha256, size) VALUES (decode($1, 'hex'), 1)",
-      [file],
-    );
-    const delivered = await message("delivered");
-    const replayed = await message("failed");
-    await message("received", replayed);
-    for (const id of [delivered, replayed]) {
-      await owner.query("SELECT * FROM api.record_output($1, '{}', $2)", [
-        id,
-        JSON.stringify([{ sha256: file, fileName: "orders.csv" }]),
-      ]);
-    }
-    // The ERP has its file, or gets it from the replay; neither answers the partner.
-    expect(await of(delivered, file)).toBe("done");
-    expect(await of(delivered, answer)).toBe("waits");
-    expect(await of(replayed, file)).toBe("replayed");
-    expect(await of(replayed, answer)).toBe("waits");
-    const unsure = "the mail server did not say whether it took the mail: EOF";
-    expect(await of(delivered, answer, unsure)).toBe("unsure");
-    expect(await of(delivered, file, unsure)).toBe("done");
+
+    it("keeps the CONTRL that a partner waits for, whatever became of the message it answers", async () => {
+      const delivered = await message("delivered");
+      const replayed = await message("failed");
+      await message("received", replayed);
+      for (const id of [delivered, replayed]) await outputs(id, [erp]);
+      // The ERP has its file, or gets it from the replay; neither answers the partner.
+      expect(await of(delivered, erp)).toBe("done");
+      expect(await of(delivered, contrl)).toBe("waits");
+      expect(await of(replayed, erp)).toBe("replayed");
+      expect(await of(replayed, contrl)).toBe("waits");
+      const unsure = "the mail server did not say whether it took the mail: EOF";
+      expect(await of(delivered, contrl, unsure)).toBe("unsure");
+      expect(await of(delivered, erp, unsure)).toBe("done");
+
+      // The same through the functions: never removed, and sent again once asked.
+      for (const [id, sha256] of [
+        [delivered, erp],
+        [delivered, contrl],
+        [replayed, contrl],
+      ] as const) {
+        await bury(DELIVER, id, { days: 400, payload: { archiveSha256: sha256 } });
+      }
+      const list = "SELECT fate, letters::int FROM api.dead_letters($1) ORDER BY fate";
+      expect((await owner.query(list, [DELIVER])).rows).toEqual(
+        [
+          { fate: "waits", letters: 2 },
+          { fate: "done", letters: 1 },
+        ].toSorted((a, b) => (a.fate < b.fate ? -1 : 1)),
+      );
+      const purge = "SELECT removed::int FROM api.purge_letters($1, interval '90 days')";
+      expect((await owner.query(purge, [DELIVER])).rows).toEqual([{ removed: 1 }]);
+      expect(await left()).toEqual([delivered, replayed]);
+      const send = "SELECT moved::int FROM api.redrive_letters($1)";
+      expect((await owner.query(send, [DELIVER])).rows).toEqual([{ moved: 2 }]);
+      expect(await left(DELIVER)).toEqual([delivered, replayed]);
+    });
+
+    it("sends the file of a message that did not go, and not the one that did", async () => {
+      const id = await message("mapped");
+      await outputs(id, [erp, second], [erp]);
+      await owner.query("BEGIN");
+      await owner.query("SET LOCAL session_replication_role = replica");
+      await owner.query("UPDATE api.messages SET state = 'failed' WHERE id = $1", [id]);
+      await owner.query("COMMIT");
+      expect(await of(id, erp)).toBe("done");
+      expect(await of(id, second)).toBe("waits");
+    });
   });
 
   // The worker has not recorded yet what the connectors reported: the reason of the letter tells.

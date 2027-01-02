@@ -589,8 +589,7 @@ scripts/dead-letters.sh purge connectors_deliver --older-than 90 --yes
 It removes what is `replayed`, `done`, `scheduled`, `alert` or `unreadable`: look at what it shows
 without `--yes`, as an alert that was never sent is among them. It never removes a letter whose job
 is still to be done, or may be (`unsure`), nor one that keeps the error of a message that is still
-`failed`. Nothing
-removes dead letters by itself.
+`failed`. Nothing removes dead letters by itself.
 
 What a delivery sent twice does depends on the endpoint:
 

@@ -17,13 +17,14 @@ SET LOCAL ROLE libredi_owner;
 --   unsure      a mail whose server did not say whether it took it (UNCONFIRMED): its recipient may
 --               have it, and is asked before this letter is sent, alone
 --   replayed    the message was replayed: sending the job too would deliver its file twice
---   done        nothing is left to do: the message was delivered or acknowledged, or the partner
---               refused it, and so has the file; or it is a duplicate, or past its retention
+--   done        nothing is left to do: this file was delivered, or its message was, or acknowledged,
+--               or refused by the partner, who has the file then; or it is a duplicate, or past its
+--               retention
 --   scheduled   a job of a schedule, about no message: the next one does its work
 --   unreadable  the job names no message and should: who sent it is to be found first
--- A CONTRL waits whatever became of the message it answers: the message may be delivered to the ERP,
--- or replayed, which does not answer the partner again. It is a file of no output of the message, as
--- for the worker.
+-- A delivery is judged by its own file first. A file of no output of the message is a CONTRL, as for
+-- the worker: it waits whatever became of the message it answers, which may be delivered to the ERP,
+-- or replayed, which does not answer the partner again.
 CREATE FUNCTION api.letter_fate(p_queue text, p_job jsonb, p_reason text DEFAULT NULL) RETURNS text
 LANGUAGE plpgsql
 STABLE
@@ -33,12 +34,13 @@ DECLARE
   message_id text := p_job ->> 'messageId';
   message_state text;
   replayed boolean;
-  received boolean; -- by the partner, whatever became of the message then
+  received boolean; -- by who it is for, whatever became of the message then
   unconfirmed boolean;
   unsure boolean := p_queue = 'connectors_deliver'
     AND coalesce(p_reason ~ 'did not say whether it took the mail|past the point of no return', false);
-  file text := p_job #>> '{payload,archiveSha256}';
-  answer boolean;
+  file text := CASE WHEN p_queue = 'connectors_deliver' THEN p_job #>> '{payload,archiveSha256}' END;
+  output boolean; -- whether the file is one of the message's outputs, NULL when the job names none
+  sent boolean;
 BEGIN
   IF p_queue IN ('worker_schedules', 'worker_retention') THEN
     RETURN 'scheduled';
@@ -49,20 +51,23 @@ BEGIN
       m.error ->> 'code' IS NOT DISTINCT FROM 'CONTRL_REJECTED'
         OR EXISTS (SELECT FROM api.transitions t WHERE t.message_id = m.id AND t.to_state = 'delivered'),
       p_queue = 'connectors_deliver' AND m.error ->> 'code' IS NOT DISTINCT FROM 'UNCONFIRMED',
-      p_queue = 'connectors_deliver' AND file IS NOT NULL AND NOT EXISTS (
-        SELECT FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
-          WHERE o.message_id = m.id AND encode(f.sha256, 'hex') = file)
-    INTO message_state, replayed, received, unconfirmed, answer
-    FROM api.messages m WHERE m.id = message_id::uuid;
+      CASE WHEN file IS NOT NULL THEN outputs.found > 0 END, outputs.delivered > 0
+    INTO message_state, replayed, received, unconfirmed, output, sent
+    FROM api.messages m, LATERAL (
+      SELECT count(*) AS found, count(f.delivered_at) AS delivered
+        FROM api.outputs o JOIN api.output_files f ON f.output_id = o.id
+        WHERE o.message_id = m.id AND encode(f.sha256, 'hex') = file
+    ) AS outputs
+    WHERE m.id = message_id::uuid;
   IF NOT FOUND THEN
     -- The id of an alert is a UUID of version 8, made of its event (services/worker, alerts.ts);
     -- those of messages are of version 7.
     RETURN CASE WHEN substr(message_id, 15, 1) = '8' THEN 'alert' ELSE 'done' END;
-  ELSIF answer THEN
+  ELSIF NOT output THEN
     RETURN CASE WHEN unsure THEN 'unsure' ELSE 'waits' END;
   ELSIF replayed THEN
     RETURN 'replayed';
-  ELSIF received OR message_state IN ('delivered', 'acknowledged', 'duplicate') THEN
+  ELSIF sent OR received OR message_state IN ('delivered', 'acknowledged', 'duplicate') THEN
     RETURN 'done';
   ELSIF unsure OR unconfirmed THEN
     RETURN 'unsure';
