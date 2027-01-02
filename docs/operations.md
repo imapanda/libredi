@@ -233,7 +233,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
-  SFTP gateway's `in/` folder, and send it again later.
+  SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
+  too (`docker compose restart connectors`): they wait as long as they were told, until the next
+  day, before they ask again.
 - **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
   it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
   gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
