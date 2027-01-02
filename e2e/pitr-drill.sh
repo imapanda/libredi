@@ -173,16 +173,12 @@ services:
       - $work/erp:/srv/erp
 YAML
 # Point-in-time recovery, as the guide turns it on: the folder, the settings, the restart.
-with_pitr() {
-  grep -q '^COMPOSE_FILE=.*compose\.pitr\.yaml' "$1/.env" ||
-    sed -i -E 's/^(COMPOSE_FILE=compose\.yaml)(.*)$/\1:compose.pitr.yaml\2/' "$1/.env"
-}
 cat >>"$old/.env" <<ENV
 LIBREDI_DRILL_TOKEN=$(cat "$old/first-admin-token")
 LIBREDI_PITR_PATH=$shm/pitr
 LIBREDI_PITR_RECIPIENTS=$kept/keys/recipients.txt
 ENV
-with_pitr "$old"
+sed -i -E 's/^(COMPOSE_FILE=compose\.yaml)(.*)$/\1:compose.pitr.yaml\2/' "$old/.env"
 step "$old" docker compose up --detach --wait
 step "$old" docker compose restart worker
 for flow in "orders-to-csv partner-drop erp-orders" "csv-to-desadv erp-despatch partner-in"; do
@@ -336,7 +332,7 @@ cp -R "$kept/config" "$new/config"
 cp "$kept/compose.override.yaml" "$new/compose.override.yaml"
 sh scripts/install.sh --source "$repo" --build --dir "$new" --port "$http_port" --sftp >"$work/install-new.log" 2>&1 ||
   { tail -n 30 "$work/install-new.log" >&2; exit 1; }
-with_pitr "$new"
+grep -q '^COMPOSE_FILE=.*compose\.pitr\.yaml' "$new/.env" || die "install.sh took the overlay out of COMPOSE_FILE"
 step "$new" docker compose up --detach --wait --no-deps postgres
 took "install the new machine" "$recovery"
 start=$(now)

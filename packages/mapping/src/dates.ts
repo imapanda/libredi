@@ -9,16 +9,11 @@ import jsonata from "jsonata";
 const ISO_8601 =
   /^(\d{4})(?:-([01]\d))?(?:-([0-3]\d))?(?:T([0-2]\d):([0-5]\d):([0-5]\d))?(?:\.(\d+))?(?:([+-])([0-2]\d):?([0-5]\d)|Z)?$/;
 
-/** The error JSONata gives for a timestamp it cannot read, so that the message is its own. */
-const unreadable = (timestamp: unknown) => ({
+/** The error JSONata gives for a timestamp it cannot read, with the picture it was read with. */
+const unreadable = (timestamp: unknown, picture?: unknown) => ({
   code: "D3110",
-  // A partner's value goes into the message: 100 characters of it at most.
-  value:
-    typeof timestamp === "string" && timestamp.length > 100
-      ? `${timestamp.slice(0, 100)}...`
-      : typeof timestamp === "string"
-        ? timestamp
-        : typeof timestamp,
+  value: timestamp,
+  picture,
   stack: new Error().stack,
 });
 
@@ -132,7 +127,7 @@ export async function toMillisUtc(
     typeof picture !== "string" ||
     !(await writesBack(millis, timestamp, picture))
   ) {
-    throw unreadable(timestamp);
+    throw unreadable(timestamp, picture);
   }
   return millis;
 }
