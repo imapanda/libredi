@@ -136,6 +136,11 @@ func TestFilesWaitWhileTheIntakeRefusesTheToken(t *testing.T) {
 				t.Errorf("refusals still counted once the files are taken: %d, then %d", before, n)
 			}
 			// Each file taken says the message it became, to follow it from there (docs/observability.md).
+			// Its line is written before it leaves the folder.
+			eventually(t, "the folder empty", func() bool {
+				left, _ := filepath.Glob(filepath.Join(src, "invoice-*.csv"))
+				return len(left) == 0
+			})
 			cancel()
 			<-done
 			if n := len(regexp.MustCompile(`"msg":"file received","traceId":"[0-9a-f]{32}".*"messageId":"msg-1"`).FindAllString(logs.String(), -1)); n != 3 {

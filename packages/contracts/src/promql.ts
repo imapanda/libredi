@@ -1,15 +1,11 @@
 /*
  * What a PromQL expression reads, as far as the checks of infra/observability need it: the metrics, and
- * the labels asked of each. Not a parser: promtool checks the syntax (scripts/check-observability.sh).
+ * the labels and values asked of each. Not a parser: promtool checks the syntax
+ * (scripts/check-observability.sh). What it could not read, it refuses, rather than see nothing in it.
  */
 
-/** The words of PromQL that the expressions of this repository use: any other name is a metric. */
-const WORDS = new Set(
-  `abs absent and avg bool bottomk by clamp_max clamp_min count count_over_time day_of_week group
-  group_left group_right histogram_quantile hour ignoring increase label_replace max max_over_time min
-  min_over_time offset on or predict_linear quantile rate resets scalar sort_desc sum time topk unless
-  vector without`.split(/\s+/),
-);
+/** The words of PromQL between expressions. A name before a parenthesis is a function, or one of them. */
+const WORDS = new Set(["and", "or", "unless", "offset", "bool", "atan2", "Inf", "NaN"]);
 
 /** A metric an expression reads, the labels it selects or groups it by, and the values it asks. */
 export interface Read {
@@ -25,11 +21,27 @@ export interface Matcher {
 }
 
 const STRING = /"(?:[^"\\]|\\.)*"/g;
+const GROUPING = /\b(by|without|on|ignoring|group_left|group_right)\s*\(([^)]*)\)/g;
+const spaces = (part: string) => " ".repeat(part.length);
 const names = (list: string) =>
   list
     .split(",")
     .map((name) => name.trim())
     .filter((name) => name !== "");
+
+/** The expression with its strings blanked, each at its place: they may hold any character. */
+function withoutStrings(expression: string): string {
+  const text = expression.replace(STRING, (part) => `"${" ".repeat(part.length - 2)}"`);
+  const why = /['`]/.test(text)
+    ? 'quote with "'
+    : /(?:^|[^\w:\s])\s*\{/.test(text)
+      ? "name the metric before its braces"
+      : /\)\s*(?:by|without)\s*\(/.test(text)
+        ? "group before the parenthesis: sum by (x) (...)"
+        : undefined;
+  if (why !== undefined) throw new Error(`promql.ts does not read this, ${why}: ${expression}`);
+  return text;
+}
 
 /** The end of the group that opens at `start`, its closing parenthesis included. */
 function closing(text: string, start: number): number {
@@ -43,20 +55,15 @@ function closing(text: string, start: number): number {
 
 /** The metrics of an expression, each with the labels that its matchers and groupings name. */
 export function readsOf(expression: string): Read[] {
-  // Strings hold no metric, and may hold any character: blanked, in matchers too.
-  const text = expression.replace(STRING, (part) => `"${" ".repeat(part.length - 2)}"`);
+  const text = withoutStrings(expression);
   const reads: { metric: string; at: number; labels: Set<string>; matchers: Matcher[] }[] = [];
-  // A grouping is no metric, and neither is a range or a matcher: blanked, each at its place.
-  const bare = text
-    .replace(/\{[^}]*\}|\[[^\]]*\]/g, (part) => " ".repeat(part.length))
-    .replace(/\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)/g, (part) =>
-      " ".repeat(part.length),
-    );
-  for (const match of bare.matchAll(/(?<![\w.$])[a-zA-Z_][a-zA-Z0-9_]*\b/g)) {
-    if (WORDS.has(match[0])) continue;
+  // A grouping is no metric, and neither is a range or a matcher.
+  const bare = text.replace(/\{[^}]*\}|\[[^\]]*\]/g, spaces).replace(GROUPING, spaces);
+  for (const match of bare.matchAll(/(?<![\w.$:])[a-zA-Z_:][\w:]*/g)) {
+    const after = match.index + match[0].length;
+    if (WORDS.has(match[0]) || /^\s*\(/.test(bare.slice(after))) continue;
     const labels = new Set<string>();
     const matchers: Matcher[] = [];
-    const after = match.index + match[0].length;
     const inside = /^\s*\{([^}]*)\}/.exec(text.slice(after));
     for (const found of inside?.[0].matchAll(
       /([a-zA-Z_][a-zA-Z0-9_]*)\s*(=~|!~|!=|=)\s*("[^"]*")/g,
@@ -73,22 +80,10 @@ export function readsOf(expression: string): Read[] {
     }
     reads.push({ metric: match[0], at: match.index, labels, matchers });
   }
-  // `sum by (l) (...)`, and `sum(...) by (l)`: every metric inside must have the label.
-  for (const match of text.matchAll(/\bby\s*\(([^)]*)\)\s*(\()?/g)) {
-    let start: number;
-    let end: number;
-    if (match[2] === "(") {
-      start = match.index + match[0].length - 1;
-      end = closing(text, start);
-    } else {
-      end = text.lastIndexOf(")", match.index) + 1;
-      start = end;
-      for (let depth = 0; start > 0; ) {
-        start--;
-        if (text[start] === ")") depth++;
-        else if (text[start] === "(" && --depth === 0) break;
-      }
-    }
+  // `sum by (l) (...)`: every metric inside must have the label.
+  for (const match of text.matchAll(/\bby\s*\(([^)]*)\)\s*\(/g)) {
+    const start = match.index + match[0].length - 1;
+    const end = closing(text, start);
     for (const read of reads) {
       if (read.at < start || read.at >= end) continue;
       for (const label of names(match[1] as string)) read.labels.add(label);
@@ -97,13 +92,20 @@ export function readsOf(expression: string): Read[] {
   return reads.map(({ metric, labels, matchers }) => ({ metric, labels: [...labels], matchers }));
 }
 
+/** The labels that join two sides (`on (l)`), or go from one to the other (`group_left (l)`). */
+export function joinsOf(expression: string): { word: string; label: string }[] {
+  return [...withoutStrings(expression).matchAll(GROUPING)].flatMap(([, word = "", list = ""]) =>
+    word === "by" || word === "without" ? [] : names(list).map((label) => ({ word, label })),
+  );
+}
+
 /**
- * The labels of what an expression gives: those its outermost aggregation groups by, `le` apart, which
- * histogram_quantile takes; undefined without one, when the series keep their own.
+ * The labels of what an expression gives: those its first aggregation, which is the outermost, groups
+ * by, `le` apart, which histogram_quantile takes; undefined without one, when the series keep theirs.
  */
 export function resultLabels(expression: string): string[] | undefined {
   const first = /\b(?:sum|max|min|avg|count)\s*(?:by\s*\(([^)]*)\))?\s*\(/.exec(
-    expression.replace(STRING, '""'),
+    withoutStrings(expression),
   );
   if (first === null) return undefined;
   return names(first[1] ?? "").filter((label) => label !== "le");

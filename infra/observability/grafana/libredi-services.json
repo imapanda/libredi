@@ -46,21 +46,22 @@
     {
       "type": "stat",
       "title": "Replicas up",
-      "description": "Replicas that answer the scrape of Prometheus, by service.",
+      "description": "Replicas that answer the scrape of Prometheus, by service: 0 when none does.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 8,
-        "w": 24,
+        "h": 5,
+        "w": 12,
         "x": 0,
         "y": 1
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -85,12 +86,183 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
-          "expr": "sum by (service) (up{job=\"libredi\"})",
+          "expr": "sum(up{job=\"libredi\", service=\"api\"}) or vector(0)",
+          "legendFormat": "api",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        },
+        {
+          "expr": "sum(up{job=\"libredi\", service=\"worker\"}) or vector(0)",
+          "legendFormat": "worker",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
+        },
+        {
+          "expr": "sum(up{job=\"libredi\", service=\"translator\"}) or vector(0)",
+          "legendFormat": "translator",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C"
+        },
+        {
+          "expr": "sum(up{job=\"libredi\", service=\"mcp\"}) or vector(0)",
+          "legendFormat": "mcp",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "D"
+        },
+        {
+          "expr": "sum(up{job=\"libredi\", service=\"connectors\"}) or vector(0)",
+          "legendFormat": "connectors",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "E"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Replicas that do not answer",
+      "description": "Found, and silent: they hang, or start.",
+      "id": 3,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "no data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "expr": "count(up{job=\"libredi\"} == 0) or vector(0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Starts again, last half hour",
+      "description": "Of the youngest replica of each service; alert at 3.",
+      "id": 4,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "no data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 3
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "expr": "resets((min by (service) (process_uptime_seconds{job=\"libredi\"}))[30m:1m])",
           "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -102,13 +274,13 @@
     {
       "type": "row",
       "title": "HTTP",
-      "id": 3,
+      "id": 5,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 9
+        "y": 6
       },
       "panels": []
     },
@@ -116,7 +288,7 @@
       "type": "timeseries",
       "title": "Requests per second",
       "description": "By service, every route included.",
-      "id": 4,
+      "id": 6,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -125,11 +297,12 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 10
+        "y": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -164,8 +337,8 @@
     {
       "type": "timeseries",
       "title": "Server errors",
-      "description": "Share of answers with a 5xx status, by service.",
-      "id": 5,
+      "description": "Share of answers with a 5xx status, by service, health checks apart.",
+      "id": 7,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -174,11 +347,12 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 10
+        "y": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -200,7 +374,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (service) (rate(libredi_http_requests_total{status=~\"5..\"}[5m])) / sum by (service) (rate(libredi_http_requests_total[5m]))",
+          "expr": "sum by (service) (rate(libredi_http_requests_total{status=~\"5..\", route!=\"/healthz\"}[5m])) / sum by (service) (rate(libredi_http_requests_total{route!=\"/healthz\"}[5m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "prometheus",
@@ -214,7 +388,7 @@
       "type": "timeseries",
       "title": "Latency, 95th percentile",
       "description": "By service.",
-      "id": 6,
+      "id": 8,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -223,11 +397,12 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 10
+        "y": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -263,7 +438,7 @@
       "type": "timeseries",
       "title": "Requests in flight",
       "description": "Requests being handled, by service.",
-      "id": 7,
+      "id": 9,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -272,11 +447,12 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 10
+        "y": 7
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -312,7 +488,7 @@
       "type": "timeseries",
       "title": "Routes that fail",
       "description": "Requests answered with a 5xx per minute, by service and route, the ten worst.",
-      "id": 8,
+      "id": 10,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -321,11 +497,12 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 18
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -361,7 +538,7 @@
       "type": "timeseries",
       "title": "Slowest routes, 95th percentile",
       "description": "By service and route, the ten slowest, health checks apart.",
-      "id": 9,
+      "id": 11,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -370,11 +547,12 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 18
+        "y": 15
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -409,13 +587,13 @@
     {
       "type": "row",
       "title": "Resources",
-      "id": 10,
+      "id": 12,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 26
+        "y": 23
       },
       "panels": []
     },
@@ -423,7 +601,7 @@
       "type": "timeseries",
       "title": "CPU",
       "description": "CPU time per second of each replica: 1 is one core in full use.",
-      "id": 11,
+      "id": 13,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -432,11 +610,12 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -472,7 +651,7 @@
       "type": "timeseries",
       "title": "Memory",
       "description": "Resident memory of each replica.",
-      "id": 12,
+      "id": 14,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -481,11 +660,12 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -520,8 +700,8 @@
     {
       "type": "timeseries",
       "title": "Heap",
-      "description": "JavaScript heap in use, by replica: a heap that only grows is a leak.",
-      "id": 13,
+      "description": "In use, by replica: a heap that only grows is a leak. Of Node.js, and of the connectors' Go.",
+      "id": 15,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -530,11 +710,12 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -563,6 +744,15 @@
             "uid": "${datasource}"
           },
           "refId": "A"
+        },
+        {
+          "expr": "go_heap_inuse_bytes{job=\"libredi\"}",
+          "legendFormat": "{{service}} {{instance}} (Go)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
         }
       ]
     },
@@ -570,7 +760,7 @@
       "type": "timeseries",
       "title": "Event loop lag, 99th percentile",
       "description": "A lag that grows means a replica is overloaded.",
-      "id": 14,
+      "id": 16,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -579,11 +769,12 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 27
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -617,14 +808,14 @@
     },
     {
       "type": "row",
-      "title": "Traces",
-      "id": 15,
+      "title": "What watches",
+      "id": 17,
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 35
+        "y": 32
       },
       "panels": []
     },
@@ -632,20 +823,21 @@
       "type": "timeseries",
       "title": "Spans per minute",
       "description": "Sent to the collector, and lost (an export that failed or a full queue).",
-      "id": 16,
+      "id": 18,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 36
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -683,6 +875,56 @@
             "uid": "${datasource}"
           },
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Figures not recorded, last hour",
+      "description": "By metric: it has too many label sets, and a part of what happens is not in it.",
+      "id": 19,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "None",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "expr": "sum by (service, metric) (increase(libredi_metric_series_dropped_total[1h])) > 0",
+          "legendFormat": "{{service}} {{metric}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
         }
       ]
     }

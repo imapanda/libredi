@@ -61,6 +61,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -77,6 +78,11 @@
                 "value": 0.9
               }
             ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
           },
           "min": 0,
           "max": 1
@@ -120,6 +126,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -136,6 +143,11 @@
                 "value": 0.9
               }
             ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
           },
           "min": 0,
           "max": 1
@@ -179,6 +191,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -213,7 +226,7 @@
     {
       "type": "timeseries",
       "title": "Disks of the machine",
-      "description": "Used, from node_exporter: Docker's images, build cache and logs share them.",
+      "description": "Used, from node_exporter: Docker's images, build cache and logs share them. No data with the node_exporter of compose.monitoring.yaml, which does not read them (docs/operations.md).",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -228,6 +241,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -244,6 +258,11 @@
                 "value": 0.9
               }
             ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
           },
           "min": 0,
           "max": 1
@@ -300,6 +319,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -323,12 +343,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "time() - max(libredi_backup_last_success_timestamp_seconds)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -355,6 +378,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -378,12 +402,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "time() - max(libredi_backup_last_verified_timestamp_seconds)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -410,6 +437,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -429,12 +457,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "max(libredi_backup_last_size_bytes)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -459,7 +490,7 @@
     {
       "type": "stat",
       "title": "PostgreSQL answers",
-      "description": "1 when scripts/check-postgres.sh could query it, every minute.",
+      "description": "1 when scripts/check-postgres.sh could query it. No data when the check itself stopped.",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -467,13 +498,14 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
+        "w": 4,
         "x": 0,
         "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -498,12 +530,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
-          "expr": "max(libredi_postgres_up)",
+          "expr": "max(libredi_postgres_up) and on () time() - max(libredi_postgres_check_timestamp_seconds) < 300",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -514,8 +549,8 @@
     },
     {
       "type": "stat",
-      "title": "Transaction ids",
-      "description": "Age of the oldest frozen transaction id: wraparound at 2.1 billion, alert at 1 billion.",
+      "title": "Since the last checks",
+      "description": "The figures of this page are those of the last one: every minute for PostgreSQL, every few minutes for the storage. Alerts past 5 and 30 minutes.",
       "id": 12,
       "datasource": {
         "type": "prometheus",
@@ -523,13 +558,88 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 6,
+        "w": 8,
+        "x": 4,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "no data",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 900
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "expr": "time() - max(libredi_postgres_check_timestamp_seconds)",
+          "legendFormat": "PostgreSQL",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A"
+        },
+        {
+          "expr": "time() - max(libredi_storage_check_timestamp_seconds)",
+          "legendFormat": "storage",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Transaction ids",
+      "description": "Age of the oldest frozen transaction id: PostgreSQL stops writing at 2 billion, alert at 1 billion.",
+      "id": 13,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 12,
         "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -558,12 +668,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "max(libredi_postgres_xid_age)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -576,20 +689,21 @@
       "type": "stat",
       "title": "Inactive replication slots",
       "description": "Libredi uses none: a slot left behind keeps every WAL file.",
-      "id": 13,
+      "id": 14,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 12,
+        "w": 4,
+        "x": 16,
         "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -614,12 +728,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "max(libredi_postgres_replication_slots_inactive)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -632,20 +749,21 @@
       "type": "stat",
       "title": "WAL",
       "description": "Size of the WAL folder.",
-      "id": 14,
+      "id": 15,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 18,
+        "w": 4,
+        "x": 20,
         "y": 24
       },
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -665,12 +783,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "max(libredi_postgres_wal_bytes)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -683,7 +804,7 @@
       "type": "timeseries",
       "title": "Connections",
       "description": "By state, and the most clients may open.",
-      "id": 15,
+      "id": 16,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -697,6 +818,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -741,7 +863,7 @@
       "type": "timeseries",
       "title": "Longest transaction",
       "description": "Running, and idle in a transaction; alerts at 15 and 5 minutes.",
-      "id": 16,
+      "id": 17,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -755,6 +877,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -799,7 +922,7 @@
       "type": "timeseries",
       "title": "Size of the databases",
       "description": "Libredi's, the SFTP gateway's, PostgreSQL's own.",
-      "id": 17,
+      "id": 18,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -813,6 +936,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -848,7 +972,7 @@
       "type": "timeseries",
       "title": "Deadlocks per hour",
       "description": "Each rolled a transaction back; its job is tried again.",
-      "id": 18,
+      "id": 19,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -862,6 +986,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -896,7 +1021,7 @@
     {
       "type": "row",
       "title": "Queues (pgmq)",
-      "id": 19,
+      "id": 20,
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -910,7 +1035,7 @@
       "type": "timeseries",
       "title": "Jobs waiting",
       "description": "By queue, dead-letter queues included (they wait for a person).",
-      "id": 20,
+      "id": 21,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -924,6 +1049,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -959,7 +1085,7 @@
       "type": "timeseries",
       "title": "Oldest job waiting",
       "description": "By queue; alert past 10 minutes (not for dead letters).",
-      "id": 21,
+      "id": 22,
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -973,6 +1099,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [

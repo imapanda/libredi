@@ -19,6 +19,8 @@ export interface CataloguedMetric {
   readonly type: "counter" | "gauge" | "histogram";
   readonly help: string;
   readonly labels: readonly string[];
+  /** The values of a label in this metric, when it has not all those of the label's own list. */
+  readonly values?: Readonly<Record<string, readonly string[]>>;
   /** The services and scripts that export it. */
   readonly from: readonly string[];
 }

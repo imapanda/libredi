@@ -15,7 +15,7 @@ import (
 )
 
 // MostSeries caps the label sets of one metric: a label made of an id by mistake cannot
-// fill the memory. Later sets are dropped and counted.
+// fill the memory. What a later set says is not recorded, and is counted.
 const MostSeries = 1000
 
 // DefaultBuckets are the histogram buckets of @libredi/service-kit, in seconds.
@@ -61,7 +61,7 @@ func (r *Registry) add(name, help, kind string, labels []string, buckets []float
 	defer r.mu.Unlock()
 	for _, existing := range r.metrics {
 		if existing.name == name { // two consumers count on the same metric
-			if existing.kind != kind || !slices.Equal(existing.labels, labels) {
+			if existing.kind != kind || existing.help != help || !slices.Equal(existing.labels, labels) || !slices.Equal(existing.buckets, buckets) {
 				panic("metric " + name + " is already registered, as something else")
 			}
 			return existing
@@ -98,7 +98,7 @@ func (r *Registry) Describe() []Description {
 	defer r.mu.Unlock()
 	all := []Description{droppedMetric}
 	for _, m := range r.metrics {
-		all = append(all, Description{Name: m.name, Type: m.kind, Help: m.help, Labels: m.labels})
+		all = append(all, Description{Name: m.name, Type: m.kind, Help: m.help, Labels: slices.Clone(m.labels)})
 	}
 	return append(all, processMetrics...)
 }
@@ -118,12 +118,14 @@ func (r *Registry) Histogram(name, help string, labels ...string) *Metric {
 	return r.add(name, help, "histogram", labels, DefaultBuckets)
 }
 
-// Buckets replaces the buckets of a histogram that has recorded nothing yet.
-func (m *Metric) Buckets(bounds []float64) *Metric {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.buckets = bounds
-	return m
+// HistogramIn adds a histogram with buckets of its own, from the smallest bound to the largest.
+func (r *Registry) HistogramIn(buckets []float64, name, help string, labels ...string) *Metric {
+	for i, bound := range buckets {
+		if math.IsNaN(bound) || math.IsInf(bound, 0) || i > 0 && bound <= buckets[i-1] {
+			panic("metric " + name + ": its buckets do not go up")
+		}
+	}
+	return r.add(name, help, "histogram", labels, slices.Clone(buckets))
 }
 
 // AtMost sets how many label sets the metric keeps, for labels whose values are known at start (the
@@ -161,7 +163,8 @@ func (m *Metric) Add(v float64, labelValues ...string) {
 	}
 }
 
-// Forget removes every series of the metric: another replica has the figures now.
+// Forget removes every series of a gauge that another replica has the figures of now. Not of a
+// counter, which would go down.
 func (m *Metric) Forget() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -200,7 +203,7 @@ func (m *Metric) Observe(v float64, labelValues ...string) {
 	s.count++
 }
 
-// Dropped returns how many label sets were dropped over MostSeries.
+// Dropped returns how many observations were not recorded, over MostSeries.
 func (m *Metric) Dropped() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

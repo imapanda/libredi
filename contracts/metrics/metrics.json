@@ -154,6 +154,9 @@
       "type": "counter",
       "help": "In-app alerts handed to the connectors (sent) or that could not be (failed), by environment.",
       "labels": ["environment", "outcome"],
+      "values": {
+        "outcome": ["sent", "failed"]
+      },
       "from": ["worker"]
     },
     {
@@ -231,6 +234,9 @@
       "type": "counter",
       "help": "Files of a source endpoint set aside: refused for good (REFUSED), over the limit (TOO_LARGE), failed too many polls in a row (FAILED), or a mail without a file to take (MAIL).",
       "labels": ["endpoint", "environment", "code"],
+      "values": {
+        "code": ["FAILED", "REFUSED", "TOO_LARGE", "MAIL"]
+      },
       "from": ["connectors"]
     },
     {
@@ -273,6 +279,9 @@
       "type": "counter",
       "help": "Mails of a mailbox refused for their sender, by the code of the refusal.",
       "labels": ["endpoint", "environment", "code"],
+      "values": {
+        "code": ["SENDER_NOT_ALLOWED", "SENDER_NOT_AUTHENTICATED"]
+      },
       "from": ["connectors"]
     },
     {
@@ -329,6 +338,9 @@
       "type": "counter",
       "help": "Jobs processed, by queue, type and outcome: succeeded, retried, deferred (its endpoint was busy) or dead_lettered.",
       "labels": ["queue", "type", "outcome"],
+      "values": {
+        "outcome": ["succeeded", "retried", "deferred", "dead_lettered"]
+      },
       "from": ["worker", "connectors"]
     },
     {
@@ -343,6 +355,9 @@
       "type": "gauge",
       "help": "Seconds since the oldest message in a step of processing entered it, by environment and step (received, parsed, validated, mapped); 0 when none is.",
       "labels": ["environment", "state"],
+      "values": {
+        "state": ["received", "parsed", "validated", "mapped"]
+      },
       "from": ["api"]
     },
     {
@@ -357,6 +372,18 @@
       "type": "gauge",
       "help": "Messages in each state now, by environment and state, counted from the database by the api.",
       "labels": ["environment", "state"],
+      "values": {
+        "state": [
+          "received",
+          "parsed",
+          "validated",
+          "mapped",
+          "delivered",
+          "acknowledged",
+          "duplicate",
+          "failed"
+        ]
+      },
       "from": ["api"]
     },
     {
@@ -378,6 +405,16 @@
       "type": "gauge",
       "help": "Client connections to PostgreSQL, by state.",
       "labels": ["state"],
+      "values": {
+        "state": [
+          "active",
+          "idle",
+          "idle in transaction",
+          "idle in transaction (aborted)",
+          "fastpath function call",
+          "disabled"
+        ]
+      },
       "from": ["scripts/check-postgres.sh"]
     },
     {
@@ -560,6 +597,9 @@
       "type": "counter",
       "help": "Files a failed hook call left in an in folder of the SFTP gateway, by what the sweeper did: recorded, rejected (set aside for good) or failed (tried again).",
       "labels": ["outcome"],
+      "values": {
+        "outcome": ["recorded", "rejected", "failed"]
+      },
       "from": ["connectors"]
     },
     {

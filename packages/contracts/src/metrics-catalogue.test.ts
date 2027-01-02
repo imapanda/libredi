@@ -1,18 +1,17 @@
 import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { loadMetrics, renderMetrics } from "./metrics-catalogue.ts";
+import { type CataloguedMetric, loadMetrics, renderMetrics } from "./metrics-catalogue.ts";
 import { ROOT, read, rules, unknown } from "./observability.ts";
-import { readsOf } from "./promql.ts";
+import { joinsOf, readsOf } from "./promql.ts";
 
 /*
  * The metrics as a contract. What a service registers is compared with contracts/metrics/metrics.json
- * in its own tests (a metric that disappears or changes its labels fails there); here, the rules the
- * names and the labels follow, and that every alert reads a metric of the catalogue, by labels that it has
- * (dashboards.test.ts does the same for the panels): a rule over a series that nobody writes never fires, and `promtool test rules`
- * cannot tell, since its tests write the series (#453).
- *
- * The same holds for a value: `outcome="dead"` matches nothing when the services say `dead_lettered`.
+ * in its own tests: a metric that disappears or changes its labels fails there. Here, the rules that the
+ * names and the labels follow, and that every alert reads metrics of that list, by labels and values
+ * that they have (dashboards.test.ts does the same for the panels). A rule over a series that nobody
+ * writes never fires, and `promtool test rules` cannot tell, since its tests write the series (#453); nor
+ * does one over `outcome="dead"` when the services say `dead_lettered`.
  */
 
 const catalogue = loadMetrics();
@@ -34,13 +33,33 @@ describe("the metrics of an expression", () => {
       { metric: "b_seconds", labels: ["queue"], matchers: [] },
       { metric: "up", labels: ["job"], matchers: [{ label: "job", operator: "=", value: "x" }] },
     ]);
-    expect(readsOf("sum(rate(c_total[5m])) by (code) / 2")).toEqual([
-      { metric: "c_total", labels: ["code"], matchers: [] },
+    // Any function, known here or not, and the end of the range of a graph.
+    expect(readsOf("round(irate(c_total[5m] @ end()) * NaN) / 2e3")).toEqual([
+      { metric: "c_total", labels: [], matchers: [] },
+    ]);
+    expect(
+      joinsOf('a unless on (x, y) b{z="on (w)"} * on () group_left (v) sum by (u) (c)'),
+    ).toEqual([
+      { word: "on", label: "x" },
+      { word: "on", label: "y" },
+      { word: "group_left", label: "v" },
     ]);
     expect(
       readsOf("histogram_quantile(0.95, sum by (type, le) (rate(d_seconds_bucket[5m])))"),
     ).toEqual([{ metric: "d_seconds_bucket", labels: ["type", "le"], matchers: [] }]);
     expect(readsOf("vector(1)")).toEqual([]);
+  });
+
+  it("are refused where they could not be read, rather than missed", () => {
+    for (const expression of [
+      "a_total{x='y'}",
+      "a_total{x=`y`}",
+      '{__name__="a_total"}',
+      'sum({x="y"})',
+      "sum(rate(a_total[5m])) by (x)",
+    ]) {
+      expect(() => readsOf(expression), expression).toThrow("does not read this");
+    }
   });
 
   it("say what the catalogue does not have", () => {
@@ -57,6 +76,18 @@ describe("the metrics of an expression", () => {
       "libredi_jobs_total never has outcome dead",
       "libredi_jobs_total never has type message.send",
     ]);
+    // A value that the label has in another metric, a route of another service, a label that only the
+    // series of the services have, and a join on a label that one side has not.
+    expect(unknown('libredi_jobs_total{outcome="sent"}')).toHaveLength(1);
+    expect(unknown('libredi_messages_in_state{state="active"}')).toHaveLength(1);
+    const request = (service: string, route: string) =>
+      unknown(`libredi_http_requests_total{service="${service}", route="${route}"}`);
+    expect(request("translator", "/v1/mappings/run")).toEqual([]);
+    expect(request("api", "/v1/mappings/run")).toHaveLength(1);
+    expect(request("worker", "/messages")).toHaveLength(1);
+    expect(unknown("sum by (service) (libredi_storage_free_bytes)")).toHaveLength(1);
+    expect(unknown("libredi_queue_depth and on (queue) libredi_postgres_queue_length")).toEqual([]);
+    expect(unknown("libredi_queue_depth and on (queue) libredi_postgres_up")).toHaveLength(1);
   });
 });
 
@@ -93,6 +124,15 @@ describe("contracts/metrics/metrics.json", () => {
       .map((file) => read(`services/connectors/internal/${file}`))
       .join("");
     for (const code of valuesOf("code")) expect(connectors).toContain(`"${code}"`);
+    // The values of a label in one metric are some of its own, and all of them are in one.
+    const by = new Map<string, Set<string>>();
+    for (const { name, labels: of, values = {} } of metrics) {
+      for (const [label, some] of Object.entries(values)) {
+        expect(of, name).toContain(label);
+        by.set(label, new Set([...(by.get(label) ?? []), ...some]));
+      }
+    }
+    for (const [label, some] of by) expect([...some].sort()).toEqual([...valuesOf(label)].sort());
   });
 
   it.each(metrics.map((metric) => [metric.name, metric] as const))(
@@ -119,30 +159,54 @@ describe("contracts/metrics/metrics.json", () => {
     },
   );
 
-  it("keeps its series few: by metric in any service, and in all with 500 partners", () => {
-    const most = (label: string) => {
+  it("keeps its series few, with 500 partners and two replicas of each service", () => {
+    /** What the registries keep of a metric, whatever its labels. */
+    const limit = (path: string, constant: RegExp) => Number(constant.exec(read(path))?.[1]);
+    const MOST = limit("packages/service-kit/src/metrics.ts", /MOST_SERIES = (\d+);/);
+    const REQUESTS = limit("packages/service-kit/src/observe.ts", /MOST_REQUEST_SERIES = (\d+);/);
+    expect(MOST).toBe(
+      limit("services/connectors/internal/obs/metrics.go", /const MostSeries = (\d+)/),
+    );
+    // Each partner with an endpoint in and one out, in both environments.
+    const ENDPOINTS = 500 * 2 * 2;
+    const most = (metric: CataloguedMetric, label: string) => {
       const bound = labels[label];
       if (bound === undefined || "configured" in bound) return 1;
-      return "values" in bound ? bound.values.length : bound.most;
+      return (
+        metric.values?.[label]?.length ?? ("values" in bound ? bound.values.length : bound.most)
+      );
     };
-    // 500 partners, each with an endpoint in and one out, in both environments.
-    const ENDPOINTS = 500 * 2 * 2;
     let total = 0;
-    for (const { name, type, labels: of } of metrics) {
+    for (const metric of metrics) {
+      const { name, type, labels: of, from } = metric;
       const byEndpoint = of.includes("endpoint");
       // An endpoint is counted with its environment.
       const sets = of
         .filter((label) => !(byEndpoint && label === "environment"))
-        .reduce((product, label) => product * most(label), 1);
-      // What the registries keep of a metric whose labels are not configured (MOST_SERIES of
-      // service-kit, MostSeries in Go; MOST_REQUEST_SERIES for the requests, which never come near
-      // the product of their labels: a route has a method or two and a few statuses).
-      if (!name.startsWith("libredi_http_request")) expect(sets, name).toBeLessThanOrEqual(1000);
+        .reduce((product, label) => product * most(metric, label), 1);
+      // Only the requests have more combinations than are kept, and few of them happen: a route has a
+      // method or two and a few statuses.
+      const kept = name === "libredi_http_requests_total" ? REQUESTS : MOST;
+      if (kept === MOST) expect(sets, name).toBeLessThanOrEqual(MOST);
+      const replicas = from.reduce((sum, path) => sum + (path.startsWith("scripts/") ? 1 : 2), 0);
       const lines = type === "histogram" ? 14 : 1;
-      total += (byEndpoint ? sets * ENDPOINTS : Math.min(sets, 2000)) * lines;
+      // Most routes are the api's: the other services have one or two.
+      const services = of.includes("route") ? 2 : replicas;
+      total += (byEndpoint ? sets * ENDPOINTS : Math.min(sets, kept)) * lines * services;
     }
-    // A Prometheus of 1 GB (compose.monitoring.yaml) takes this many, with room.
+    // The Prometheus of compose.monitoring.yaml, which has 1 GB, holds as many with room to spare.
+    expect(total).toBeGreaterThan(50_000);
     expect(total).toBeLessThan(150_000);
+  });
+
+  it("has one set of buckets for a wait, in both languages, so that the waits add up", () => {
+    const numbers = (text: string | undefined) => text?.split(",").map(Number);
+    const go = /WaitBuckets = \[\]float64\{(.+)\}/.exec(
+      read("services/connectors/internal/obs/metrics.go"),
+    );
+    const ts = /WAIT_BUCKETS = \[(.+)\]/.exec(read("packages/service-kit/src/jobs.ts"));
+    expect(numbers(go?.[1])?.length).toBeGreaterThan(5);
+    expect(numbers(go?.[1])).toEqual(numbers(ts?.[1]));
   });
 
   it("is what docs/metrics.md says", () => {
@@ -162,6 +226,18 @@ describe("contracts/metrics/metrics.json", () => {
         expect(text, `the help of ${metric.name} in ${from}`).toContain(metric.help);
       }
     }
+    // Those that check-postgres.sh makes of the lines of its queries.
+    const postgres = read("scripts/check-postgres.sh");
+    const queries = [...postgres.matchAll(/^SELECT (?:format\()?'([a-z_]+)[ {]/gm)].map(
+      (match) => `libredi_postgres_${match[1]}`,
+    );
+    expect(
+      [...queries, "libredi_postgres_up", "libredi_postgres_check_timestamp_seconds"].sort(),
+    ).toEqual(
+      metrics
+        .filter(({ from }) => from.includes("scripts/check-postgres.sh"))
+        .map(({ name }) => name),
+    );
     const known = new Set(metrics.map(({ name }) => name));
     const scripts = readdirSync(fileURLToPath(new URL("scripts/", ROOT))).filter((name) =>
       name.endsWith(".sh"),

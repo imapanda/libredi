@@ -19,9 +19,13 @@ type Steps = readonly (readonly [color: "green" | "orange" | "red", from: number
 interface Size {
   readonly w: number;
   readonly h?: number;
+  /** What a panel without a series says: "no data" unless it is good news. */
+  readonly empty?: string;
 }
 
 interface Options extends Size {
+  /** The least time between two points of a graph, for a query that reads many series. */
+  readonly minStep?: string;
   /** A unit of Grafana: `short` for a count, `s`, `bytes`, `percentunit`, `reqps`. */
   readonly unit: string;
   readonly steps?: Steps;
@@ -67,13 +71,15 @@ export interface Dashboard {
   readonly title: string;
   readonly description: string;
   readonly from: string;
+  /** How often it reads again; every minute by default. */
+  readonly refresh?: string;
   readonly variables?: readonly Variable[];
   readonly panels: readonly Panel[];
 }
 
 const dashboard = (value: Dashboard): Dashboard => value;
 const row = (title: string): Panel => ({ kind: "row", title });
-/** One number, now. */
+/** One number, now: a source that stopped says "no data", not its last figure. */
 const stat = (
   title: string,
   description: string,
@@ -128,7 +134,7 @@ export const FLOW: Dashboard = dashboard({
     row("Now"),
     stat(
       "Files recorded, last hour",
-      "By the intake of the api, however they came: uploads to the api, polls, the SFTP gateway. A file sent twice with the same key counts once.",
+      "In both environments, the probe's included, by the intake of the api, however they came: uploads to the api, polls, the SFTP gateway. A file sent twice with the same key counts once.",
       [
         [
           'sum(increase(libredi_http_requests_total{service="api", method="POST", route=~"/messages|/messages/archived", status="201"}[1h]))',
@@ -175,7 +181,7 @@ export const FLOW: Dashboard = dashboard({
     row("In and out"),
     graph(
       "Files recorded per minute, and a week before",
-      "By the intake of the api. The two lines apart: a partner who stopped sending, or a busier day.",
+      "In both environments, by the intake of the api. The two lines apart: a partner who stopped sending, or a busier day. The second starts a week after the installation.",
       [
         [
           'sum(rate(libredi_http_requests_total{service="api", method="POST", route=~"/messages|/messages/archived", status="201"}[30m])) * 60',
@@ -213,12 +219,12 @@ export const FLOW: Dashboard = dashboard({
     ),
     graph(
       "Attempts that failed per minute",
-      "Polls and deliveries that ended with an error, and files the api refused.",
+      "Polls and deliveries that ended with an error, and files the api refused, those it asks to send later (429) apart.",
       [
         [`sum(rate(libredi_connector_poll_errors_total{${IN}}[5m])) * 60`, "polls"],
         [`sum(rate(libredi_connector_delivery_errors_total{${IN}}[5m])) * 60`, "deliveries"],
         [
-          'sum(rate(libredi_http_requests_total{service="api", method="POST", route=~"/messages|/messages/archived", status=~"4.."}[5m])) * 60',
+          'sum(rate(libredi_http_requests_total{service="api", method="POST", route=~"/messages|/messages/archived", status=~"4..", status!="429"}[5m])) * 60',
           "files refused",
         ],
       ],
@@ -267,6 +273,18 @@ export const FLOW: Dashboard = dashboard({
   ],
 });
 
+const BY = ["endpoint", "environment"] as const;
+const byEndpoint = (expression: string) => `max by (${BY.join(", ")}) (${expression})`;
+/** Since the last time of a gauge: one replica at a time polls, and the others keep an older one. */
+const sinceLast = (gauge: string, of = IN) =>
+  `time() - ${byEndpoint(`libredi_connector_${gauge}_timestamp_seconds{${of}}`)}`;
+/** What a counter of the connectors added, by endpoint. */
+const inLast = (range: string, counter: string, of: string, offset = "") =>
+  `sum by (${BY.join(", ")}) (increase(libredi_connector_${counter}{${of}}[${range}]${offset}))`;
+const INTERVAL = byEndpoint("libredi_connector_poll_interval_seconds");
+/** The time LibrediEndpointNotPolled leaves an endpoint. */
+const LIMIT = `clamp_min(3 * ${INTERVAL}, 3600)`;
+
 /** What is stuck, and where? */
 export const STUCK: Dashboard = dashboard({
   uid: "libredi-stuck",
@@ -277,42 +295,71 @@ export const STUCK: Dashboard = dashboard({
   variables: [ENVIRONMENT],
   panels: [
     row("Files that did not become messages"),
-    graph(
-      "Endpoints that no poll reads, longest first",
-      "Since a poll last went through: the ten longest. Alert past an hour, or three intervals.",
+    table(
+      "Endpoints that are not read",
+      "Those past the time of their alert: an hour, or three intervals, without a poll that went through; three hours, or eight intervals, without one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
+      BY,
       [
-        [
-          `topk(10, time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{${IN}}))`,
-          "{{endpoint}} ({{environment}})",
-        ],
+        {
+          name: "Since the last poll",
+          expression: `${sinceLast("last_poll")} > ${LIMIT}`,
+          unit: "s",
+        },
+        {
+          name: "Since a poll without an error",
+          expression: `${sinceLast("last_clean_poll")} > clamp_min(8 * ${INTERVAL}, 3 * 3600)`,
+          unit: "s",
+        },
+        {
+          name: "Off",
+          expression: `${byEndpoint(`libredi_connector_endpoint_disabled{${IN}}`)} > 0`,
+          unit: "short",
+        },
+        {
+          name: "Refused",
+          expression: `${byEndpoint(`libredi_connector_endpoint_untrusted{${IN}}`)} > 0`,
+          unit: "short",
+        },
       ],
-      { w: 12, unit: "s" },
+      { w: 12, empty: "None" },
     ),
-    graph(
-      "Files set aside, last day",
-      "By endpoint and reason, the ten worst: nothing takes them again unless a person does.",
+    table(
+      "Files that did not come in, last day",
+      "Set aside, or too large and left where they are: nothing takes them again unless a person does. Refused by the api for the connectors (their token, or what connectors.json says) in the last half hour: they wait at their source, and each poll counts them again. Mails in the name of a partner without a valid DMARC or DKIM.",
+      BY,
       [
-        [
-          `topk(10, sum by (endpoint, environment, code) (increase(libredi_connector_files_quarantined_total{${IN}}[1d])) > 0)`,
-          "{{endpoint}} ({{environment}}) {{code}}",
-        ],
+        {
+          name: "Set aside",
+          expression: `${inLast("1d", "files_quarantined_total", IN)} > 0`,
+          unit: "short",
+        },
+        {
+          name: "Too large",
+          expression: `${inLast("1d", "files_too_large_total", IN)} > 0`,
+          unit: "short",
+        },
+        {
+          name: "Refused by the api",
+          expression: `${inLast("30m", "intake_refusals_total", IN)} > 0`,
+          unit: "short",
+        },
+        {
+          name: "Mails not authenticated",
+          expression: `${inLast("1d", "mails_refused_total", `code="SENDER_NOT_AUTHENTICATED", ${IN}`)} > 0`,
+          unit: "short",
+        },
       ],
-      { w: 12, unit: "short" },
+      { w: 12, empty: "None" },
     ),
     stat(
-      "Files the api refuses for the connectors",
-      "In the last half hour: for their token, or for what connectors.json says, not for the file. They wait at their source, and each poll counts them again.",
-      [
-        [
-          `sum by (environment) (increase(libredi_connector_intake_refusals_total{${IN}}[30m]))`,
-          "{{environment}}",
-        ],
-      ],
+      "Files its sweep rejected, last day",
+      "Uploads to the SFTP gateway that the api refused for good: in the .rejected folder of the partner's user.",
+      [['sum(increase(libredi_sftp_gateway_swept_total{outcome="rejected"}[1d]))', ""]],
       { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     stat(
       "Since the SFTP gateway last answered",
-      "A sweep that read the folder of a user: alert past 30 minutes. No data without the gateway.",
+      "Since a sweep read the folder of a user: alert past 30 minutes, or three sweeps. No data without the gateway.",
       [["time() - max(libredi_sftp_gateway_last_sweep_timestamp_seconds)", ""]],
       { w: 6, h: 5, unit: "s", steps: late(900, 1800) },
     ),
@@ -323,14 +370,9 @@ export const STUCK: Dashboard = dashboard({
       { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     stat(
-      "Mails not authenticated, last day",
-      "In the name of a partner, without a valid DMARC or DKIM: in the error mailbox.",
-      [
-        [
-          `sum(increase(libredi_connector_mails_refused_total{code="SENDER_NOT_AUTHENTICATED", ${IN}}[1d]))`,
-          "",
-        ],
-      ],
+      "Users it does not let us look at",
+      "Of the SFTP gateway: an upload whose call failed waits in their folder. Alert after an hour.",
+      [["max(libredi_sftp_gateway_unswept_users)", ""]],
       { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     row("Messages"),
@@ -355,31 +397,47 @@ export const STUCK: Dashboard = dashboard({
       "Failed messages that wait for a person",
       "By environment: read their explanation in the console.",
       [[`max by (environment) (libredi_messages_failed_unhandled{${IN}})`, "{{environment}}"]],
-      { w: 8, h: 5, unit: "short", steps: NONE },
+      { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     stat(
       "Acknowledgements awaited",
       "Interchanges delivered to a partner, without their CONTRL yet.",
       [[`sum(max by (environment) (libredi_acknowledgements_awaited{${IN}}))`, ""]],
-      { w: 8, h: 5, unit: "short" },
+      { w: 6, h: 5, unit: "short" },
     ),
     stat(
       "Oldest acknowledgement awaited",
       "Alert past a day.",
       [[`max(libredi_acknowledgement_oldest_wait_seconds{${IN}})`, ""]],
-      { w: 8, h: 5, unit: "s", steps: late(DAY / 2, DAY) },
+      { w: 6, h: 5, unit: "s", steps: late(DAY / 2, DAY) },
+    ),
+    stat(
+      "Interchanges received again, last hour",
+      "Not processed: a partner that sends twice, or whose control references start again. From scripts/check-postgres.sh.",
+      [
+        [
+          `sum(max by (environment) (libredi_postgres_duplicate_interchanges_last_hour{${IN}}))`,
+          "",
+        ],
+      ],
+      { w: 6, h: 5, unit: "short", steps: NONE },
     ),
     row("Queues"),
     graph(
       "Jobs ready, by queue",
-      "That a consumer can take now.",
+      "That a consumer can take now, as the consumer says: nothing when it is down.",
       [["max by (queue) (libredi_queue_depth)", "{{queue}}"]],
       { w: 8, unit: "short" },
     ),
     graph(
       "Longest wait of a job that is ready",
-      "Nobody takes it: no consumer, or too few. Alert past 10 minutes.",
-      [["max by (queue) (libredi_queue_oldest_message_age_seconds)", "{{queue}}"]],
+      "Nobody takes it: no consumer, or too few. Alert past 10 minutes. From the consumer and from scripts/check-postgres.sh, which goes on when the consumer is down.",
+      [
+        [
+          'max by (queue) (libredi_queue_oldest_message_age_seconds or libredi_postgres_queue_oldest_message_age_seconds{queue!~".+_dlq"})',
+          "{{queue}}",
+        ],
+      ],
       { w: 8, unit: "s" },
     ),
     graph(
@@ -444,10 +502,16 @@ export const STUCK: Dashboard = dashboard({
 });
 
 const ENDPOINT = `endpoint=~"$endpoint", ${IN}`;
-const BY = ["endpoint", "environment"] as const;
-const byEndpoint = (expression: string) => `max by (${BY.join(", ")}) (${expression})`;
-const lastDay = (metric: string) =>
-  `sum by (${BY.join(", ")}) (increase(${metric}{${ENDPOINT}}[1d]))`;
+/**
+ * The endpoints that count the most over the last day, hour by hour. The same ten from one end of the
+ * graph to the other (`@ end()`), which a thousand endpoints would otherwise take in turn.
+ */
+const busiest = (counter: string, least = ""): readonly Query[] => [
+  [
+    `sum by (${BY.join(", ")}) (rate(libredi_connector_${counter}{${ENDPOINT}}[30m])) * 3600 and on (${BY.join(", ")}) topk(10, sum by (${BY.join(", ")}) (increase(libredi_connector_${counter}{${ENDPOINT}}[1d] @ end()))${least})`,
+    "{{endpoint}} ({{environment}})",
+  ],
+];
 
 /** How is each partner doing? */
 export const PARTNERS: Dashboard = dashboard({
@@ -456,6 +520,7 @@ export const PARTNERS: Dashboard = dashboard({
   description:
     "Each endpoint of the connectors, by its name in connectors.json: a partner's server or mailbox, a folder of the ERP. Sort a column to find the worst, and choose one above to see its day.",
   from: "now-24h",
+  refresh: "5m",
   variables: [
     ENVIRONMENT,
     {
@@ -469,28 +534,39 @@ export const PARTNERS: Dashboard = dashboard({
     row("What they send us"),
     table(
       "Endpoints that are polled",
-      "Sort a column to find the worst. Off: the connectors stopped polling it, until a person looks.",
+      "The latest first. The time allowed is that of the alert: an hour without a poll that went through, or three intervals. A week before, to see who stopped sending. Off: the connectors stopped polling it, until a person looks.",
       BY,
       [
         {
-          name: "Since the last poll",
-          expression: `time() - ${byEndpoint(`libredi_connector_last_poll_timestamp_seconds{${ENDPOINT}}`)}`,
+          name: "Of the time allowed",
+          expression: `(${sinceLast("last_poll", ENDPOINT)}) / ${LIMIT}`,
+          unit: "percentunit",
+          steps: late(0.66, 1),
+        },
+        { name: "Since the last poll", expression: sinceLast("last_poll", ENDPOINT), unit: "s" },
+        {
+          name: "Since a poll without an error",
+          expression: sinceLast("last_clean_poll", ENDPOINT),
           unit: "s",
-          steps: late(HOUR / 2, HOUR),
         },
         {
-          name: "Files received, last day",
-          expression: lastDay("libredi_connector_files_received_total"),
+          name: "Files, last day",
+          expression: inLast("1d", "files_received_total", ENDPOINT),
           unit: "short",
         },
         {
-          name: "Polls that failed, last day",
-          expression: lastDay("libredi_connector_poll_errors_total"),
+          name: "A week before",
+          expression: inLast("1d", "files_received_total", ENDPOINT, " offset 1w"),
           unit: "short",
         },
         {
-          name: "Files set aside, last day",
-          expression: lastDay("libredi_connector_files_quarantined_total"),
+          name: "Polls that failed",
+          expression: inLast("1d", "poll_errors_total", ENDPOINT),
+          unit: "short",
+        },
+        {
+          name: "Files set aside",
+          expression: inLast("1d", "files_quarantined_total", ENDPOINT),
           unit: "short",
           steps: NONE,
         },
@@ -506,17 +582,22 @@ export const PARTNERS: Dashboard = dashboard({
     row("What we send them"),
     table(
       "Endpoints that files are delivered to",
-      "The last day of each.",
+      "In the last day, those that fail the most first. A week before, to see who no longer gets any.",
       BY,
       [
         {
-          name: "Files delivered, last day",
-          expression: lastDay("libredi_connector_files_delivered_total"),
+          name: "Attempts that failed",
+          expression: inLast("1d", "delivery_errors_total", ENDPOINT),
           unit: "short",
         },
         {
-          name: "Attempts that failed, last day",
-          expression: lastDay("libredi_connector_delivery_errors_total"),
+          name: "Files, last day",
+          expression: inLast("1d", "files_delivered_total", ENDPOINT),
+          unit: "short",
+        },
+        {
+          name: "A week before",
+          expression: inLast("1d", "files_delivered_total", ENDPOINT, " offset 1w"),
           unit: "short",
         },
       ],
@@ -549,50 +630,33 @@ export const PARTNERS: Dashboard = dashboard({
     row("The day of the endpoints chosen above"),
     graph(
       "Files received per hour",
-      "The ten busiest of those chosen.",
-      [
-        [
-          `topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_received_total{${ENDPOINT}}[1h])))`,
-          "{{endpoint}} ({{environment}})",
-        ],
-      ],
-      { w: 12, unit: "short" },
+      "The ten busiest of those chosen, over the last day.",
+      busiest("files_received_total"),
+      { w: 12, unit: "short", minStep: "5m" },
     ),
     graph(
       "Files delivered per hour",
-      "The ten busiest of those chosen.",
-      [
-        [
-          `topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{${ENDPOINT}}[1h])))`,
-          "{{endpoint}} ({{environment}})",
-        ],
-      ],
-      { w: 12, unit: "short" },
+      "The ten busiest of those chosen, over the last day.",
+      busiest("files_delivered_total"),
+      { w: 12, unit: "short", minStep: "5m" },
     ),
     graph(
       "Polls that failed per hour",
-      "The ten worst of those chosen.",
-      [
-        [
-          `topk(10, sum by (endpoint, environment) (increase(libredi_connector_poll_errors_total{${ENDPOINT}}[1h])) > 0)`,
-          "{{endpoint}} ({{environment}})",
-        ],
-      ],
-      { w: 12, unit: "short" },
+      "The ten worst of those chosen, over the last day.",
+      busiest("poll_errors_total", " > 0"),
+      { w: 12, unit: "short", minStep: "5m", empty: "None" },
     ),
     graph(
       "Attempts to deliver that failed per hour",
-      "The ten worst of those chosen.",
-      [
-        [
-          `topk(10, sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total{${ENDPOINT}}[1h])) > 0)`,
-          "{{endpoint}} ({{environment}})",
-        ],
-      ],
-      { w: 12, unit: "short" },
+      "The ten worst of those chosen, over the last day.",
+      busiest("delivery_errors_total", " > 0"),
+      { w: 12, unit: "short", minStep: "5m", empty: "None" },
     ),
   ],
 });
+
+/** The services that Prometheus scrapes (prometheus.yml). One that is gone has no series of its own. */
+const SERVICE_NAMES = ["api", "worker", "translator", "mcp", "connectors"];
 
 /** Are the services up, how fast they answer, what they use. */
 export const SERVICES: Dashboard = dashboard({
@@ -604,16 +668,36 @@ export const SERVICES: Dashboard = dashboard({
     row("Are the services up?"),
     stat(
       "Replicas up",
-      "Replicas that answer the scrape of Prometheus, by service.",
-      [['sum by (service) (up{job="libredi"})', "{{service}}"]],
+      "Replicas that answer the scrape of Prometheus, by service: 0 when none does.",
+      SERVICE_NAMES.map(
+        (name) => [`sum(up{job="libredi", service="${name}"}) or vector(0)`, name] as const,
+      ),
       {
-        w: 24,
+        w: 12,
+        h: 5,
         unit: "short",
         steps: [
           ["red", null],
           ["green", 1],
         ],
       },
+    ),
+    stat(
+      "Replicas that do not answer",
+      "Found, and silent: they hang, or start.",
+      [['count(up{job="libredi"} == 0) or vector(0)', ""]],
+      { w: 4, h: 5, unit: "short", steps: NONE },
+    ),
+    stat(
+      "Starts again, last half hour",
+      "Of the youngest replica of each service; alert at 3.",
+      [
+        [
+          'resets((min by (service) (process_uptime_seconds{job="libredi"}))[30m:1m])',
+          "{{service}}",
+        ],
+      ],
+      { w: 8, h: 5, unit: "short", steps: late(1, 3) },
     ),
     row("HTTP"),
     graph(
@@ -624,10 +708,10 @@ export const SERVICES: Dashboard = dashboard({
     ),
     graph(
       "Server errors",
-      "Share of answers with a 5xx status, by service.",
+      "Share of answers with a 5xx status, by service, health checks apart.",
       [
         [
-          'sum by (service) (rate(libredi_http_requests_total{status=~"5.."}[5m])) / sum by (service) (rate(libredi_http_requests_total[5m]))',
+          'sum by (service) (rate(libredi_http_requests_total{status=~"5..", route!="/healthz"}[5m])) / sum by (service) (rate(libredi_http_requests_total{route!="/healthz"}[5m]))',
           "{{service}}",
         ],
       ],
@@ -687,8 +771,11 @@ export const SERVICES: Dashboard = dashboard({
     ),
     graph(
       "Heap",
-      "JavaScript heap in use, by replica: a heap that only grows is a leak.",
-      [['nodejs_heap_used_bytes{job="libredi"}', "{{service}} {{instance}}"]],
+      "In use, by replica: a heap that only grows is a leak. Of Node.js, and of the connectors' Go.",
+      [
+        ['nodejs_heap_used_bytes{job="libredi"}', "{{service}} {{instance}}"],
+        ['go_heap_inuse_bytes{job="libredi"}', "{{service}} {{instance}} (Go)"],
+      ],
       { w: 6, unit: "bytes" },
     ),
     graph(
@@ -697,7 +784,7 @@ export const SERVICES: Dashboard = dashboard({
       [['nodejs_eventloop_lag_seconds{job="libredi"}', "{{service}} {{instance}}"]],
       { w: 6, unit: "s" },
     ),
-    row("Traces"),
+    row("What watches"),
     graph(
       "Spans per minute",
       "Sent to the collector, and lost (an export that failed or a full queue).",
@@ -705,7 +792,18 @@ export const SERVICES: Dashboard = dashboard({
         ["sum by (service) (rate(tracing_spans_exported_total[5m])) * 60", "exported {{service}}"],
         ["sum by (service) (rate(tracing_spans_dropped_total[5m])) * 60", "dropped {{service}}"],
       ],
-      { w: 24, unit: "short" },
+      { w: 12, unit: "short" },
+    ),
+    graph(
+      "Figures not recorded, last hour",
+      "By metric: it has too many label sets, and a part of what happens is not in it.",
+      [
+        [
+          "sum by (service, metric) (increase(libredi_metric_series_dropped_total[1h])) > 0",
+          "{{service}} {{metric}}",
+        ],
+      ],
+      { w: 12, unit: "short", empty: "None" },
     ),
   ],
 });
@@ -767,7 +865,7 @@ export const HOST: Dashboard = dashboard({
     ),
     graph(
       "Disks of the machine",
-      "Used, from node_exporter: Docker's images, build cache and logs share them.",
+      "Used, from node_exporter: Docker's images, build cache and logs share them. No data with the node_exporter of compose.monitoring.yaml, which does not read them (docs/operations.md).",
       [
         [
           'max by (mountpoint) (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|iso9660|erofs|udf|fuse.*"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|iso9660|erofs|udf|fuse.*"})',
@@ -823,10 +921,15 @@ export const HOST: Dashboard = dashboard({
     row("PostgreSQL"),
     stat(
       "PostgreSQL answers",
-      "1 when scripts/check-postgres.sh could query it, every minute.",
-      [["max(libredi_postgres_up)", ""]],
+      "1 when scripts/check-postgres.sh could query it. No data when the check itself stopped.",
+      [
+        [
+          "max(libredi_postgres_up) and on () time() - max(libredi_postgres_check_timestamp_seconds) < 300",
+          "",
+        ],
+      ],
       {
-        w: 6,
+        w: 4,
         h: 5,
         unit: "short",
         steps: [
@@ -836,11 +939,20 @@ export const HOST: Dashboard = dashboard({
       },
     ),
     stat(
+      "Since the last checks",
+      "The figures of this page are those of the last one: every minute for PostgreSQL, every few minutes for the storage. Alerts past 5 and 30 minutes.",
+      [
+        ["time() - max(libredi_postgres_check_timestamp_seconds)", "PostgreSQL"],
+        ["time() - max(libredi_storage_check_timestamp_seconds)", "storage"],
+      ],
+      { w: 8, h: 5, unit: "s", steps: late(900, 1800) },
+    ),
+    stat(
       "Transaction ids",
-      "Age of the oldest frozen transaction id: wraparound at 2.1 billion, alert at 1 billion.",
+      "Age of the oldest frozen transaction id: PostgreSQL stops writing at 2 billion, alert at 1 billion.",
       [["max(libredi_postgres_xid_age)", ""]],
       {
-        w: 6,
+        w: 4,
         h: 5,
         unit: "short",
         steps: [
@@ -855,7 +967,7 @@ export const HOST: Dashboard = dashboard({
       "Libredi uses none: a slot left behind keeps every WAL file.",
       [["max(libredi_postgres_replication_slots_inactive)", ""]],
       {
-        w: 6,
+        w: 4,
         h: 5,
         unit: "short",
         steps: [
@@ -865,7 +977,7 @@ export const HOST: Dashboard = dashboard({
       },
     ),
     stat("WAL", "Size of the WAL folder.", [["max(libredi_postgres_wal_bytes)", ""]], {
-      w: 6,
+      w: 4,
       h: 5,
       unit: "bytes",
     }),
@@ -959,12 +1071,13 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
   }
   const { title, description } = panel;
   const common = { title, description, id, datasource: SOURCE, gridPos };
+  const noValue = panel.options.empty ?? "no data";
   if (panel.kind === "table") {
     return {
       type: "table",
       ...common,
       fieldConfig: {
-        defaults: { custom: { filterable: true } },
+        defaults: { custom: { filterable: true }, noValue },
         overrides: panel.columns.map((column) => ({
           matcher: { id: "byName", options: column.name },
           properties: [
@@ -979,7 +1092,12 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
           ],
         })),
       },
-      options: { showHeader: true, cellHeight: "sm" },
+      options: {
+        showHeader: true,
+        cellHeight: "sm",
+        // The worst first.
+        sortBy: [{ displayName: panel.columns[0]?.name, desc: true }],
+      },
       targets: panel.columns.map((column, index) => ({
         expr: column.expression,
         format: "table",
@@ -1010,7 +1128,12 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
     fieldConfig: {
       defaults: {
         unit: options.unit,
+        noValue,
         thresholds: thresholds(options.steps),
+        // A graph draws the line of its thresholds.
+        ...(panel.kind === "graph" && options.steps !== undefined
+          ? { custom: { thresholdsStyle: { mode: "line" } } }
+          : {}),
         ...(panel.kind === "stat" ? decimals(options.unit) : {}),
         ...(options.share === true ? { min: 0, max: 1 } : {}),
       },
@@ -1018,11 +1141,17 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
     },
     options:
       panel.kind === "stat"
-        ? { reduceOptions: { calcs: ["lastNotNull"], fields: "", values: false } }
+        ? {
+            reduceOptions: { calcs: ["lastNotNull"], fields: "", values: false },
+            graphMode: "none",
+          }
         : { legend: { displayMode: "list", placement: "bottom", showLegend: true } },
     targets: panel.queries.map(([expr, legendFormat], index) => ({
       expr,
       legendFormat,
+      // Of a stat, the value of now: over a range, a series that ended keeps its last one.
+      ...(panel.kind === "stat" ? { instant: true, range: false } : {}),
+      ...(options.minStep === undefined ? {} : { interval: options.minStep }),
       datasource: SOURCE,
       refId: ref(index),
     })),
@@ -1031,7 +1160,7 @@ function renderPanel(panel: Panel, id: number, gridPos: ReturnType<typeof places
 
 /** The JSON that Grafana imports. */
 export function renderDashboard(dashboard: Dashboard): string {
-  const { uid, title, description, from, variables = [], panels } = dashboard;
+  const { uid, title, description, from, refresh = "1m", variables = [], panels } = dashboard;
   const place = places(panels);
   return `${JSON.stringify(
     {
@@ -1043,7 +1172,7 @@ export function renderDashboard(dashboard: Dashboard): string {
       schemaVersion: 39,
       version: 1,
       editable: true,
-      refresh: "1m",
+      refresh,
       time: { from, to: "now" },
       templating: {
         list: [

@@ -8,5 +8,6 @@ const app = createApp(readConfig());
 await runService({
   service: SERVICE,
   createServer: () => createServer(app),
+  routes: ["/v1/mappings/run"],
   onClose: () => app.close(),
 });

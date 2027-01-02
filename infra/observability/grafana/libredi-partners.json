@@ -9,7 +9,7 @@
   "schemaVersion": 39,
   "version": 1,
   "editable": true,
-  "refresh": "1m",
+  "refresh": "5m",
   "time": {
     "from": "now-24h",
     "to": "now"
@@ -86,7 +86,7 @@
     {
       "type": "table",
       "title": "Endpoints that are polled",
-      "description": "Sort a column to find the worst. Off: the connectors stopped polling it, until a person looks.",
+      "description": "The latest first. The time allowed is that of the alert: an hour without a poll that went through, or three intervals. A week before, to see who stopped sending. Off: the connectors stopped polling it, until a person looks.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -102,18 +102,19 @@
         "defaults": {
           "custom": {
             "filterable": true
-          }
+          },
+          "noValue": "no data"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "Since the last poll"
+              "options": "Of the time allowed"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "s"
+                "value": "percentunit"
               },
               {
                 "id": "thresholds",
@@ -126,11 +127,11 @@
                     },
                     {
                       "color": "orange",
-                      "value": 1800
+                      "value": 0.66
                     },
                     {
                       "color": "red",
-                      "value": 3600
+                      "value": 1
                     }
                   ]
                 }
@@ -146,7 +147,31 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Files received, last day"
+              "options": "Since the last poll"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Since a poll without an error"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Files, last day"
             },
             "properties": [
               {
@@ -162,7 +187,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Polls that failed, last day"
+              "options": "A week before"
             },
             "properties": [
               {
@@ -178,7 +203,23 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Files set aside, last day"
+              "options": "Polls that failed"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Files set aside"
             },
             "properties": [
               {
@@ -255,11 +296,17 @@
       },
       "options": {
         "showHeader": true,
-        "cellHeight": "sm"
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Of the time allowed",
+            "desc": true
+          }
+        ]
       },
       "targets": [
         {
-          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "(time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})) / clamp_min(3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3600)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -270,7 +317,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
           "format": "table",
           "instant": true,
           "range": false,
@@ -281,7 +328,7 @@
           "refId": "B"
         },
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_poll_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
           "format": "table",
           "instant": true,
           "range": false,
@@ -292,7 +339,7 @@
           "refId": "C"
         },
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_quarantined_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
           "format": "table",
           "instant": true,
           "range": false,
@@ -303,7 +350,7 @@
           "refId": "D"
         },
         {
-          "expr": "max by (endpoint, environment) (libredi_connector_endpoint_disabled{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] offset 1w))",
           "format": "table",
           "instant": true,
           "range": false,
@@ -312,6 +359,39 @@
             "uid": "${datasource}"
           },
           "refId": "E"
+        },
+        {
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_poll_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "F"
+        },
+        {
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_quarantined_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "G"
+        },
+        {
+          "expr": "max by (endpoint, environment) (libredi_connector_endpoint_disabled{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "H"
         }
       ],
       "transformations": [
@@ -326,11 +406,14 @@
               "Time": true
             },
             "renameByName": {
-              "Value #A": "Since the last poll",
-              "Value #B": "Files received, last day",
-              "Value #C": "Polls that failed, last day",
-              "Value #D": "Files set aside, last day",
-              "Value #E": "Off"
+              "Value #A": "Of the time allowed",
+              "Value #B": "Since the last poll",
+              "Value #C": "Since a poll without an error",
+              "Value #D": "Files, last day",
+              "Value #E": "A week before",
+              "Value #F": "Polls that failed",
+              "Value #G": "Files set aside",
+              "Value #H": "Off"
             }
           }
         }
@@ -352,7 +435,7 @@
     {
       "type": "table",
       "title": "Endpoints that files are delivered to",
-      "description": "The last day of each.",
+      "description": "In the last day, those that fail the most first. A week before, to see who no longer gets any.",
       "id": 4,
       "datasource": {
         "type": "prometheus",
@@ -368,13 +451,14 @@
         "defaults": {
           "custom": {
             "filterable": true
-          }
+          },
+          "noValue": "no data"
         },
         "overrides": [
           {
             "matcher": {
               "id": "byName",
-              "options": "Files delivered, last day"
+              "options": "Attempts that failed"
             },
             "properties": [
               {
@@ -390,7 +474,23 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Attempts that failed, last day"
+              "options": "Files, last day"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "A week before"
             },
             "properties": [
               {
@@ -407,11 +507,17 @@
       },
       "options": {
         "showHeader": true,
-        "cellHeight": "sm"
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Attempts that failed",
+            "desc": true
+          }
+        ]
       },
       "targets": [
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
           "format": "table",
           "instant": true,
           "range": false,
@@ -422,7 +528,7 @@
           "refId": "A"
         },
         {
-          "expr": "sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d]))",
           "format": "table",
           "instant": true,
           "range": false,
@@ -431,6 +537,17 @@
             "uid": "${datasource}"
           },
           "refId": "B"
+        },
+        {
+          "expr": "sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] offset 1w))",
+          "format": "table",
+          "instant": true,
+          "range": false,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C"
         }
       ],
       "transformations": [
@@ -445,8 +562,9 @@
               "Time": true
             },
             "renameByName": {
-              "Value #A": "Files delivered, last day",
-              "Value #B": "Attempts that failed, last day"
+              "Value #A": "Attempts that failed",
+              "Value #B": "Files, last day",
+              "Value #C": "A week before"
             }
           }
         }
@@ -471,7 +589,8 @@
         "defaults": {
           "custom": {
             "filterable": true
-          }
+          },
+          "noValue": "no data"
         },
         "overrides": [
           {
@@ -554,7 +673,13 @@
       },
       "options": {
         "showHeader": true,
-        "cellHeight": "sm"
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Expires in",
+            "desc": true
+          }
+        ]
       },
       "targets": [
         {
@@ -615,7 +740,7 @@
     {
       "type": "timeseries",
       "title": "Files received per hour",
-      "description": "The ten busiest of those chosen.",
+      "description": "The ten busiest of those chosen, over the last day.",
       "id": 7,
       "datasource": {
         "type": "prometheus",
@@ -630,6 +755,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -651,8 +777,9 @@
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1h])))",
+          "expr": "sum by (endpoint, environment) (rate(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[30m])) * 3600 and on (endpoint, environment) topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_received_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] @ end())))",
           "legendFormat": "{{endpoint}} ({{environment}})",
+          "interval": "5m",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -664,7 +791,7 @@
     {
       "type": "timeseries",
       "title": "Files delivered per hour",
-      "description": "The ten busiest of those chosen.",
+      "description": "The ten busiest of those chosen, over the last day.",
       "id": 8,
       "datasource": {
         "type": "prometheus",
@@ -679,6 +806,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -700,8 +828,9 @@
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1h])))",
+          "expr": "sum by (endpoint, environment) (rate(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[30m])) * 3600 and on (endpoint, environment) topk(10, sum by (endpoint, environment) (increase(libredi_connector_files_delivered_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] @ end())))",
           "legendFormat": "{{endpoint}} ({{environment}})",
+          "interval": "5m",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -713,7 +842,7 @@
     {
       "type": "timeseries",
       "title": "Polls that failed per hour",
-      "description": "The ten worst of those chosen.",
+      "description": "The ten worst of those chosen, over the last day.",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -728,6 +857,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "None",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -749,8 +879,9 @@
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (endpoint, environment) (increase(libredi_connector_poll_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1h])) > 0)",
+          "expr": "sum by (endpoint, environment) (rate(libredi_connector_poll_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[30m])) * 3600 and on (endpoint, environment) topk(10, sum by (endpoint, environment) (increase(libredi_connector_poll_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] @ end())) > 0)",
           "legendFormat": "{{endpoint}} ({{environment}})",
+          "interval": "5m",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -762,7 +893,7 @@
     {
       "type": "timeseries",
       "title": "Attempts to deliver that failed per hour",
-      "description": "The ten worst of those chosen.",
+      "description": "The ten worst of those chosen, over the last day.",
       "id": 10,
       "datasource": {
         "type": "prometheus",
@@ -777,6 +908,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "None",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -798,8 +930,9 @@
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1h])) > 0)",
+          "expr": "sum by (endpoint, environment) (rate(libredi_connector_delivery_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[30m])) * 3600 and on (endpoint, environment) topk(10, sum by (endpoint, environment) (increase(libredi_connector_delivery_errors_total{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d] @ end())) > 0)",
           "legendFormat": "{{endpoint}} ({{environment}})",
+          "interval": "5m",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

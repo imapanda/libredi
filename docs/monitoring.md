@@ -52,7 +52,7 @@ and what to do for each alert in [operations](operations.md#dashboards-and-alert
 
 The overlay sets `METRICS_PORT=9464` on the api, the worker, the translator, the MCP server and the
 connectors: the api then counts the messages every minute for its gauges
-([health dashboards](health-dashboards.md#metrics-the-dashboards-read)).
+([health dashboards](health-dashboards.md#the-metrics-behind-them)).
 
 ## Receivers
 

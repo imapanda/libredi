@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/imapanda/libredi/services/connectors/internal/jobs"
@@ -56,5 +57,21 @@ func TestTheMetricsAreThoseOfTheCatalogue(t *testing.T) {
 	}
 	for name := range want {
 		t.Errorf("the catalogue says %s, which is not registered", name)
+	}
+	// What Prometheus reads says the same, once for each metric. The metric of what was dropped is
+	// there once something was.
+	types := map[string]string{}
+	for line := range strings.Lines(registry.Render()) {
+		if name, kind, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "# TYPE "), " "); ok && strings.HasPrefix(line, "# TYPE ") {
+			if types[name] != "" {
+				t.Errorf("%s has its type twice", name)
+			}
+			types[name] = kind
+		}
+	}
+	for _, m := range got {
+		if m.Name != "libredi_metric_series_dropped_total" && types[m.Name] != m.Type {
+			t.Errorf("%s is written as %q, registered as a %s", m.Name, types[m.Name], m.Type)
+		}
 	}
 }

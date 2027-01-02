@@ -34,10 +34,11 @@ const namedRoutes = new WeakMap<IncomingMessage, string>();
 export function nameRoute(request: IncomingMessage, pattern: string): void {
   namedRoutes.set(request, pattern);
 }
+
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 
 /**
- * The label sets a count of requests keeps: some 90 routes of the api, a method or two each, a dozen
+ * The label sets a count of requests keeps: some 50 routes of the api, a method or two each, a dozen
  * statuses. Every label is one the code declares.
  */
 const MOST_REQUEST_SERIES = 5000;

@@ -66,7 +66,7 @@
     {
       "type": "stat",
       "title": "Files recorded, last hour",
-      "description": "By the intake of the api, however they came: uploads to the api, polls, the SFTP gateway. A file sent twice with the same key counts once.",
+      "description": "In both environments, the probe's included, by the intake of the api, however they came: uploads to the api, polls, the SFTP gateway. A file sent twice with the same key counts once.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -81,6 +81,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -101,12 +102,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "sum(increase(libredi_http_requests_total{service=\"api\", method=\"POST\", route=~\"/messages|/messages/archived\", status=\"201\"}[1h]))",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -133,6 +137,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -153,12 +158,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "sum(increase(libredi_connector_files_delivered_total{environment=~\"$environment\"}[1h]))",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -185,6 +193,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -209,12 +218,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "sum(max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"}))",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -241,6 +253,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -268,12 +281,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "max(libredi_queue_oldest_message_age_seconds or libredi_postgres_queue_oldest_message_age_seconds{queue!~\".+_dlq\"})",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -300,6 +316,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -327,12 +344,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "time() - max(libredi_probe_last_success_timestamp_seconds)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -359,6 +379,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -383,12 +404,15 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "graphMode": "none"
       },
       "targets": [
         {
           "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"LibrediWatchdog\"}) or vector(0)",
           "legendFormat": "",
+          "instant": true,
+          "range": false,
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -413,7 +437,7 @@
     {
       "type": "timeseries",
       "title": "Files recorded per minute, and a week before",
-      "description": "By the intake of the api. The two lines apart: a partner who stopped sending, or a busier day.",
+      "description": "In both environments, by the intake of the api. The two lines apart: a partner who stopped sending, or a busier day. The second starts a week after the installation.",
       "id": 9,
       "datasource": {
         "type": "prometheus",
@@ -428,6 +452,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -486,6 +511,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -544,6 +570,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -578,7 +605,7 @@
     {
       "type": "timeseries",
       "title": "Attempts that failed per minute",
-      "description": "Polls and deliveries that ended with an error, and files the api refused.",
+      "description": "Polls and deliveries that ended with an error, and files the api refused, those it asks to send later (429) apart.",
       "id": 12,
       "datasource": {
         "type": "prometheus",
@@ -593,6 +620,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -632,7 +660,7 @@
           "refId": "B"
         },
         {
-          "expr": "sum(rate(libredi_http_requests_total{service=\"api\", method=\"POST\", route=~\"/messages|/messages/archived\", status=~\"4..\"}[5m])) * 60",
+          "expr": "sum(rate(libredi_http_requests_total{service=\"api\", method=\"POST\", route=~\"/messages|/messages/archived\", status=~\"4..\", status!=\"429\"}[5m])) * 60",
           "legendFormat": "files refused",
           "datasource": {
             "type": "prometheus",
@@ -673,6 +701,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -722,6 +751,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -771,6 +801,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -820,6 +851,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
+          "noValue": "no data",
           "thresholds": {
             "mode": "absolute",
             "steps": [
