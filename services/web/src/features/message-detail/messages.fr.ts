@@ -81,6 +81,11 @@ export const detailFr: DetailMessages = {
   "detail.outputs.hide": "Masquer {name}",
   "detail.outputs.loading": "Chargement du fichier…",
   "detail.outputs.error": "Le fichier n’a pas pu être chargé.",
+  "detail.receipt": "L’accusé de réception signé du partenaire",
+  "detail.receipt.at": "Reçu le",
+  "detail.receipt.disposition": "Sa réponse",
+  "detail.receipt.mic": "Empreinte de ce qu’il a reçu",
+  "detail.receipt.messageId": "Message-ID AS2",
   "detail.text.truncated":
     "Seuls les {count} premiers caractères sont affichés : téléchargez le fichier pour le voir en entier.",
   "detail.tree.label": "{name}, en arbre",

@@ -21,6 +21,7 @@ import {
   type StoredMessage,
 } from "./messages/repository.ts";
 
+export { testCertificate } from "./configuration/test-certificate.ts";
 export { TEST_TIMEOUT_MS } from "./connectors/endpoint-test.ts";
 export { DEFAULT_LIMITS, SLOW_ROUTE_TIMEOUT_MS } from "./limits.ts";
 
@@ -47,10 +48,16 @@ export interface TestApi {
   ): Promise<StoredMessage>;
   /** Archives bytes, as the worker does with the documents and the outputs of a message. */
   archive(content: string | Uint8Array): Promise<{ sha256: string; size: number }>;
-  /** A failed message the alerts see, and the id of its incident. */
+  /** A failed message the alerts see, or one that stays `parsed`, and the id of its incident. */
   incident(
     messageId: string,
-    fields?: { environment?: TokenEnvironment; fileName?: string; error?: string },
+    fields?: {
+      environment?: TokenEnvironment;
+      fileName?: string;
+      error?: string;
+      state?: "failed" | "parsed";
+      since?: Date;
+    },
   ): string;
   /** Takes the test alerts that wait, as the next sweep of the worker would. */
   sweep(): void;
@@ -143,12 +150,12 @@ export async function startTestApi(
       const snapshot = {
         id: messageId,
         environment: fields.environment ?? "test",
-        state: "failed" as const,
-        since: new Date(Date.now() - 10 * 60_000),
+        state: fields.state ?? ("failed" as const),
+        since: fields.since ?? new Date(Date.now() - 10 * 60_000),
         error: { code: "MISSING_SEGMENT", message: fields.error ?? "Segment BGM is missing." },
       };
       source.add({ fileName: fields.fileName ?? "orders.edi", snapshot });
-      return incidentId("failed", snapshot);
+      return incidentId(snapshot.state === "failed" ? "failed" : "stuck", snapshot);
     },
     sweep: () => void outbox.requested.splice(0),
     close: () => app.close(),

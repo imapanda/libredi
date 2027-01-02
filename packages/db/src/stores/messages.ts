@@ -312,6 +312,20 @@ export class PgMessageStore {
     return row?.marked ?? "unknown";
   }
 
+  /** Keeps what the partner answered to a file of the current output: the first one stays. */
+  async recordReceipt(
+    client: SqlClient,
+    id: string,
+    sha256: string,
+    receipt: object,
+  ): Promise<void> {
+    await client.query("SELECT api.worker_record_receipt($1, $2, $3::jsonb)", [
+      id,
+      sha256,
+      JSON.stringify(receipt),
+    ]);
+  }
+
   /**
    * Claims the interchanges of an inbound message, all or none (api.worker_claim_interchanges,
    * 0031): empty when it claimed them, else those an original claimed already, and it claimed none.
@@ -479,6 +493,24 @@ export class PgMessageStore {
         ...(row.recipient_qualifier === "" ? {} : { recipientQualifier: row.recipient_qualifier }),
       },
     }));
+  }
+
+  /**
+   * Gives a received inbound message the flow that reads what its file holds, and returns it
+   * (api.worker_route_message, 0050); "" when it has none.
+   */
+  async route(
+    client: SqlClient,
+    id: string,
+    message: { readonly type: string; readonly version: string; readonly association: string },
+  ): Promise<string> {
+    const [row] = (
+      await client.query<{ flow: string | null }>(
+        "SELECT api.worker_route_message($1, $2, $3, $4)::text AS flow",
+        [id, message.type, message.version, message.association],
+      )
+    ).rows;
+    return row?.flow ?? "";
   }
 
   /**

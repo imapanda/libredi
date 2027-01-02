@@ -12,6 +12,7 @@
 | [Pilot exit criteria](pilot-exit-criteria.md) | When the shadow pilot with the current EDI provider ends (decided on 2026-12-04), how `libredi compare` checks it, and what is done with a difference |
 | [Leaving the EDI provider](switch-over.md) | After the pilot: what to ask of the provider and of each partner, the order of the partners, the day of the switch step by step, going back within the hour, and the end of the contract |
 | [Architecture decisions](adr/) | The decisions of the project, one file each, numbered in the order they were accepted |
+| [AS2](as2-gateway.md) | For the operator: switching AS2 on, adding a partner, changing a certificate without an interruption, what a receipt proves, and the limits |
 | [Permissions](permissions.md) | The role and the environments an API token needs for each operation of the api and each tool of the remote MCP server, written from the contract and checked by tests |
 | [Threat model](threat-model.md) | Draft: assets, actors, trust boundaries, the controls on `main` and in review, the threats by service (STRIDE), and what to do first, by priority |
 | [Security operations](security-operations.md) | For the operator: where each key and secret lives and who holds it, when and how to change each, and what to do when a token, a partner credential, a key or a partner account leaks |

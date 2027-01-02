@@ -423,7 +423,18 @@ export interface StoredOutput {
     readonly sha256: string;
     readonly size: number;
     readonly deliveredAt: Date | null;
+    /** What an AS2 partner answered, which proves that it has the file. */
+    readonly receipt?: MessageReceipt | null;
   }[];
+}
+
+/** The receipt of a delivery, as the connectors report it (contracts/jobs/transport-result). */
+export interface MessageReceipt {
+  readonly kind: "as2-mdn";
+  readonly messageId: string;
+  readonly disposition: string;
+  readonly mic: string;
+  readonly at: string;
 }
 
 /** An acknowledgement (CONTRL) of a message, as the worker records it (migration 0038). */

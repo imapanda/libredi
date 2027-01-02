@@ -131,6 +131,32 @@ describe("the results of deliveries", () => {
     expect(store.transitions.get(id)?.at(-1)).toMatchObject({ to: "delivered", shadow: true });
   });
 
+  it("keeps the receipt of the partner with the file it is for, and the first one only", async () => {
+    const { id, csv } = await mapped();
+    const receipt = {
+      kind: "as2-mdn",
+      messageId: "<0123456789abcdef0123456789abcdef@libredi>",
+      disposition: "automatic-action/MDN-sent-automatically; processed",
+      mic: "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=, sha-256",
+      at: "2030-10-15T09:04:58Z",
+    };
+    await result(id, { archiveSha256: csv, outcome: "delivered", receipt });
+    await result(id, {
+      archiveSha256: csv,
+      outcome: "delivered",
+      receipt: { ...receipt, messageId: "<another@libredi>" },
+    });
+    expect((await handle()).map((outcome) => outcome.result)).toEqual(["done", "done"]);
+    expect(store.messages.get(id)?.state).toBe("delivered");
+    expect(store.messages.get(id)?.outputs?.map((file) => file.receipt)).toEqual([receipt]);
+
+    // Of a file that is none of the message's, such as a CONTRL: nothing to keep it with.
+    const other = await mapped();
+    await result(other.id, { archiveSha256: "f".repeat(64), outcome: "delivered", receipt });
+    await handle();
+    expect(store.messages.get(other.id)?.outputs?.[0]?.receipt).toBeUndefined();
+  });
+
   it("fails a message whose file the connectors could not deliver, with their error", async () => {
     const { id, csv } = await mapped();
     await result(id, {

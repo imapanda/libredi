@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { As2Id } from "./configuration/as2-settings.ts";
 import { freeText } from "./input.ts";
 
 /**
@@ -247,11 +248,20 @@ export const MessageDocument = z.strictObject({
   canonical: ArchivedObject.nullable(),
 });
 
+export const MessageReceipt = z.strictObject({
+  kind: z.enum(["as2-mdn"]),
+  messageId: z.string(),
+  disposition: z.string(),
+  mic: z.string(),
+  at: DateTime,
+});
+
 export const MessageOutputFile = z.strictObject({
   fileName: z.string(),
   sha256: Sha256,
   size: z.int().min(0),
   deliveredAt: DateTime.nullable(),
+  receipt: MessageReceipt.nullable(),
 });
 
 export const MessageOutput = z.strictObject({
@@ -417,6 +427,31 @@ export const NewEndpointSecret = z.strictObject({
     .refine((value) => Buffer.byteLength(value, "utf8") <= 16_384, {
       message: "The secret is longer than 16384 bytes in UTF-8.",
     }),
+});
+
+export const As2Certificate = z.strictObject({
+  id: z.string(),
+  environment: z.string(),
+  as2Id: z.string(),
+  ours: z.boolean(),
+  state: z.enum(["next", "current", "previous"]),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  subject: z.string(),
+  issuer: z.string(),
+  serialNumber: z.string(),
+  notBefore: DateTime,
+  notAfter: DateTime,
+  keyId: z.string().nullable(),
+  createdAt: DateTime,
+  updatedAt: DateTime,
+});
+export const As2CertificateList = list(As2Certificate);
+export const As2CertificateDetail = As2Certificate.extend({ certificate: z.string() });
+export const NewAs2Certificate = z.strictObject({
+  as2Id: As2Id,
+  certificate: z.string().min(1).max(16_384),
+  privateKey: z.string().min(1).max(16_384).optional(),
+  passphrase: z.string().min(1).max(1024).optional(),
 });
 
 export const Mapping = z.strictObject({
@@ -739,6 +774,9 @@ export const AuditAction = z.enum([
   "endpoint.test",
   "endpoint-secret.set",
   "endpoint-secret.delete",
+  "certificate.add",
+  "certificate.promote",
+  "certificate.delete",
   "mapping.create",
   "mapping.run",
   "mapping-version.create",

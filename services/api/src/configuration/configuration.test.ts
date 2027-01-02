@@ -1054,7 +1054,7 @@ export function describeConfigurationService(
           passed: false,
           differences: [],
           error: expect.stringMatching(
-            /^FIXTURE_INVALID: input\/lines\/0\/quantity(\/value)? must .*: the input of the fixture is not a valid canonical order/,
+            /^FIXTURE_INVALID: input\.lines\[0\]\.quantity\.value: it is 2, and must be text.* The input of the fixture is not a valid canonical order\.$/,
           ),
         },
       ]);

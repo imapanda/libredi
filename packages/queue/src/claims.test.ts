@@ -9,10 +9,10 @@ import {
   MAX_TIMEOUTS,
   PermanentError,
   processJobs,
-  redrive,
   type SqlClient,
   sendJob,
 } from "./queue.ts";
+import { redrive } from "./redrive.ts";
 import { buffersOfClaim, databaseWithPgmq } from "./testing.ts";
 
 const types = new JobTypes([
@@ -150,6 +150,27 @@ describe("taking jobs", () => {
     expect(letters.rows.map((row) => (row.message.message as Job).messageId)).toEqual([
       job(2).messageId,
     ]);
+  });
+
+  it("gives the jobs read before leases that end at different moments, never sooner than asked for (#903)", async () => {
+    // Jobs that several consumers of one process had in hand when it died: taken together again at
+    // each attempt, they would be given up with the one that kills it.
+    await fill("a", 40, { reads: 1 });
+    await fill("b", 40);
+    const claims = consumer();
+    for (let i = 0; i < 80; i++) await claims.take(db, QUEUE, 60, 1);
+    const { rows } = await db.query<{ again: boolean; least: number; most: number; n: number }>(
+      `SELECT read_ct > 1 AS again, min(lease) AS least, max(lease) AS most,
+          count(DISTINCT round(lease))::int AS n
+        FROM (SELECT read_ct, extract(epoch FROM vt - last_read_at)::float8 AS lease
+          FROM pgmq.q_${QUEUE}) AS leases GROUP BY 1 ORDER BY 1`,
+    );
+    const [fresh, again] = rows;
+    expect(fresh).toMatchObject({ again: false, n: 1 });
+    expect(fresh?.least).toBeCloseTo(60, 0);
+    expect(again?.least).toBeGreaterThan(59.9);
+    expect(again?.most).toBeLessThan(120.1);
+    expect(again?.n).toBeGreaterThan(15);
   });
 
   it("hands back a job it never started as if it had not read it: same attempt, same place", async () => {

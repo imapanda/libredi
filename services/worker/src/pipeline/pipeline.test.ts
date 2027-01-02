@@ -178,6 +178,68 @@ describe("the pipeline of the worker", () => {
     expect(MAPPING_ENGINE).toMatch(/^jsonata \d+\.\d+\.\d+$/);
   });
 
+  it("runs the flow that reads the first message of the file, and asks for no other file (#679)", async () => {
+    const asked: unknown[] = [];
+    const route = store.route.bind(store);
+    store.route = (client, id, message) => {
+      asked.push(message);
+      return route(client, id, message);
+    };
+    // The intake gave every file the flow of the invoices.
+    const invoices: Flow = {
+      ...flow,
+      id: "invoices",
+      message: { ...flow.message, type: "INVOIC" },
+    };
+    store.routes.set("ORDERS", flow.id);
+    const given = async (text: string) => {
+      const id = await receiveBytes(new TextEncoder().encode(text));
+      const message = store.messages.get(id);
+      if (message !== undefined) store.messages.set(id, { ...message, flowId: invoices.id });
+      return id;
+    };
+    const orders = await read("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const text = new TextDecoder().decode(orders);
+    const id = await given(text);
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(store.messages.get(id)).toMatchObject({ flowId: flow.id, state: "mapped" });
+    expect(asked).toEqual([
+      { type: "ORDERS", version: "D96A", association: expect.stringMatching(/^[A-Z0-9]*$/) },
+    ]);
+    // The code of the association as the partner writes it, and the first message that is not a
+    // CONTRL: a file that begins with one goes the way of the others, and fails (#651).
+    asked.length = 0;
+    const energy = text.replaceAll("IC000101", "IC000103").replace(":UN:LBR001'", ":UN:2.8e'");
+    const contrl = "UNH+1+CONTRL:D:3:UN'UCI+R1+A+B+7'UNT+3+1'";
+    const mixed = text.replaceAll("IC000101", "IC000104").replace("UNH+1+", `${contrl}UNH+2+`);
+    const both = [await given(energy), await given(mixed)];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toMatchObject([
+      { type: "ORDERS", association: "2.8e" },
+      { type: "ORDERS", association: "LBR001" },
+    ]);
+    expect(both.map((id) => store.messages.get(id)?.flowId)).toEqual([flow.id, flow.id]);
+    expect(store.messages.get(both[1] ?? "")?.state).toBe("failed");
+
+    // A UNH that no flow is for, a file that holds none, and a replay, which keeps its flow.
+    asked.length = 0;
+    const replay = await given(text.replaceAll("IC000101", "IC000105"));
+    const message = store.messages.get(replay);
+    if (message !== undefined) store.messages.set(replay, { ...message, replayOf: id });
+    const others = [
+      await given(
+        text.replaceAll("IC000101", "IC000102").replace(":UN:LBR001'", `:UN:${"L".repeat(36)}'`),
+      ),
+      await given("order;date\n1;2030-10-15\n"),
+      replay,
+    ];
+    await work(undefined, new MemoryFlows([flow, invoices]));
+    expect(asked).toEqual([]);
+    for (const other of others) {
+      expect(store.messages.get(other)).toMatchObject({ flowId: invoices.id, state: "failed" });
+    }
+  });
+
   it("names whose job each one is: the partner's in its own queue, the endpoint's in the connectors' (#811)", async () => {
     await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const groupsOf = async (queue: string) =>
@@ -455,15 +517,53 @@ describe("the pipeline of the worker", () => {
     expect(await deliveries()).toEqual([]);
   });
 
-  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
-    // An order whose date the mapping does not find (here, a qualifier that is not in the file): the
-    // CSV format requires ORDER_DATE, and sending the job again would fail the same way.
-    const base = (await ordersFlow()).mappings[0] as unknown as {
+  it("fails a message whose canonical document is not valid, before the next mapping reads it (#638)", async () => {
+    // An order whose date the mapping does not find: here, a qualifier that is not in the file.
+    const [partner] = (await ordersFlow()).mappings as unknown as {
       fields: Record<string, { expression: string }>;
-    };
-    const mapping = structuredClone(base);
+    }[];
+    const mapping = structuredClone(partner) as NonNullable<typeof partner>;
     mapping.fields["issueDate"] = { expression: '(DTM[e1.c1 = "999"].e1.c2)' };
-    flow = await ordersFlow([mapping as unknown as InboundFlow["mappings"][number]]);
+    const next = { name: "ERP rows", version: 1, fields: { rows: { expression: "lines" } } };
+    flow = await ordersFlow([mapping, next] as unknown as InboundFlow["mappings"]);
+    const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
+    const translator = new LocalTranslator(archive);
+    const outcomes = await work(translator);
+    expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done"]);
+    expect(translator.calls).toBe(1);
+    const last = store.transitions.get(id)?.at(-1);
+    expect(last).toMatchObject({
+      from: "validated",
+      to: "failed",
+      error: {
+        code: "CANONICAL_INVALID",
+        message: `The mapping "${flow.mappings[0]?.name}" failed in issueDate: it is missing, and a canonical order needs it (contracts/canonical/v1/order.schema.json, rule required)`,
+      },
+    });
+    expect(await deliveries()).toEqual([]);
+    const letters = await db.query(`SELECT 1 FROM pgmq.q_${MESSAGES_QUEUE}_dlq`);
+    expect(letters.rows).toEqual([]);
+  });
+
+  it("fails a message whose ERP file cannot be written, and dead-letters nothing", async () => {
+    // An ERP mapping that gives no order date (#638 refuses a canonical order without one): the CSV
+    // format requires ORDER_DATE, and sending the job again would fail the same way.
+    const [partner] = (await ordersFlow()).mappings;
+    const erp = {
+      name: "ERP rows",
+      version: 1,
+      flow: {
+        direction: "outbound",
+        message: { syntax: "csv", type: "orders" },
+        canonical: { documentType: "order", schemaVersion: 1 },
+      },
+      fields: Object.fromEntries(
+        ["documentType", "schemaVersion", "documentNumber", "currency", "parties", "lines"].map(
+          (name) => [name, { expression: name }],
+        ),
+      ),
+    };
+    flow = await ordersFlow([partner, erp] as unknown as InboundFlow["mappings"]);
     const id = await receive("examples/flows/orders-to-csv/fixtures/po-0100.edi");
     const outcomes = await work();
     expect(outcomes.map((outcome) => outcome.result)).toEqual(["done", "done", "done"]);
@@ -564,7 +664,9 @@ describe("the pipeline of the worker", () => {
     it("sends none of them when one cannot be written, and says which", async () => {
       flow = await invoiceFlow();
       const id = await receiveBytes(
-        await twoInvoices((note) => note.replace("MOA+176:4.80'", "MOA+176:4.00'")),
+        // A buyer the format does not know by name, in a credit note that is right otherwise:
+        // amounts that do not add up never come this far (#815).
+        await twoInvoices((note) => note.replace("NAD+BY+9520000000011", "NAD+BY+9520000000042")),
       );
       await work();
       expect(await deliveries()).toEqual([]);
@@ -572,10 +674,9 @@ describe("the pipeline of the worker", () => {
       const texts = [...archive.objects.values()].map((file) => new TextDecoder().decode(file));
       expect(texts.filter((text) => text.startsWith("<?xml"))).toEqual([]);
       const last = store.transitions.get(id)?.at(-1);
-      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN", issueCount: 2 });
-      expect(last?.error?.message).toContain(
-        "TOTALS_MISMATCH at documents[1].totals.taxTotal: the sum of the tax subtotals is 4.80, not the 4.00 given (BR-CO-14)",
-      );
+      expect(last?.error).toMatchObject({ code: "EINVOICE_NOT_WRITTEN" });
+      expect(last?.error?.message).toContain("MISSING_NAME at documents[1].parties.buyer.name");
+      expect(last?.error?.message).not.toContain("documents[0]");
       expect((await store.get(db, id))?.outputs).toBeUndefined();
     });
 

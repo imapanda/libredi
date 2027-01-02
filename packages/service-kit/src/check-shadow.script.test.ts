@@ -23,6 +23,8 @@ case "$*" in
   "compose config --format json") [ -z "\${STUB_CONFIG_FAILS:-}" ] || exit 1; printf '%s' "$STUB_CONFIG" ;;
   "compose ps --quiet api") echo api1 ;;
   *".Config.Env"*" api1") printf 'PATH=/bin\\n%s\\n' "\${STUB_API_ENV-LIBREDI_SHADOW_MODE=on}" ;;
+  "ps --quiet --filter label=com.docker.compose.service=as2-gateway") printf '%s' "\${STUB_AS2:-}" ;;
+  "ps --quiet --filter label=com.docker.compose.service=as2-receiver") printf '%s' "\${STUB_AS2_RECEIVER:-}" ;;
   "compose ps --quiet connectors") printf '%s\\n' \${STUB_IDS-c1} ;;
   *".Config.Env"*) printf 'PATH=/bin\\n%s\\n' "\${STUB_ENV-LIBREDI_SHADOW_DIR=/var/lib/libredi/shadow}" ;;
   *".State.Status"*) echo "\${STUB_STATE-running}" ;;
@@ -42,6 +44,7 @@ const config = (change: {
   networks?: object;
   hostIp?: string;
   said?: string;
+  as2?: boolean;
 }) =>
   JSON.stringify({
     networks: {
@@ -64,6 +67,7 @@ const config = (change: {
         networks: { db: null, egress: null, ...change.networks },
       },
       proxy: { ports: [{ host_ip: change.hostIp ?? "127.0.0.1", target: 80, published: "8080" }] },
+      ...(change.as2 ? { "as2-gateway": { profiles: ["as2"] } } : {}),
     },
   });
 
@@ -131,6 +135,21 @@ describe("scripts/check-shadow.sh", () => {
       "a console that would show deliveries as real ones",
       { STUB_CONFIG: config({ said: "" }) },
       "the console would not say that nothing is sent",
+    ],
+    [
+      "the AS2 gateway among what starts",
+      { STUB_CONFIG: config({ as2: true }) },
+      "take as2 out of COMPOSE_PROFILES",
+    ],
+    [
+      "an AS2 gateway that still runs",
+      { STUB_AS2: "g1" },
+      "an AS2 gateway runs on this machine (g1",
+    ],
+    [
+      "a replica of it that only receives, alone",
+      { STUB_AS2_RECEIVER: "r1" },
+      "an AS2 gateway runs on this machine (r1",
     ],
     ["a stack that cannot be read", { STUB_CONFIG_FAILS: "1" }, "cannot read the stack"],
     ["an api that started without it", { STUB_API_ENV: "" }, "the console does not say"],

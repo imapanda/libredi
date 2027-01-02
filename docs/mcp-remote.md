@@ -91,6 +91,7 @@ The arguments in bold are required; `environment` is `test` by default for the t
 | `get_partner_numbering` | Read how the interchanges to a partner are numbered | **`environment`**, **`id`** |
 | `set_partner_numbering` | Set how the interchanges to a partner are numbered, in test | **`id`**, **`prefix`**, **`width`**, `environment`, `next`, `dry_run` |
 | `list_endpoints` | List endpoints | **`environment`**, `text`, `partnerId`, `start`, `limit` |
+| `list_as2_certificates` | List AS2 certificates | **`environment`**, `as2Id`, `start`, `limit` |
 | `get_endpoint` | Read an endpoint | **`environment`**, **`id`**, `start` |
 | `create_endpoint` | Create an endpoint in test | **`name`**, **`kind`**, `environment`, `partnerId`, `settings`, `enabled`, `dry_run` |
 | `update_endpoint` | Change an endpoint in test | **`id`**, `environment`, `name`, `settings`, `enabled`, `dry_run` |
@@ -159,7 +160,9 @@ The tools that only read, or that try something and keep nothing (`validate_samp
 
 A tool that did not do what was asked answers an error: `Error <CODE>: why. Next: what to do.` The
 codes do not change, so a script can read them as well as an assistant; the api's own explanation
-follows, as data.
+follows, as data. A call that a moment's trouble stopped was made again already
+([when a call to the api fails](operations.md#when-a-call-to-the-api-fails)), and the error says when
+to call the tool again.
 
 <!-- mcp-errors: written by services/mcp/src/docs.test.ts -->
 
@@ -180,7 +183,7 @@ follows, as data.
 | `TOO_LARGE` | The file is too large to be read or sent through this server. |
 | `RATE_LIMITED` | Too many calls in a minute: nothing was done. |
 | `TIMEOUT` | The api did not answer in time. A change may have been made all the same. |
-| `UNAVAILABLE` | The api cannot do it now. A change may have been made all the same. |
+| `UNAVAILABLE` | The api cannot do it now. A change may have been made all the same, unless the error says that nothing was done. |
 | `SERVER_FAULT` | The MCP server itself failed; its log says why. |
 
 <!-- mcp-errors end -->

@@ -9,8 +9,9 @@
 #
 # It checks that compose.shadow.yaml is in force (the connectors have LIBREDI_SHADOW_DIR, and no
 # network that leads out of the machine), that the connectors' configuration says "shadow": true, so
-# that they stop rather than send if the former is lost, and that nothing is published beyond this
-# machine; then that the connectors that run were started so, and are up.
+# that they stop rather than send if the former is lost, that nothing is published beyond this
+# machine, and that no AS2 gateway answers the partners; then that the connectors that run were
+# started so, and are up.
 #
 # Exits 0 when all of it holds, 1 when something does not, which it names, 2 on a wrong option. It
 # changes nothing and prints no secret. On 1, stop the connectors (docker compose stop connectors)
@@ -47,6 +48,7 @@ facts=$(timeout "$limit" docker compose config --format json 2>/dev/null | jq -r
   ($c.networks | keys[] | select($networks[.].internal != true) | "open=" + .),
   (.services | to_entries[] | .key as $s | (.value.ports // [])[] |
     select((.host_ip // "") | test("^(127\\.|::1$)") | not) | "published=" + $s),
+  (.services | keys[] | select(. == "as2-gateway" or . == "as2-receiver") | "as2=" + .),
   "read=1"' 2>/dev/null) || facts=""
 case "$facts" in
   *read=1*) ;;
@@ -72,6 +74,12 @@ if [ -n "$facts" ]; then
   else
     problem "published beyond this machine: $published(LIBREDI_TLS_BIND, LIBREDI_SFTP_BIND, compose.override.yaml)"
   fi
+  # The connectors do not see its answers: a signed receipt tells the partner that we have its message.
+  if printf '%s\n' "$facts" | grep -q '^as2='; then
+    problem "the AS2 gateway would start, and answer the partners with signed receipts: take as2 out of COMPOSE_PROFILES"
+  else
+    ok "no AS2 gateway would answer a partner"
+  fi
 fi
 config=$(sed -n 's/^LIBREDI_CONFIG_PATH=//p' .env 2>/dev/null | tail -n 1 | tr -d "\"'\r")
 connectors="${config:-./config}/connectors/connectors.json"
@@ -81,8 +89,15 @@ else
   problem "$connectors does not say \"shadow\": true: add it, so that the connectors stop if the mode is lost"
 fi
 
-# 2. What runs: each replica of the connectors, with the variable and the networks it started with.
+# 2. What runs: each replica of the connectors, with the variable and the networks it started with, and
+# no AS2 gateway, which could have been started before its profile was taken out.
 if [ -n "$running" ]; then
+  gateways=""
+  for service in as2-gateway as2-receiver; do # both answer, and two labels in one call must both match
+    found=$(timeout "$limit" docker ps --quiet --filter "label=com.docker.compose.service=$service" 2>/dev/null) || found=unknown
+    gateways="$gateways${gateways:+${found:+ }}$found"
+  done
+  [ -z "$gateways" ] || problem "an AS2 gateway runs on this machine ($(printf '%s' "$gateways" | tr '\n' ' ')), and answers the partners: docker stop"
   ids=$(timeout "$limit" docker compose ps --quiet connectors 2>/dev/null) || ids=""
   [ -n "$ids" ] || problem "the connectors do not run: docker compose logs connectors"
   for id in $ids; do

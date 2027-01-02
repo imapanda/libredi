@@ -18,6 +18,7 @@ import (
 
 	"github.com/imapanda/libredi/services/connectors/internal/archive"
 	"github.com/imapanda/libredi/services/connectors/internal/lease"
+	"github.com/imapanda/libredi/services/connectors/internal/obs"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -690,5 +691,100 @@ func TestIMAPKeepsACutMessageUntilItIsMoved(t *testing.T) {
 	st, err := user.Status("Errors", &imap.StatusOptions{NumMessages: true})
 	if err != nil || *st.NumMessages != 1 {
 		t.Fatalf("Errors holds %v (%v)", st, err)
+	}
+}
+
+// A mail the intake does not take for a reason it says is not the file's stops the poll, but not
+// the mails after it for ever: the next polls try it last.
+func TestIMAPTriesTheMailItStoppedAtLast(t *testing.T) {
+	verdict := []string{"mx.libredi.test; dmarc=pass header.from=partner.test"}
+	cfg, _ := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "1@partner.test", verdict, "stuck"),
+		signedMessage(t, "orders@partner.test", "2@partner.test", verdict, "two"),
+		signedMessage(t, "orders@partner.test", "3@partner.test", verdict, "three"))
+	cfg.RequireAuthentication, cfg.AuthServID = "", "mx.libredi.test"
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	p.Deliver = func(_ context.Context, r Received) error {
+		if r.MessageID == "1@partner.test" {
+			return retry.Later(errors.New("intake answered 422"))
+		}
+		return nil
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 0 {
+		t.Fatalf("first poll: got %+v, %v; want it to stop at the first mail", got, err)
+	}
+	if got, err := p.PollOnce(t.Context()); err == nil || len(got) != 2 {
+		t.Fatalf("second poll: got %+v, %v; want the two others, then the first again", got, err)
+	}
+}
+
+// A mail that meets a bug of the connectors stays unread where it is, and the others are taken.
+func TestIMAPTakesTheOtherMailsWhenOneMeetsABug(t *testing.T) {
+	cfg, user := startIMAP(t,
+		signedMessage(t, "orders@partner.test", "3@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+BAD+ORDERS'"),
+		signedMessage(t, "orders@partner.test", "4@partner.test", []string{dmarcPass("orders@partner.test")}, "UNH+2+ORDERS'"))
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &archive.Memory{}, &lease.Memory{}, "r1"
+	var taken []string
+	p.Deliver = func(_ context.Context, r Received) error {
+		if r.MailID == "3@partner.test" {
+			panic("a bug")
+		}
+		taken = append(taken, r.MailID)
+		return nil
+	}
+	for poll := 1; poll <= 2; poll++ {
+		var bug *obs.PanicError
+		got, err := p.PollOnce(t.Context())
+		if !errors.As(err, &bug) || len(got) != 2-poll {
+			t.Fatalf("poll %d: %v, %v; want the bug as an error, and the other mail at once", poll, got, err)
+		}
+	}
+	if len(taken) != 1 || taken[0] != "4@partner.test" {
+		t.Errorf("took %v, want the other mail once", taken)
+	}
+	if n := unseen(t, user, "INBOX"); n != 1 {
+		t.Errorf("%d mails unread, want the one that met the bug", n)
+	}
+}
+
+// buggyArchive meets a bug in the middle of a file.
+type buggyArchive struct{ archive.Memory }
+
+func (*buggyArchive) Put(_ context.Context, r io.Reader) (archive.Ref, int64, error) {
+	_, _ = io.ReadFull(r, make([]byte, 1000))
+	panic("a bug")
+}
+
+// A large mail is read as it comes: a bug in the middle of one leaves the client waiting for the rest,
+// which nobody reads. The poll ends all the same, and leaves nothing behind.
+func TestIMAPEndsAPollThatMeetsABugInTheMiddleOfAMail(t *testing.T) {
+	cfg, user := startIMAP(t, signedMessage(t, "orders@partner.test", "5@partner.test",
+		[]string{dmarcPass("orders@partner.test")}, strings.Repeat("UNH+1+ORDERS'\r\n", 2*holdUpTo/15)))
+	p, err := NewPoller("mailbox-1", cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Archive, p.Leases, p.Owner = &buggyArchive{}, &lease.Memory{}, "r1"
+	p.Deliver = func(context.Context, Received) error { return nil }
+	ended := make(chan error, 1)
+	go func() { _, err := p.PollOnce(t.Context()); ended <- err }()
+	select {
+	case err := <-ended:
+		if bug := (*obs.PanicError)(nil); !errors.As(err, &bug) {
+			t.Errorf("%v, want the bug as an error", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the poll does not end")
+	}
+	if n := unseen(t, user, "INBOX"); n != 1 {
+		t.Errorf("%d mails unread, want the one that met the bug", n)
 	}
 }

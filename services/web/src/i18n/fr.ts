@@ -516,7 +516,7 @@ export const fr: Messages = {
   "alerts.waiting.error": "Ce qui attend quelqu’un n’a pas pu être chargé.",
   "alerts.waiting.empty": "Rien n’attend quelqu’un.",
   "alerts.waiting.truncated":
-    "Seuls les plus anciens sont listés : il y en a d’autres. Traitez ceux-ci d’abord, ou cherchez dans Messages.",
+    "Seuls les plus anciens de chaque type sont listés : il y en a d’autres. Traitez ceux-ci d’abord, ou cherchez dans Messages.",
   "alerts.waiting.caption": "Incidents de l’environnement {environment}",
   "alerts.waiting.column.kind": "Nature",
   "alerts.waiting.column.message": "Message",
@@ -583,6 +583,9 @@ export const fr: Messages = {
   "audit.action.endpoint.test": "Test de connexion d’un point d’échange",
   "audit.action.endpoint-secret.set": "Secret d’un point d’échange enregistré",
   "audit.action.endpoint-secret.delete": "Secret d’un point d’échange supprimé",
+  "audit.action.certificate.add": "Ajout d’un certificat AS2",
+  "audit.action.certificate.promote": "Mise en service d’un certificat AS2",
+  "audit.action.certificate.delete": "Suppression d’un certificat AS2",
   "audit.action.mapping.create": "Création de mapping",
   "audit.action.mapping.run": "Exécution d’un mapping sur une entrée (test)",
   "audit.action.sample.validate": "Validation d’un fichier d’exemple (test)",

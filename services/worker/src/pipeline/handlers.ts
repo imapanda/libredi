@@ -47,6 +47,7 @@ import {
 import { refusal } from "./acknowledgements.ts";
 import { isAlertDelivery } from "./alerts.ts";
 import { guardArchive } from "./archive-guard.ts";
+import { documentsOfErpFile, whichDocument } from "./canonical.ts";
 import { advance, inParallel, places, withinTime } from "./in-parallel.ts";
 import { afterTries, jobArchive } from "./job-archive.ts";
 import {
@@ -65,6 +66,7 @@ import {
   type AcknowledgementSent,
   type Archive,
   ArchiveNotShared,
+  type DeliveryReceipt,
   type DocumentRecord,
   type Flow,
   FlowNotConfigured,
@@ -72,6 +74,7 @@ import {
   type InboundFlow,
   MappingFailed,
   MappingInputUnreadable,
+  type MessageRead,
   type MessageStore,
   type OutboundFlow,
   type OutputFile,
@@ -233,14 +236,16 @@ const AFTER_FAILURE_SECONDS = 5;
 /** Seconds before a job that found no room for its file comes back. */
 const WITHOUT_ROOM_SECONDS = 10;
 
-/** A mapping that fails on a document, with its name. */
+/** A mapping that fails on a document: its name, and the hash of the document. */
 class DocumentNotMapped extends Error {
   readonly mapping: string;
+  readonly document: string;
   readonly reason: MappingFailed;
 
-  constructor(mapping: string, reason: MappingFailed) {
+  constructor(mapping: string, document: string, reason: MappingFailed) {
     super(reason.message);
     this.mapping = mapping;
+    this.document = document;
     this.reason = reason;
   }
 }
@@ -422,9 +427,14 @@ interface Survey {
   readonly contrl: number | null;
   /** The first interchange that holds a message of another type; null when none was read. */
   readonly business: number | null;
+  /** The first message of another type than CONTRL (UNH); null when none was read. */
+  readonly firstMessage: MessageRead | null;
   /** The sender (UNB) of each interchange read that names one, those without messages too. */
   readonly senders: readonly { readonly index: number; readonly sender: readonly string[] }[];
 }
+
+/** Whether a code of a UNH could be one of a flow: any text of 35 characters, such as `2.8e`. */
+const couldBe = (code: string): boolean => code.length <= 35 && !code.includes("\u0000");
 
 /**
  * Reads the start of a file, its interchanges, groups and messages counted together (UNB, UNG and
@@ -437,6 +447,7 @@ function survey(bytes: Uint8Array, most: number): Survey {
   let parts = 0;
   let contrl: number | null = null;
   let business: number | null = null;
+  let firstMessage: MessageRead | null = null;
   let last = -1;
   const senders: { index: number; sender: string[] }[] = [];
   try {
@@ -448,19 +459,23 @@ function survey(bytes: Uint8Array, most: number): Survey {
       }
       if (item.kind === "message") {
         parts += 1;
-        if (item.unh.text(2, 1) === "CONTRL") contrl ??= index;
-        else business ??= index;
+        const text = (component: number) => item.unh.text(2, component) ?? "";
+        if (text(1) === "CONTRL") contrl ??= index;
+        else {
+          business ??= index;
+          firstMessage ??= { type: text(1), version: `${text(2)}${text(3)}`, association: text(5) };
+        }
       } else {
         for (const segment of item.segments) {
           if (segment.tag === "UNB" || segment.tag === "UNG") parts += 1;
         }
       }
-      if (parts > most) return { tooMany: true, contrl, business, senders };
+      if (parts > most) return { tooMany: true, contrl, business, firstMessage, senders };
     }
   } catch (error) {
     if (!cannotBeRead(error)) throw error;
   }
-  return { tooMany: false, contrl, business, senders };
+  return { tooMany: false, contrl, business, firstMessage, senders };
 }
 
 /**
@@ -742,9 +757,9 @@ export function createPipeline(dependencies: PipelineDependencies) {
       flow.format.files.length === 1
         ? (flow.format.files[0]?.name as string)
         : (message.fileName ?? flow.format.files[0]?.name ?? "file");
-    let documents: unknown[];
+    let read: unknown[];
     try {
-      documents =
+      read =
         flow.format.format === "csv"
           ? readCsv(flow.format, { [name]: bytes })
           : readFixedWidth(flow.format, { [name]: bytes });
@@ -760,28 +775,34 @@ export function createPipeline(dependencies: PipelineDependencies) {
       return;
     }
     await moved(client, message.id, "received", "parsed", { component });
-    if (documents.length === 0) {
+    if (read.length === 0) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: { code: "ERP_FILE_EMPTY", message: "The ERP file holds no document." },
       });
       return;
     }
-    if (documents.length > mostMessages) {
+    if (read.length > mostMessages) {
       await moved(client, message.id, "parsed", "failed", {
         component,
         error: {
           code: "TOO_MANY_DOCUMENTS",
-          message: `The ERP file holds ${documents.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
+          message: `The ERP file holds ${read.length} documents, and the worker processes at most ${mostMessages} in one file: it is not processed. Write them in several files.`,
         },
       });
       return;
     }
+    const { documents, error } = documentsOfErpFile(flow, read);
     const records = await inParallel(documents, WRITES_AT_ONCE, async (document) => {
       const canonical = json(document);
       return { sha256: await archive.put(canonical), size: canonical.length };
     });
+    // Recorded whatever the check says: the console shows the document at fault.
     await store.setDocuments(client, message.id, "canonical", records);
+    if (error !== undefined) {
+      await moved(client, message.id, "parsed", "failed", { component, error });
+      return;
+    }
     await moved(client, message.id, "parsed", "validated", { component });
     const archived = records.map((record) => record.sha256);
     await next(client, job, message, "message.map", { documents: archived }, archived.length);
@@ -800,6 +821,20 @@ export function createPipeline(dependencies: PipelineDependencies) {
     });
   }
 
+  /** The message with the flow that reads its file: see {@link MessageStore.route}. */
+  async function routed(
+    client: SqlClient,
+    message: StoredMessage,
+    first: MessageRead | null,
+  ): Promise<StoredMessage> {
+    // A replay keeps its flow, and is not locked before its original (see answeredBefore). An ERP
+    // file holds no UNH, and one whose codes are longer than any a flow has is for none.
+    if (message.replayOf !== undefined || first === null || !Object.values(first).every(couldBe)) {
+      return message;
+    }
+    return { ...message, flowId: await store.route(client, message.id, first) };
+  }
+
   async function parse(job: Job, client: SqlClient, attempt = 1): Promise<void> {
     const message = await messageOf(client, job);
     if (message.state !== "received") return; // done already
@@ -813,7 +848,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
       if (start.tooMany) return tooManyMessages(client, message);
       return receiveContrl(job, client, start);
     }
-    const flow = await flowOf(client, message);
+    const flow = await flowOf(client, await routed(client, message, start.firstMessage));
     if (flow === undefined) return;
     if (flow.direction === "outbound") return parseErpFile(job, client, message, flow);
     const answered = await answeredBefore(client, message, flow);
@@ -1286,7 +1321,7 @@ export function createPipeline(dependencies: PipelineDependencies) {
           );
         }
         if (!(error instanceof MappingFailed)) throw error;
-        throw new DocumentNotMapped(mapping.name, error);
+        throw new DocumentNotMapped(mapping.name, document, error);
       }
     }
     return current;
@@ -1335,13 +1370,19 @@ export function createPipeline(dependencies: PipelineDependencies) {
         return mapDocument(flow, document, signal);
       }
     };
-    const notMapped = async ({ mapping, reason }: DocumentNotMapped): Promise<void> => {
+    const notMapped = async (failed: DocumentNotMapped): Promise<void> => {
+      const { mapping, document, reason } = failed;
       const field = reason.field === null ? "" : ` in ${reason.field}`;
+      // Its place among those of the whole file, whichever job of the message maps it.
+      const which = whichDocument(documents.indexOf(document), documents.length);
       await moved(client, message.id, "validated", "failed", {
         component,
         error: {
           code: reason.code,
-          message: `The mapping "${mapping}" failed${field}: ${reason.message}`.slice(0, 2000),
+          message: `The mapping "${mapping}" failed${which}${field}: ${reason.message}`.slice(
+            0,
+            2000,
+          ),
         },
       });
     };
@@ -1962,6 +2003,7 @@ export function createEventHandler(
       at: string;
       error?: { code: string; message: string };
       shadow?: true;
+      receipt?: DeliveryReceipt;
     };
     const at = new Date(result.at);
     const error = result.error ?? {
@@ -1984,6 +2026,10 @@ export function createEventHandler(
     }
     const marked = await store.markDelivered(client, message.id, result.archiveSha256);
     const shadow = result.shadow === true;
+    // In the transaction of the mark: a message never says delivered without the proof it has.
+    if (result.receipt !== undefined && marked !== "unknown") {
+      await store.recordReceipt(client, message.id, result.archiveSha256, result.receipt);
+    }
     if (marked === "all" && message.state === "mapped") {
       await store.record(
         client,

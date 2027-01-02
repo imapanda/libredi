@@ -155,6 +155,7 @@ const ARGUMENTS: Record<ToolName, (of: Seed, n: number) => Record<string, unknow
   set_partner_numbering: (of, n) => ({ id: of.partnerId, prefix: "IC", width: 6, next: n + 1 }),
   list_endpoints: () => ({}),
   get_endpoint: (of) => ({ id: of.endpointId }),
+  list_as2_certificates: () => ({}),
   create_endpoint: (of, n) => ({
     name: `endpoint-${n}`,
     kind: "sftp-remote",

@@ -649,6 +649,43 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       expect(marks).toEqual(["unknown", "some", "already", "all"]);
     });
 
+    it("keeps the receipt of a file of the current output, the first one, and none of another", async () => {
+      const id = await message();
+      const [a, b] = [hex("receipt a"), hex("receipt b")];
+      const outputs = [
+        { name: "orders.csv", sha256: a, size: 10 },
+        { name: "lines.csv", sha256: b, size: 20 },
+      ];
+      const receipt = { kind: "as2-mdn", messageId: "<1@libredi>", mic: "x, sha-256" };
+      await as("libredi_worker", async (client) => {
+        await store.setOutputs(client, id, outputs);
+        await store.recordReceipt(client, id, a, receipt);
+        await store.recordReceipt(client, id, a, { ...receipt, messageId: "<2@libredi>" });
+        await store.recordReceipt(client, id, hex("a CONTRL sent back"), receipt);
+      });
+      const kept = await as("libredi_api", async (client) => {
+        const { rows } = await client.query<{ name: string; receipt: unknown }>(
+          `SELECT f.file_name AS name, f.receipt FROM api.output_files f
+            JOIN api.outputs o ON o.id = f.output_id WHERE o.message_id = $1 ORDER BY 1`,
+          [id],
+        );
+        return rows;
+      });
+      expect(kept).toEqual([
+        { name: "lines.csv", receipt: null },
+        { name: "orders.csv", receipt },
+      ]);
+      // What is no object, or has no end, is not a receipt.
+      for (const wrong of [["a list"], { mic: "x".repeat(5000) }]) {
+        await expect(
+          as("libredi_worker", (client) => store.recordReceipt(client, id, b, wrong)),
+        ).rejects.toMatchObject({ code: "23514" });
+      }
+      await expect(
+        as("libredi_api", (client) => store.recordReceipt(client, id, b, receipt)),
+      ).rejects.toMatchObject({ code: "42501" });
+    });
+
     it("lists the delivered outbound messages with the interchange they sent", async () => {
       const id = await message("outbound");
       await as("libredi_worker", async (client) => {

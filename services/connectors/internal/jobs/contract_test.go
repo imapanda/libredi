@@ -521,6 +521,60 @@ func TestPostgresClaimsStartWhereTheJobsBegin(t *testing.T) {
 	}
 }
 
+// The leases of the jobs claimed before end at different moments, never sooner than asked for:
+// those the claim gives, and those renewed (#903). Counted by PostgreSQL: how long this test takes
+// changes nothing.
+func TestPostgresLeasesOfRetriesDoNotEndTogether(t *testing.T) {
+	h := postgresHarness(t)
+	p := h.q.(*Postgres)
+	table, _, _ := tables(h.queue)
+	sendGroups(t, h, slices.Repeat([]string{"a"}, 30)...)
+	leases := func() (least, most float64, moments int) {
+		if err := p.Pool.QueryRow(t.Context(), `select min(lease), max(lease), count(distinct round(lease))
+			from (select extract(epoch from vt - last_read_at)::float8 as lease from `+table+`) as leases`).
+			Scan(&least, &most, &moments); err != nil {
+			t.Fatal(err)
+		}
+		return least, most, moments
+	}
+	// What is left of a lease right after its renewal: more than the lease only if it is longer.
+	renewed := func(jobs []ClaimedJob) (most float64) {
+		for _, j := range jobs {
+			if ok, err := h.q.Extend(t.Context(), j.Claim, time.Minute); !ok || err != nil {
+				t.Fatalf("extend: %v, %v", ok, err)
+			}
+			var left float64
+			if err := p.Pool.QueryRow(t.Context(), `select extract(epoch from vt - clock_timestamp())::float8 from `+table+
+				` where msg_id::text = $1`, j.ID).Scan(&left); err != nil {
+				t.Fatal(err)
+			}
+			most = max(most, left)
+		}
+		return most
+	}
+
+	first := claimFor(t, h, 30)
+	if least, most, _ := leases(); least < 59.9 || most > 60.1 {
+		t.Fatalf("first leases of a minute last from %v to %v s", least, most)
+	}
+	if most := renewed(first); most > 60 {
+		t.Fatalf("a first lease of a minute was renewed for %v s", most)
+	}
+	for _, j := range first {
+		if ok, err := h.q.Release(t.Context(), j.Claim, 0); !ok || err != nil {
+			t.Fatalf("release: %v, %v", ok, err)
+		}
+	}
+	h.pass()
+	again := claimFor(t, h, 30)
+	if least, most, moments := leases(); least < 59.9 || most > 120.1 || moments < 8 {
+		t.Fatalf("the leases of retries last from %v to %v s, and end at %d moments", least, most, moments)
+	}
+	if most := renewed(again); most < 65 || most > 120 {
+		t.Fatalf("the leases of retries were renewed for %v s at most", most)
+	}
+}
+
 // A claim waits for the one under way no longer than it may.
 func TestPostgresClaimWaitsNoLongerThanItsContext(t *testing.T) {
 	h := postgresHarness(t)

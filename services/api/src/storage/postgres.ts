@@ -10,6 +10,7 @@ import {
 import type { AlertOutbox, AlertSettingsRepository } from "../alerts/service.ts";
 import type { AuditLog } from "../audit/log.ts";
 import type { StoredToken, TokenRepository } from "../auth/repository.ts";
+import type { As2CertificateRepository } from "../configuration/as2.ts";
 import type { ConfigurationRepository } from "../configuration/repository.ts";
 import type { EndpointSecretRepository } from "../configuration/secrets.ts";
 import { PartnerBusy, type PartnerUsage } from "../messages/partner-limits.ts";
@@ -32,6 +33,7 @@ import {
   type MappingVersionRef,
   type MessageFilter,
   type MessageHistory,
+  type MessageReceipt,
   type MessageRepository,
   type MessageState,
   REPLAYABLE_STATES,
@@ -63,6 +65,7 @@ import {
   PgAlertOutbox,
   PgAlertSettingsRepository,
 } from "./alerts.ts";
+import { PgAs2CertificateRepository } from "./as2-certificates.ts";
 import { PgAuditLog } from "./audit.ts";
 import { isRowId, PgConfigurationRepository, wroteRow } from "./configuration.ts";
 import { PgEndpointSecretRepository } from "./endpoint-secrets.ts";
@@ -715,9 +718,11 @@ export class PgMessageRepository implements MessageRepository {
         sha256: string;
         size: string;
         delivered_at: Date | null;
+        receipt: MessageReceipt | null;
       }>(
         `SELECT o.version, o.created_at, o.mapping_version_ids::text[] AS mapping_version_ids,
-            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at
+            f.file_name, encode(f.sha256, 'hex') AS sha256, a.size::text AS size, f.delivered_at,
+            f.receipt
           FROM api.outputs o
           JOIN api.output_files f ON f.output_id = o.id
           JOIN api.archive_objects a ON a.sha256 = f.sha256
@@ -856,6 +861,7 @@ export class PgMessageRepository implements MessageRepository {
         sha256: file.sha256,
         size: Number(file.size),
         deliveredAt: file.delivered_at === null ? null : new Date(file.delivered_at),
+        receipt: file.receipt,
       });
     }
     const archived = (sha256: string | null, size: string | null) =>
@@ -1276,6 +1282,7 @@ export interface PostgresStorage {
   /** The audit log, in the database: shared by the replicas, kept across restarts (#468). */
   readonly audit: AuditLog;
   readonly endpointSecrets: EndpointSecretRepository;
+  readonly as2Certificates: As2CertificateRepository;
   readonly specifications: SpecificationRepository;
   readonly alertMessages: AlertMessageSource;
   readonly alertAcknowledgements: AcknowledgementStore;
@@ -1343,6 +1350,7 @@ export async function postgresStorage(
     configuration: new PgConfigurationRepository(pool),
     audit: new PgAuditLog(pool),
     endpointSecrets: new PgEndpointSecretRepository(pool),
+    as2Certificates: new PgAs2CertificateRepository(pool),
     specifications: new PgSpecificationRepository(pool),
     alertMessages: new PgAlertMessageSource(pool),
     alertAcknowledgements: new PgAcknowledgementStore(pool),
