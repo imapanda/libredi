@@ -88,6 +88,11 @@ an upgrade one service at a time is not supported.
      refused: replace it with a space in the mapping (#741).
 10. **If the settings of a flow hold `overrides`**, which rc.1 stored and did not use, try that flow in test
    after the upgrade, before its partner sends again: the worker now applies these rules (#711).
+11. **If you set variables of the translator** in `compose.override.yaml`, they now have a maximum, past
+   which it does not start: `TRANSLATOR_POOL_SIZE` 64, `TRANSLATOR_TIMEOUT_MS` 25000, `TRANSLATOR_MEMORY_MB`
+   2048, `TRANSLATOR_MAX_IN_FLIGHT` 1024, `TRANSLATOR_MAX_INPUT_BYTES` 64 MiB. Without them, the number of its
+   workers follows the memory of its container too: 2 with the 768 MiB of `compose.yaml` (#750)
+   ([translator](https://github.com/imapanda/libredi/blob/v1.0.0-rc.2/docs/translator.md)).
 
 **The upgrade**, with the new script. Do not run the `scripts/install.sh` of the installation: rc.1's
 replaces itself while it runs, and stops halfway.
