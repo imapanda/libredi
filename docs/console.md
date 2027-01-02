@@ -305,8 +305,9 @@ Everyone sees them; an administrator creates them.
 - **Settings** (#587): the form offers those the connection test reads for the kind (the server,
   the port, the user, the password or the key, the host key, the folder), and *Largest file
   accepted* (`maxFileBytes`). Each is saved in the type the connectors take: a port is a number.
-  *Other settings* takes any other one: a text, a number, a yes or no, a secret by its name, or a
-  list or object in JSON. The form says which settings the connection test still needs.
+  *Other settings* takes any other one, [those of AS2](as2-gateway.md#adding-a-partner) among them:
+  a text, a number, a yes or no, a secret by its name, or a list or object in JSON. The form says
+  which settings the connection test still needs.
 - **They are not the configuration of the connectors**: files are transferred with
   `connectors.json`, which names the endpoint by its name ([connectors](connectors.md)). Change
   both.
@@ -434,8 +435,9 @@ the address holds (`/alerts?environment=production`).
 **What waits for a person** lists the messages of that environment that need someone now: failed,
 stuck in a step, or delivered and not acknowledged in time, oldest first, with the message (a link
 to it), the partner, since when, why (the error's code and sentence) and whether someone is on
-it. The list is read again every minute; it reads the messages of the last 9 days, 5,000 at most,
-and says when there are more than it shows. A message sent before the upgrade that records whether an
+it. The list is read again every minute, for the messages received in the last 9 days. When there are
+more than it shows, it says so, and each kind has its share: a failure is never hidden behind the
+messages that wait for an acknowledgement. A message sent before the upgrade that records whether an
 interchange asked for an acknowledgement (migration 0038) is listed when none came, whether it asked
 or not. It uses the thresholds saved through the API, or else
 the default ones (failed, or in a step for 60 minutes; no acknowledgement check), which may differ

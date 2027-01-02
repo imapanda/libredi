@@ -126,6 +126,43 @@ export function registerEndpointTools(tools: Toolbox): void {
   });
 
   tools.read({
+    name: "list_as2_certificates",
+    title: "List AS2 certificates",
+    description:
+      "Lists the certificates of the AS2 gateway in one environment, a page at a time: for each AS2 identifier, ours or a partner's, the current one (it signs and encrypts) and the one that is understood besides during a change (next or previous), with its fingerprint, its dates and the days it has left (negative once it has ended). Use it to see why AS2 messages are refused (decryption-failed, authentication-failed, an identifier without a current certificate), or what must be changed soon. Nobody adds, promotes or removes one here: a person does, after comparing the fingerprint with the partner by another channel.",
+    input: {
+      environment,
+      as2Id: z
+        .string()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe("Only those of this AS2 identifier, such as the as2From or as2To of an endpoint.")
+        .meta({ examples: ["SAMPLE-RETAIL"] }),
+      ...pageInput,
+    },
+    run: async (input, api) => {
+      const { items } = await api.listAs2Certificates({
+        params: { environment: input.environment },
+      });
+      const found = items.filter(
+        (certificate) => input.as2Id === undefined || certificate.as2Id === input.as2Id,
+      );
+      const now = Date.now();
+      const page = pageOf(
+        found,
+        input,
+        say`AS2 certificates in ${input.environment}`,
+        ({ id, as2Id, ours, state, fingerprint, subject, notBefore, notAfter }) => ({
+          ...{ id, as2Id, ours, state, fingerprint, subject, notBefore, notAfter },
+          daysLeft: Math.floor((Date.parse(notAfter) - now) / 86_400_000),
+        }),
+      );
+      return result(page.said, { items: page.items });
+    },
+  });
+
+  tools.read({
     name: "get_endpoint",
     title: "Read an endpoint",
     description:

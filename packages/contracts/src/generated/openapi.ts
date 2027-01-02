@@ -1044,6 +1044,217 @@ export const openapi: { readonly [key: string]: unknown } = {
         }
       }
     },
+    "/environments/{environment}/as2-certificates": {
+      "get": {
+        "operationId": "listAs2Certificates",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "The certificates of the AS2 gateway",
+        "description": "The certificates of our AS2 identifiers and of the partners', by identifier (#169). One\nidentifier has two at most: the `current` one signs and encrypts, and another is understood\nas well, before (`next`) or after (`previous`) it was the current one. Never a private key.\n",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificates of the environment, without their PEM.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateList"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Add a certificate to an AS2 identifier",
+        "description": "With its private key, the identifier is one of ours; without, a partner's. The first\ncertificate of an identifier is its current one, a second one its next one, which the\ngateway understands at once: make it the current one when the partner has it\n(`promoteAs2Certificate`). Refused when it has expired (400), and when the identifier has two\nalready, or the same one, or the environment has 2,000 (409).\n\nThe private key is sealed to the public sealing key of `LIBREDI_SEAL_PUBLIC_KEY` and kept\nnowhere else: no answer, log or audit entry ever contains it, and only the connectors can\nopen it. 503 when the api has no public sealing key.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.add",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAs2Certificate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The certificate, as it was read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/as2-certificates/{id}": {
+      "get": {
+        "operationId": "getAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "One certificate, with its PEM",
+        "description": "Ours is what a partner needs to verify what we send and to encrypt what it sends.",
+        "x-libredi-role": "viewer",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Remove a certificate, and its private key",
+        "description": "The gateway no longer understands it. Refused (409) for the current certificate of an\nidentifier that has another one, or that an enabled endpoint uses: make another one current\nfirst.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.delete",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/environments/{environment}/as2-certificates/{id}/promotion": {
+      "post": {
+        "operationId": "promoteAs2Certificate",
+        "tags": [
+          "configuration"
+        ],
+        "summary": "Make a certificate the current one of its identifier",
+        "description": "The one that was current becomes the previous one, still understood: a rotation needs no\nmoment agreed with the partner, and goes back the same way. 409 when it is the current one\nalready, has expired or is not valid yet.\n",
+        "x-libredi-role": "admin",
+        "x-libredi-audit": "certificate.promote",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The certificate, now the current one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/As2CertificateDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/environments/{environment}/endpoints/{id}/test": {
       "post": {
         "operationId": "testEndpoint",
@@ -1147,7 +1358,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Validate a sample file in test",
-        "description": "Checks an EDIFACT file with the validator of the platform (`@libredi/edifact`): syntax and\nenvelopes, and, when the deployment has a registry of the message's directory\n(`LIBREDI_REGISTRY_DIR`), the structure, data elements and code lists, with the partner\noverrides named (`LIBREDI_OVERRIDES_DIR`). Answers the counts and the first 100 issues of\nthe catalogue. A test environment only (409 in production); nothing is stored, and the\naudit log keeps the counts, not the file. Unknown overrides or a sample that is not base64\nor over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5\nseconds or too much memory is refused (422), another waiting behind two is 503, and a token\nvalidates 10 samples a minute (429 beyond).\n",
+        "description": "Checks an EDIFACT file with the validator of the platform (`@libredi/edifact`): syntax and\nenvelopes, and, when the deployment has a registry of the message's directory\n(`LIBREDI_REGISTRY_DIR`), the structure, data elements and code lists, with the partner\noverrides named (`LIBREDI_OVERRIDES_DIR`). Answers the counts and the first 100 issues of\nthe catalogue. A test environment only (409 in production); nothing is stored, and the\naudit log keeps the counts, not the file. Unknown overrides or a sample that is not base64\nor over 1 MiB: 422. The check runs in a worker thread: a sample that takes more than 5\nseconds or too much memory is refused (422), another waiting behind two is 503\n(`OVERLOADED`), and a token validates 10 samples a minute (429 beyond); the tries of one\ncall, with the same `Idempotency-Key`, count once.\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-audit": "sample.validate",
@@ -1393,7 +1604,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "configuration"
         ],
         "summary": "Run a mapping version on an input in test",
-        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n503, saying so.\n",
+        "description": "Runs one version of a mapping on the input given, in the workers of the mapping pool, which\nstop a run that loops or fills its memory, and answers its output, or the code, field and\nmessage of what stopped it. A test environment only (409 in production); nothing is stored\nor sent, and the audit log keeps the outcome, not the input or the output. When the api\nruns mappings in the translator (`TRANSLATOR_URL`), which does not run a single input yet:\n501, saying so. A token runs 10 a minute (429 beyond); the tries of one call, with the same\n`Idempotency-Key`, count once.\n",
         "x-libredi-role": "operator",
         "x-libredi-assistant": true,
         "x-libredi-audit": "mapping.run",
@@ -2968,7 +3179,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           {
             "name": "limit",
             "in": "query",
-            "description": "Incidents to list, 1 to 500, 100 by default.",
+            "description": "Incidents to list, 1 to 500, 100 by default. When there are more, each kind has its share, so that many of one kind do not hide the others.",
             "schema": {
               "type": "string",
               "pattern": "^(?:[1-4][0-9]{2}|[1-9][0-9]?|500)$"
@@ -3782,6 +3993,221 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "As2Certificate": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment",
+          "as2Id",
+          "ours",
+          "state",
+          "fingerprint",
+          "subject",
+          "issuer",
+          "serialNumber",
+          "notBefore",
+          "notAfter",
+          "keyId",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "as2Id": {
+            "type": "string",
+            "description": "The AS2 identifier it is for."
+          },
+          "ours": {
+            "type": "boolean",
+            "description": "One of our identifiers; its private key is stored, sealed."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "next",
+              "current",
+              "previous"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the certificate, to compare with the partner by another way."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notAfter": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "keyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sealing key the private key is sealed to; null for a partner's."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "As2CertificateList": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/As2Certificate"
+            }
+          }
+        }
+      },
+      "As2CertificateDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "environment",
+          "as2Id",
+          "ours",
+          "state",
+          "fingerprint",
+          "subject",
+          "issuer",
+          "serialNumber",
+          "notBefore",
+          "notAfter",
+          "keyId",
+          "createdAt",
+          "updatedAt",
+          "certificate"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "as2Id": {
+            "type": "string",
+            "description": "The AS2 identifier it is for."
+          },
+          "ours": {
+            "type": "boolean",
+            "description": "One of our identifiers; its private key is stored, sealed."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "next",
+              "current",
+              "previous"
+            ]
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the certificate, to compare with the partner by another way."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "serialNumber": {
+            "type": "string"
+          },
+          "notBefore": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notAfter": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "keyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sealing key the private key is sealed to; null for a partner's."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "certificate": {
+            "type": "string",
+            "description": "The certificate, in PEM."
+          }
+        }
+      },
+      "NewAs2Certificate": {
+        "type": "object",
+        "required": [
+          "as2Id",
+          "certificate"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "as2Id": {
+            "type": "string",
+            "pattern": "^[!-~]([ -~]{0,126}[!-~])?$",
+            "description": "The AS2 identifier (AS2-From, AS2-To): 1 to 128 printable characters, without a space at\neither end. Quotes, backslashes, `$` and `%` are refused (400).\n"
+          },
+          "certificate": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "One X.509 certificate with an RSA key of 2048 bits or more, in PEM or in DER written in base64."
+          },
+          "privateKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384,
+            "description": "Its private key in PEM, for one of our identifiers."
+          },
+          "passphrase": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The passphrase of the private key, when it has one. It is not kept."
           }
         }
       },
@@ -4950,7 +5376,8 @@ export const openapi: { readonly [key: string]: unknown } = {
           "fileName",
           "sha256",
           "size",
-          "deliveredAt"
+          "deliveredAt",
+          "receipt"
         ],
         "additionalProperties": false,
         "properties": {
@@ -4972,6 +5399,53 @@ export const openapi: { readonly [key: string]: unknown } = {
             ],
             "format": "date-time",
             "description": "When the connectors said it was delivered."
+          },
+          "receipt": {
+            "description": "What the partner answered when its transport has receipts; null otherwise.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "MessageReceipt": {
+        "type": "object",
+        "description": "The signed receipt (MDN) of an AS2 partner for a file: the proof that it has it. The gateway\nchecked its signature, and its MIC against the one of what was sent.\n",
+        "required": [
+          "kind",
+          "messageId",
+          "disposition",
+          "mic",
+          "at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "as2-mdn"
+            ]
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The Message-ID of the AS2 message, which the partner has in its log."
+          },
+          "disposition": {
+            "type": "string",
+            "description": "As the partner wrote it; a warning is a message taken."
+          },
+          "mic": {
+            "type": "string",
+            "description": "The digest of the content the partner received, and its algorithm."
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -6131,6 +6605,9 @@ export const openapi: { readonly [key: string]: unknown } = {
           "endpoint.test",
           "endpoint-secret.set",
           "endpoint-secret.delete",
+          "certificate.add",
+          "certificate.promote",
+          "certificate.delete",
           "mapping.create",
           "mapping.run",
           "mapping-version.create",
@@ -6629,7 +7106,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           },
           "truncated": {
             "type": "boolean",
-            "description": "More incidents than listed: past `limit`, or past the 5,000 messages one listing reads\n(the newest are then not listed, and cannot be acknowledged until older ones end).\n"
+            "description": "More incidents than listed: past `limit`, or past the 5,000 messages of a kind that one\nlisting reads (its newest are then not listed, and cannot be acknowledged until older\nones end).\n"
           }
         }
       },
@@ -6819,7 +7296,7 @@ export const openapi: { readonly [key: string]: unknown } = {
           "code": {
             "type": "string",
             "pattern": "^[A-Z][A-Z0-9_]*$",
-            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle. Nothing was\n  done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT` (503): the operation took too long. What it changes may still be\n  done: check before sending it again, or send it again with its `Idempotency-Key`.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n- `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file\n  waits at its source.\n- `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`\n  (422): what the request names is not there.\n- `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.\n- `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.\n- `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.\n- `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay\n  that somebody has to confirm, or whose flow they name.\n",
+            "description": "The reason, for a program: it never changes once it is published, while `detail` is for a\nperson and may be reworded. Not every problem has one, and there may be new ones.\n\n- `OVERLOADED` (503): the replica has as many requests as it can handle, or as much\n  work of this kind. Nothing was done: send the request again after `Retry-After`.\n- `SHUTTING_DOWN` (503): the replica is stopping. Nothing was done: another one answers.\n- `ROUTE_TIMEOUT`, `INTERRUPTED` (503): the operation took too long, or the replica stopped\n  before its end. What it changes may be done: check before sending it again, or send it\n  again with its `Idempotency-Key`.\n- `DATABASE_UNAVAILABLE`, `ARCHIVE_UNAVAILABLE` (503): what the service needs cannot be\n  used now. With the first, a change may have been recorded when only its answer was\n  lost; with the second, nothing was.\n- `RATE_LIMITED` (429): too many requests from an address or with a token. Send it again\n  after `Retry-After`.\n- `PARTNER_BUSY` (503), `FILE_TOO_LARGE` (413), `PARTNER_RATE_REACHED`,\n  `PARTNER_DAILY_FILES_REACHED`, `PARTNER_DAILY_BYTES_REACHED` (429): what the partner\n  of the file may send.\n- `ENDPOINT_DISABLED`, `PARTNER_INACTIVE` (409): an administrator turned it off. The file\n  waits at its source.\n- `ENDPOINT_UNKNOWN`, `ENDPOINT_MISMATCH`, `PARTNER_UNKNOWN`, `ARCHIVE_OBJECT_MISSING`\n  (422): what the request names is not there.\n- `IDEMPOTENCY_KEY_REUSED` (409): the key was used for another file, or another partner.\n- `CHANGED_SINCE_READ`, `PROMOTION_CHANGED` (409): it is no longer what the caller read.\n- `SOURCE_TAKEN` (409): another outbound flow takes the files of this endpoint.\n- `WOULD_DELIVER_AGAIN`, `DUPLICATE_TO_CONFIRM` (409), `FLOW_AMBIGUOUS` (422): a replay\n  that somebody has to confirm, or whose flow they name.\n",
             "examples": [
               "OVERLOADED"
             ]

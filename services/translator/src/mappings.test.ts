@@ -99,6 +99,58 @@ describe("POST /v1/mappings/run", () => {
     expect(archive.files.size).toBe(before);
   });
 
+  describe("a mapping that gives a canonical document (#638)", () => {
+    const text = readFileSync(`${examples}csv-to-order-response.mapping.yaml`, "utf8");
+    const mapping = parse(text) as {
+      fields: Record<string, unknown>;
+      fixtures: { input: unknown; expected: Record<string, unknown> }[];
+    };
+    const [fixture] = mapping.fixtures as [(typeof mapping.fixtures)[number]];
+    const without = (field: string) => {
+      const { [field]: _, ...fields } = mapping.fields;
+      return { ...mapping, fields };
+    };
+
+    it("is a 422 that names the place, the rule and the schema, and writes nothing", async () => {
+      // The input is stored before the count: only the output is missing from the archive.
+      const { sha256 } = await archive.put(encode(fixture.input));
+      const stored = archive.files.size;
+      const response = await post(
+        replica,
+        json({ mapping: without("documentNumber"), input: { sha256 } }),
+      );
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({
+        type: "urn:libredi:problem:mapping-failed",
+        title: "The mapping failed",
+        status: 422,
+        detail:
+          "it is missing, and a canonical orderResponse needs it (contracts/canonical/v1/order-response.schema.json, rule required)",
+        code: "CANONICAL_INVALID",
+        field: "documentNumber",
+        position: null,
+      });
+      expect(archive.files.size).toBe(stored);
+    });
+
+    it("says in its answer what the output was checked against", async () => {
+      const response = await run(mapping, fixture.input);
+      expect(await response.json()).toEqual({
+        output: { sha256: expect.stringMatching(/^[0-9a-f]{64}$/), size: expect.any(Number) },
+        canonical: { documentType: "orderResponse", schemaVersion: 1 },
+      });
+    });
+
+    it("is not checked when it says it gives something else, or nothing at all", async () => {
+      const { flow, ...bare } = without("documentNumber") as unknown as { flow: object };
+      const unchecked = await run(bare, fixture.input);
+      expect(unchecked.status).toBe(200);
+      expect(await unchecked.json()).not.toHaveProperty("canonical");
+      const outbound = { ...bare, flow: { ...flow, direction: "outbound" } };
+      expect((await run(outbound, fixture.input)).status).toBe(200);
+    });
+  });
+
   it("tells where an invalid expression is wrong", async () => {
     const response = await run(one("1 +"), {});
     expect(response.status).toBe(422);

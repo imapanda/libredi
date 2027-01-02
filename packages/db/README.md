@@ -479,6 +479,15 @@ they look for ([the measures](../../docs/performance.md#the-database-at-a-year-o
   messages in a hundred.
 - `api.audit_log`: an index by action, token, environment and channel, each in the order of the ids.
 
+### The messages that alert ([`0051`](migrations/0051_alerts_at_volume.sql))
+
+`api.alert_messages` gives the messages of an environment that need a person: failed, in a step for
+too long, or sent and not acknowledged. It is the one definition for the worker's sweep
+(`api.worker_alert_messages`, which adds the reference) and for the console's list (#698), and it
+starts from what waits, never from all the messages of the period: the index of the failed ones,
+`api.messages_in_progress`, and `api.interchanges.acknowledgement_awaited_since`, which a trigger sets
+when a message is delivered and clears when it moves on. With a limit, it gives the oldest of each kind.
+
 ### Retention at volume ([`0041`](migrations/0041_retention_at_volume.sql))
 
 - `api.worker_retention_sweep` replaces `api.worker_retention_apply`, with the same rules: it
@@ -585,6 +594,38 @@ send to a queue learns how long it is: numbers, never a job nor whose they are. 
 cap, and never reads the table whole, whatever the statistics say. The connectors, which have no
 access to `api`, call `connectors.queue_state(queue, cap)`.
 
+### Dead letters by the thousand ([`0052`](migrations/0052_dead_letters.sql))
+
+Functions for the operator, which `scripts/dead-letters.sh` runs as the owner; no service may call
+them. `api.letter_fate(queue, job, reason)` decides in one place what may be done with a letter, from
+what became of its message. `api.dead_letters` counts them by fate, group and kind of error,
+`api.redrive_letters` sends back those that wait, and `api.purge_letters` removes the old ones that
+nobody needs. Each call is one transaction of 10,000 letters at most, and says where the next one
+goes on, with an entry in the audit log. None sends back the job of a message delivered or replayed
+since, nor, unless the letter is named, a mail that may have arrived or an alert; nor removes, unless
+it is named, the letter of a job still to be done. A delivery is judged by its own file: one of no
+output of the message is a CONTRL, which waits whatever became of the message it answers. Of a file
+replayed more than once, only the delivery of the newest message waits.
+
+### The certificates of the AS2 gateway ([`0053`](migrations/0053_as2.sql))
+
+`api.as2_certificates` holds the certificates of each AS2 identifier of each environment, ours with
+their private key, sealed ([contracts/secrets](../../contracts/secrets/README.md)). Two at most for
+an identifier: the current one, and the one that comes or goes during a rotation. Two exclusion
+constraints, checked at the end of each statement, say so whatever the code does.
+
+- The api adds a certificate through `api.add_as2_certificate`, exchanges the two through
+  `api.promote_as2_certificate`, and removes one through `api.delete_as2_certificate`, one at a
+  time for an identifier; it cannot read a sealed key.
+- The connectors read what the gateway needs through the functions of schema `connectors`.
+  `as2_revision()`, a digest of what they are given, tells them whether anything changed, so that
+  they read the rest only then.
+- `as2_endpoints_one_pair`: two endpoints in use never have the same pair of identifiers, either way
+  round, in one environment or in two, as a message names nothing else.
+- `api.output_files.receipt` keeps what a partner answered to a file, written by the worker through
+  `api.worker_record_receipt`. Its constraint is `NOT VALID`: the rows before it have no receipt,
+  and the migration does not read the table.
+
 ## What the load test of PR #201 changed
 
 The exploratory load test (`docs/research/pgmq-load-test.md`, draft PR #201) measured a throwaway
@@ -648,8 +689,8 @@ LIBREDI_DATABASE_URL=postgres://libredi:...@localhost:5432/scratch \
   flows and mappings, and the messages received over 365 days up to now (`--days`, `--partners`,
   `--until`), with their moves, interchanges, documents, outputs and when each was delivered, the
   rows of the archive (no file is written), the alerts sent and acknowledged, dead letters, and
-  the audit log. What no service writes stays empty: `api.deliveries`, `api.message_files` and the
-  interchange of a document.
+  the audit log. Left empty: `api.deliveries`, `api.message_files` with the acknowledgements
+  (`api.acknowledgements`), and the interchange of a document.
 - The proportions are those of a busy installation: office days, with a batch at night; the first
   partner has a fifth of the traffic and the first ten half of it; 1 message in 20 in `test`; half
   of the messages inbound, a third outbound, a sixth the CONTRL of half of those; 2 % fail and a

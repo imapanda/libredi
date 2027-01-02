@@ -81,8 +81,24 @@ const channels = z
     examples: [[{ type: "email", to: ["edi-team@example.com"], endpoint: "alerts-smtp" }]],
   });
 
-/** Incidents the api lists at most, from the oldest. */
+/** Incidents the api lists at most, each kind with its share, from its oldest. */
 const MOST_INCIDENTS = 500;
+
+/**
+ * The oldest of each kind, then the second of each, and so on. The api gives them by date alone: the
+ * many that wait for an acknowledgement would then fill the first pages, before the one that failed.
+ */
+function inTurn<T extends { readonly kind: string }>(incidents: readonly T[]): T[] {
+  const places = new Map<string, number>();
+  return incidents
+    .map((incident) => {
+      const place = places.get(incident.kind) ?? 0;
+      places.set(incident.kind, place + 1);
+      return { incident, place };
+    })
+    .sort((a, b) => a.place - b.place)
+    .map(({ incident }) => incident);
+}
 
 /** What waits for a person, and who is told. */
 export function registerAlertTools(tools: Toolbox): void {
@@ -90,7 +106,7 @@ export function registerAlertTools(tools: Toolbox): void {
     name: "list_incidents",
     title: "List what waits for a person",
     description:
-      "Lists the incidents of one environment now, oldest first: messages that failed, that stay too long in a step, or that were delivered and not acknowledged in time, as the alert settings say. Each gives its incident id, the message, the partner, since when, the error, and who is on it. Start here to know whether something needs attention; then get_message for one of them.",
+      "Lists the incidents of one environment now, the oldest of each kind first: messages that failed, that stay too long in a step, or that were delivered and not acknowledged in time, as the alert settings say. Each gives its incident id, the message, the partner, since when, the error, and who is on it. Start here to know whether something needs attention; then get_message for one of them.",
     input: {
       environment,
       start: z
@@ -104,20 +120,21 @@ export function registerAlertTools(tools: Toolbox): void {
     run: async (input, api) => {
       const list = await api.listAlertIncidents({
         params: { environment: input.environment },
-        // The API gives them from the oldest: the page, and those before it.
-        query: { limit: String(Math.min(input.start + input.limit, MOST_INCIDENTS)) },
+        // All of them for any page: which ones a shorter list holds depends on its length.
+        query: { limit: String(MOST_INCIDENTS) },
       });
-      const items = fitting(list.items.slice(input.start));
+      const items = fitting(inTurn(list.items).slice(input.start, input.start + input.limit));
       const end = input.start + items.length;
       const more =
-        !list.truncated && end >= list.items.length
-          ? NOTHING
-          : end < MOST_INCIDENTS
-            ? say` There are more: call again with start ${end}; resolving the oldest shortens the list.`
-            : say` There are more than the ${MOST_INCIDENTS} oldest, which is all that is listed: resolve those first.`;
-      return result(say`${items.length} incidents in ${input.environment}, oldest first.${more}`, {
-        items,
-      });
+        end < list.items.length
+          ? say` There are more: call again with start ${end}; resolving the oldest shortens the list.`
+          : list.truncated
+            ? say` There are more than the ${list.items.length} that are listed: resolve those first.`
+            : NOTHING;
+      return result(
+        say`${items.length} incidents in ${input.environment}, the oldest of each kind first.${more}`,
+        { items },
+      );
     },
   });
 

@@ -1,0 +1,60 @@
+diff --git a/Server/src/main/java/org/openas2/processor/receiver/AS2MDNReceiverHandler.java b/Server/src/main/java/org/openas2/processor/receiver/AS2MDNReceiverHandler.java
+index da00ca5..fc7097d 100644
+--- a/Server/src/main/java/org/openas2/processor/receiver/AS2MDNReceiverHandler.java
++++ b/Server/src/main/java/org/openas2/processor/receiver/AS2MDNReceiverHandler.java
+@@ -127,6 +127,9 @@ public class AS2MDNReceiverHandler implements NetModuleHandler {
+                     msg.setLogMsg("Unhandled error condition processing synchronous MDN. Message and associated files cleanup will be attempted but may be in an unknown state.");
+                     logger.error(msg.getLogMsg(), e);
+                 }
++                if (e instanceof OpenAS2Exception) { // Libredi
++                    msg.setLogMsg(org.openas2.util.Logging.getExceptionMsg(e));
++                }
+                 // Logger significant msg state
+                 msg.setOption("STATE", Message.MSG_STATE_MSG_SENT_MDN_PROCESSING_ERROR);
+                 msg.trackMsgState(getModule().getSession());
+diff --git a/Server/src/main/java/org/openas2/processor/sender/AS2SenderModule.java b/Server/src/main/java/org/openas2/processor/sender/AS2SenderModule.java
+index f0421ed..61ff2c1 100644
+--- a/Server/src/main/java/org/openas2/processor/sender/AS2SenderModule.java
++++ b/Server/src/main/java/org/openas2/processor/sender/AS2SenderModule.java
+@@ -260,6 +260,9 @@ public class AS2SenderModule extends HttpSenderModule implements HasSchedule {
+                     msg.setLogMsg("Unhandled error condition processing synchronous MDN. Message and associated files cleanup will be attempted but may be in an unknown state.");
+                     logger.error(msg.getLogMsg(), e);
+                 }
++                if (e instanceof OpenAS2Exception) { // Libredi
++                    msg.setLogMsg(org.openas2.util.Logging.getExceptionMsg(e));
++                }
+                 // Logger significant msg state
+                 msg.setOption("STATE", Message.MSG_STATE_MSG_SENT_MDN_PROCESSING_ERROR);
+                 msg.trackMsgState(getSession());
+diff --git a/Server/src/main/java/org/openas2/util/AS2Util.java b/Server/src/main/java/org/openas2/util/AS2Util.java
+index fc95da1..e9464d5 100644
+--- a/Server/src/main/java/org/openas2/util/AS2Util.java
++++ b/Server/src/main/java/org/openas2/util/AS2Util.java
+@@ -557,7 +557,8 @@ public class AS2Util {
+             // Have to resend some fixed number of times so check if we are done
+             if (retries >= maxRetryCount) {
+                 // Retry limit reached so cleanup the message files
+-                msg.setLogMsg("Message abandoned after retry limit reached." + msg.getLogMsgID());
++                // Libredi: with its cause, which is known here only
++                msg.setLogMsg("Message abandoned at attempt " + (retries + 1) + ": " + org.openas2.util.Logging.getExceptionMsg(cause));
+                 logger.error(msg.getLogMsg());
+                 // Logger significant msg state
+                 msg.setOption("STATE", Message.MSG_STATE_SEND_FAIL);
+@@ -908,6 +909,17 @@ public class AS2Util {
+         // use original message ID to open the pending information file from pendinginfo
+         // folder.
+         String originalMsgId = msg.getMDN().getAttribute(AS2MessageMDN.MDNA_ORIG_MESSAGEID);
++        // Libredi: as as2_message_id_format writes them
++        if (originalMsgId == null || !originalMsgId.trim().matches("<?[0-9a-f]{32}@libredi>?")) {
++            throw new OpenAS2Exception("The receipt names no message of this gateway");
++        }
++        try {
++            if (!getCryptoHelper().isSigned(msg.getMDN().getData())) {
++                throw new OpenAS2Exception("The receipt is not signed");
++            }
++        } catch (Exception e) {
++            throw new OpenAS2Exception(e.getMessage(), e);
++        }
+ 
+         msg.setMessageID(originalMsgId);
+         String pendinginfofile = buildPendingFileName(msg, session.getProcessor(), Processor.PENDING_MDN_INFO_DIRECTORY_IDENTIFIER);

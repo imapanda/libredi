@@ -45,7 +45,8 @@ func (c *capture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newClient(t *testing.T, url string, mod func(*Options)) *Client {
 	t.Helper()
 	o := Options{URL: url, Token: "secret", Environment: "test",
-		Now: func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) }}
+		Now:   func() time.Time { return time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC) },
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 	if mod != nil {
 		mod(&o)
 	}
@@ -218,6 +219,7 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 		"empty":            {File{Ref: ref, RemoteName: "a.edi"}, ErrEmptyFile},
 		"a name too long":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("a", 1025)}, ErrFileName},
 		"in UTF-16 units":  {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("\U0001F4E6", 513)}, ErrFileName},
+		"no name":          {File{Ref: ref, Size: 1}, nil},
 		"the longest name": {File{Ref: ref, Size: 1, RemoteName: strings.Repeat("é", 1024)}, nil},
 	} {
 		_, err := newClient(t, srv.URL, nil).Record(t.Context(), c.file)
@@ -225,8 +227,22 @@ func TestRecordRefusesAFileTheContractHasNoPlaceFor(t *testing.T) {
 			t.Errorf("%s: got %v, want %v", name, err, c.want)
 		}
 	}
-	if len(fake.requests) != 1 {
-		t.Errorf("%d requests, want the one of the longest name", len(fake.requests))
+	if len(fake.requests) != 2 {
+		t.Errorf("%d requests, want those of the longest name and of none", len(fake.requests))
+	}
+}
+
+// A name that a sender chose becomes one the contract takes, whatever it holds.
+func TestFileNameIsOneTheContractTakes(t *testing.T) {
+	for name, want := range map[string]string{
+		"orders.edi": "orders.edi", "orders é 2030.edi": "orders é 2030.edi",
+		"../../etc/passwd": "passwd", `C:\out\orders.edi`: "orders.edi", "a\x00b\r\n.edi": "ab.edi", "  a.edi ": "a.edi",
+		"": "none", ".": "none", "..": "none", "/": "none", "\x00\x01": "none", " ": "none", "a/": "a", "\xff\xfe.edi": ".edi",
+		strings.Repeat("a", 2000) + ".edi": strings.Repeat("a", 1020) + ".edi",
+	} {
+		if got := FileName(name, "none"); got != want {
+			t.Errorf("FileName(%.40q) = %.40q, want %.40q", name, got, want)
+		}
 	}
 }
 
