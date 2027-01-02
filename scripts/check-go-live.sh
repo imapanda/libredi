@@ -445,8 +445,10 @@ SELECT username,
       THEN p ELSE '{}'::jsonb END) AS e (path, perms),
     jsonb_array_elements_text(CASE WHEN jsonb_typeof(e.perms) = 'array' THEN e.perms ELSE '[]'::jsonb END) AS perm
     WHERE perm IN ('*', 'delete', 'delete_files', 'delete_dirs', 'create_symlinks', 'chmod', 'chown', 'chtimes')
-    ORDER BY perm), ',')
-FROM (SELECT username, password, max_sessions, home_dir, nullif(public_keys::text, '')::jsonb AS k,
+    ORDER BY perm), ','),
+  (coalesce(quota_size, 0) > 0)::int,
+  (coalesce(f ->> 'max_upload_file_size', '0') <> '0')::int
+FROM (SELECT username, password, max_sessions, home_dir, quota_size, nullif(public_keys::text, '')::jsonb AS k,
   nullif(filters::text, '')::jsonb AS f, nullif(permissions::text, '')::jsonb AS p
   FROM users WHERE status = 1) AS u
 ORDER BY username
@@ -457,7 +459,7 @@ SQL
     account=$(printf '%s' "${gateway:-null}" | jq -r '.sweep.account // empty' 2>/dev/null | clean)
     # The sweeper's account is no partner's, named in the configuration yet or not.
     partners=$(printf '%s\n' "$users" | awk -F'|' -v a="${account:-libredi-sweeper}" '$1 != "" && $1 != a')
-    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky; do
+    printf '%s\n' "$partners" | while IFS='|' read -r user password keys sessions allowed _ _ _ overwrite folders _ risky quota size; do
       [ -n "$user" ] || continue
       [ "$password" -eq 0 ] || printf '  PROBLEM  %s\n' "$user can log in with a password: keys only, denying keyboard-interactive too (docs/install.md#first-partner-over-sftp)"
       [ "$keys" -gt 0 ] || [ "$password" -eq 1 ] || printf '  note     %s\n' "$user has no public key: it cannot log in"
@@ -465,6 +467,8 @@ SQL
       [ "$allowed" -gt 0 ] || printf '  note     %s\n' "$user may connect from any address: its filters.allowed_ip, when the partner's are known"
       [ "$overwrite" -eq 0 ] || printf '  PROBLEM  %s\n' "$user may overwrite in in/: its next file of the same name replaces one that waits there, which is then lost (scripts/sftp-gateway.sh user $user)"
       [ -z "$account" ] || [ "$folders" -eq 0 ] || printf '  note     %s\n' "$user may make folders in in/, where nothing looks for files (scripts/sftp-gateway.sh user $user)"
+      [ "$quota" -ne 0 ] || printf '  note     %s\n' "$user has no quota: what it sends can fill the disk of the machine (scripts/sftp-gateway.sh user $user --quota <GB>)"
+      [ "$size" -ne 0 ] || printf '  note     %s\n' "$user may send files of any size, which stay on the gateway once refused (scripts/sftp-gateway.sh user $user)"
       [ -z "$risky" ] || printf '  note     %s\n' "$user may $risky: no more than a partner needs (docs/sftp-gateway.md#partners-kept-apart)"
     done
     bad=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" { n += ($2 != 0) + ($4 == 0) + ($9 != 0) } END { print n + 0 }')
@@ -489,6 +493,18 @@ SQL
       ok "the gateway's rules are those of this version"
     elif [ "$count" -gt 0 ]; then
       problem "the gateway's rules are not those of this version: a file whose hook call fails stays in in/, where the next one of its name meets it (scripts/sftp-gateway.sh rules)"
+    fi
+    cleaning=$(query sftpgo <<'SQL'
+SELECT count(*) FROM events_rules WHERE status = 1 AND deleted_at = 0 AND name = 'libredi-clean-processed'
+SQL
+    ) || cleaning=""
+    limited=$(printf '%s\n' "$partners" | awk -F'|' '$1 != "" && $13 != 0 { n++ } END { print n + 0 }')
+    if [ -z "$cleaning" ]; then
+      problem "cannot read the gateway's rules (database sftpgo)"
+    elif [ "$cleaning" = 0 ] && [ "$limited" -gt 0 ]; then
+      problem "$limited users have a quota, and nothing deletes the files of in/.processed, which count in it: once it is full, their uploads are refused (scripts/sftp-gateway.sh rules --keep-processed <days>)"
+    elif [ "$cleaning" = 0 ] && [ "$count" -gt 0 ]; then
+      note "the files of in/.processed stay on the gateway for ever: decide how long (scripts/sftp-gateway.sh rules --keep-processed <days>)"
     fi
     # The sweeper, which sends again the files whose hook call failed (#421): its key, its account and
     # the folder of each user it looks at; without an account, each user allowing it.
@@ -543,6 +559,12 @@ SQL
             note "$user may connect from the addresses it has only, and so may the sweeper, which acts as it: the connectors' must be one of them"
         fi
       done <"$work/swept"
+      # The other way round: a user that can log in, and that nobody told the sweeper of.
+      printf '%s\n' "$partners" | awk -F'|' '$2 != 0 || $3 > 0 { print $1 }' >"$work/partners"
+      while IFS= read -r user; do
+        [ -z "$user" ] || grep -qxF -e "$user" "$work/swept" ||
+          problem "the sweeper does not look at $user: a file of it whose hook call fails waits for ever (sftpGateway.endpoints, or sweep.users, of connectors.json)"
+      done <"$work/partners"
       [ "$swept" -eq 0 ] || ok "the settings let the sweeper send again the files whose hook call failed, for $swept users"
       # What its last sweep met, which says more than the settings.
       # shellcheck disable=SC2016 # a program of node
