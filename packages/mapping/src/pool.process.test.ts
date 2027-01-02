@@ -230,8 +230,7 @@ describe("what a pool says of its workers", () => {
     expect(ended).toEqual(["idle", "time", "failed", "failed", ...(linux ? ["memory"] : [])]);
     expect(errors).toEqual(Array(2).fill("The worker process exited with SIGABRT."));
     expect(answers).toBe(1);
-    // Six processes start here, one after the other: more than the 5 s of a test on a busy machine.
-  }, 20_000);
+  });
 });
 
 describe("the time of a document", () => {
