@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { currentContext, type TraceContext } from "./context.ts";
 import { METRICS_CONTENT_TYPE, Registry } from "./metrics.ts";
 import {
+  countFromZero,
   createMetricsServer,
   instrumentServer,
   nameRoute,
@@ -54,6 +55,23 @@ function service(options: { routes?: string[] } = {}) {
   instrumentServer(server, { registry, tracer, routes: options.routes ?? ["/v1/run", "/boom"] });
   return { registry, exporter, tracer, seen, server };
 }
+
+describe("countFromZero", () => {
+  it("starts an answer at 0, and leaves the count of one already given", async () => {
+    const registry = new Registry();
+    const server = createServer((_request, response) => response.end("x"));
+    instrumentServer(server, { registry, routes: ["/files"] });
+    const answer = { method: "GET", route: "/files", status: "200" };
+    const counted = (count: number) =>
+      `libredi_http_requests_total{method="GET",route="/files",status="200"} ${count}\n`;
+    countFromZero(answer, registry);
+    expect(registry.render()).toContain(counted(0));
+    await (await fetch(`${await listen(server)}/files`)).text();
+    await vi.waitFor(() => expect(registry.render()).toContain(counted(1)));
+    countFromZero(answer, registry);
+    expect(registry.render()).toContain(counted(1));
+  });
+});
 
 describe("nameRoute", () => {
   it("labels the request and names its span by the pattern a service gives", async () => {

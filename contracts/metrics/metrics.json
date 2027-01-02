@@ -104,6 +104,7 @@
       "values": [
         "timeoutMs",
         "maxDepth",
+        "maxAtOnce",
         "maxSequence",
         "maxPadLength",
         "maxPictureLength",

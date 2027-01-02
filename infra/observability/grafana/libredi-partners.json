@@ -339,7 +339,7 @@
       },
       "targets": [
         {
-          "expr": "(time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})) / clamp_min(3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3600)",
+          "expr": "(time() - (max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}) or max by (endpoint, environment) (last_over_time(libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d])) unless on () up{service=\"connectors\"} == 1)) / clamp_min(3 * (max by (endpoint, environment) (libredi_connector_poll_interval_seconds) or max by (endpoint, environment) (last_over_time(libredi_connector_poll_interval_seconds[1d])) unless on () up{service=\"connectors\"} == 1), 3600)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -350,7 +350,7 @@
           "refId": "A"
         },
         {
-          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "time() - (max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}) or max by (endpoint, environment) (last_over_time(libredi_connector_last_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d])) unless on () up{service=\"connectors\"} == 1)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -361,7 +361,7 @@
           "refId": "B"
         },
         {
-          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "time() - (max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}) or max by (endpoint, environment) (last_over_time(libredi_connector_last_clean_poll_timestamp_seconds{endpoint=~\"$endpoint\", environment=~\"$environment\"}[1d])) unless on () up{service=\"connectors\"} == 1)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -619,7 +619,7 @@
     {
       "type": "table",
       "title": "Certificates and host keys",
-      "description": "How long before the certificate of each endpoint expires, and whether the connectors refuse its server. An SFTP server has a host key, and no date.",
+      "description": "How long before the certificate of each endpoint expires, and the servers that the connectors refuse: first, those without a date (an SFTP server has a host key).",
       "id": 5,
       "datasource": {
         "type": "prometheus",
@@ -749,7 +749,7 @@
           "refId": "A"
         },
         {
-          "expr": "max by (endpoint, environment) (libredi_connector_endpoint_untrusted{endpoint=~\"$endpoint\", environment=~\"$environment\"})",
+          "expr": "max by (endpoint, environment) (libredi_connector_endpoint_untrusted{endpoint=~\"$endpoint\", environment=~\"$environment\"}) > 0",
           "format": "table",
           "instant": true,
           "range": false,

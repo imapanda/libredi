@@ -66,7 +66,7 @@
     {
       "type": "table",
       "title": "Endpoints that are not read",
-      "description": "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is.",
+      "description": "Those past the time of their alert. Last poll: an hour, or three intervals, since one went through. Without an error: three hours, or eight intervals, since one where no file failed. Off: the connectors stopped polling it. Refused: its host key or its certificate is. While no connectors run, each endpoint of the last day is there.",
       "id": 2,
       "datasource": {
         "type": "prometheus",
@@ -173,7 +173,7 @@
       },
       "targets": [
         {
-          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{environment=~\"$environment\"}) > clamp_min(3 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3600)",
+          "expr": "time() - (max by (endpoint, environment) (libredi_connector_last_poll_timestamp_seconds{environment=~\"$environment\"}) or max by (endpoint, environment) (last_over_time(libredi_connector_last_poll_timestamp_seconds{environment=~\"$environment\"}[1d])) unless on () up{service=\"connectors\"} == 1) > clamp_min(3 * (max by (endpoint, environment) (libredi_connector_poll_interval_seconds) or max by (endpoint, environment) (last_over_time(libredi_connector_poll_interval_seconds[1d])) unless on () up{service=\"connectors\"} == 1), 3600)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -184,7 +184,7 @@
           "refId": "A"
         },
         {
-          "expr": "time() - max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds{environment=~\"$environment\"}) > clamp_min(8 * max by (endpoint, environment) (libredi_connector_poll_interval_seconds), 3 * 3600)",
+          "expr": "time() - (max by (endpoint, environment) (libredi_connector_last_clean_poll_timestamp_seconds{environment=~\"$environment\"}) or max by (endpoint, environment) (last_over_time(libredi_connector_last_clean_poll_timestamp_seconds{environment=~\"$environment\"}[1d])) unless on () up{service=\"connectors\"} == 1) > clamp_min(8 * (max by (endpoint, environment) (libredi_connector_poll_interval_seconds) or max by (endpoint, environment) (last_over_time(libredi_connector_poll_interval_seconds[1d])) unless on () up{service=\"connectors\"} == 1), 3 * 3600)",
           "format": "table",
           "instant": true,
           "range": false,
@@ -780,7 +780,7 @@
     {
       "type": "stat",
       "title": "Failed messages that wait for a person",
-      "description": "By environment: read their explanation in the console.",
+      "description": "By environment: read their explanation in the console. No data when the api cannot count them.",
       "id": 11,
       "datasource": {
         "type": "prometheus",
@@ -825,7 +825,7 @@
       },
       "targets": [
         {
-          "expr": "max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"})",
+          "expr": "max by (environment) (libredi_messages_failed_unhandled{environment=~\"$environment\"}) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "{{environment}}",
           "instant": true,
           "range": false,
@@ -881,7 +881,7 @@
       },
       "targets": [
         {
-          "expr": "sum(max by (environment) (libredi_acknowledgements_awaited{environment=~\"$environment\"}))",
+          "expr": "sum(max by (environment) (libredi_acknowledgements_awaited{environment=~\"$environment\"})) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "",
           "instant": true,
           "range": false,
@@ -944,7 +944,7 @@
       },
       "targets": [
         {
-          "expr": "max(libredi_acknowledgement_oldest_wait_seconds{environment=~\"$environment\"})",
+          "expr": "max(libredi_acknowledgement_oldest_wait_seconds{environment=~\"$environment\"}) and on () time() - max(libredi_message_figures_timestamp_seconds) < 600",
           "legendFormat": "",
           "instant": true,
           "range": false,

@@ -1,5 +1,5 @@
 import { Registry, registerServiceMetrics } from "@libredi/service-kit";
-import { byName, cataloguedMetrics } from "@libredi/service-kit/testing";
+import { byName, CATALOGUE_HINT, cataloguedMetrics } from "@libredi/service-kit/testing";
 import { expect, it } from "vitest";
 import { alertMetrics } from "./alerts.ts";
 import { countJobs } from "./metrics.ts";
@@ -9,5 +9,5 @@ it("exports the metrics that contracts/metrics/metrics.json says, no more and no
   registerServiceMetrics(registry);
   countJobs("messages", registry);
   alertMetrics(registry);
-  expect(byName(registry.describe())).toEqual(cataloguedMetrics("worker"));
+  expect(byName(registry.describe()), CATALOGUE_HINT).toEqual(cataloguedMetrics("worker"));
 });

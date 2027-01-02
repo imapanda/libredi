@@ -48,7 +48,10 @@ describe.each(DASHBOARDS.map((dashboard) => [dashboard.uid, dashboard] as const)
     const panels = dashboard.panels.filter(shown);
 
     it("is the file that generate:dashboards writes", () => {
-      expect(read(`${FOLDER}${uid}.json`)).toBe(renderDashboard(dashboard));
+      expect(
+        read(`${FOLDER}${uid}.json`),
+        "run: pnpm --filter @libredi/contracts generate:dashboards",
+      ).toBe(renderDashboard(dashboard));
     });
 
     it("says what it shows: a title, a sentence and a unit for each panel", () => {

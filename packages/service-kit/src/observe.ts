@@ -84,6 +84,17 @@ export function registerServiceMetrics(registry: Registry = defaultRegistry): vo
 }
 
 /**
+ * Starts the count of an answer at 0, for the answers that a dashboard or an alert counts: Prometheus
+ * sees no increase in a series that starts at 1, so that the first request after each start was missed.
+ */
+export function countFromZero(
+  answer: { readonly method: string; readonly route: string; readonly status: string },
+  registry: Registry = defaultRegistry,
+): void {
+  httpMetricsOf(registry).requests.inc(answer, 0);
+}
+
+/**
  * Runs `handle` for a request inside its trace context and records it: a server span (not for the
  * probes of the health check), the number of requests and their duration by route and status, and
  * the requests in flight. The context is the one of the `traceparent` header, if there is a valid

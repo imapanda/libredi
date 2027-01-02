@@ -229,7 +229,9 @@ describe("contracts/metrics/metrics.json", () => {
   });
 
   it("is what docs/metrics.md says", () => {
-    expect(read("docs/metrics.md")).toBe(renderMetrics(catalogue));
+    expect(read("docs/metrics.md"), "run: pnpm --filter @libredi/contracts generate:metrics").toBe(
+      renderMetrics(catalogue),
+    );
   });
 
   it("names every metric a script writes, and only metrics that one writes", () => {
