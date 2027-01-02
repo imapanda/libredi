@@ -64,7 +64,17 @@ func TestPresenceLastsAsLongAsTheReplica(t *testing.T) {
 	announce(a, name) // it notices, and says it again on the next connection
 	see("on a new connection", true)
 	a.Leases.Close()
-	if there, err := b.Present(ctx, name); err != nil || there {
-		t.Errorf("the replica stopped: there %v, %v", there, err)
+	// The server frees the locks as it ends the session, a moment after the client left.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		there, err := b.Present(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !there {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("still there once the replica stopped")
+		}
 	}
 }
