@@ -285,7 +285,7 @@ describe("the api under a flood", () => {
     await given(2);
     const more = Array.from({ length: 50 }, (_, n) =>
       // However it is written, the path is that of the intake.
-      call(n % 2 === 0 ? INTAKE : INTAKE.replace("m", "%6d"), { method: "POST", body: "UNB" }),
+      call(n % 2 === 0 ? INTAKE : INTAKE.replaceAll("m", "%6d"), { method: "POST", body: "UNB" }),
     );
     for (const { answer } of more) {
       expect((await answer).json).toMatchObject({ status: 503, code: "OVERLOADED" });
