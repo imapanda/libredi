@@ -203,7 +203,9 @@ The same jobs, for a flow whose `direction` is `outbound` (ERP files to the part
   `api.worker_flow` says it (`destination_shared`, `acknowledgements_shared`, migration 0036), and
   the setting `fileNames` asks for it
   ([contracts/flow](../../contracts/flow/README.md#the-names-of-what-goes-to-a-partner)). Without
-  it, the connectors refuse the second file of a name (`CONFLICT`), and the message fails.
+  it, the connectors refuse the second file of a name (`CONFLICT`): the message of an interchange
+  fails, and that of a CONTRL, the order it answers, stays as it is
+  ([what to do](../../docs/operations.md#the-dead-letter-queue)).
 
 ## Results of deliveries
 
