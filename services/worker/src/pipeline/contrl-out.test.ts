@@ -352,6 +352,101 @@ describe("the CONTRL the worker sends back", () => {
     expect(answers.map((a) => a.outcome)).toEqual(["accepted", "rejected"]);
   });
 
+  it("claims no interchange without a message, whatever the partner's rules let through (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const overrides = [{ directory, severity: { EMPTY_INTERCHANGE: "off" as const } }];
+    const text = (await read(ASKS)).toString("latin1");
+    const [start, end] = [text.indexOf("UNH+"), text.indexOf("UNZ+")];
+    const empty = `${text.slice(0, start)}${text.slice(end).replace(/^UNZ\+\d+/, "UNZ+0")}`;
+    const received = (content: string) =>
+      receive(new TextEncoder().encode(content), true, "01B", "production", { overrides });
+    const last = (id: string) => store.transitions.get(id)?.at(-1);
+    // Alone, the file holds nothing to process; beside an order, the order goes on.
+    expect(last(await received(empty))?.error?.code).toBe("EMPTY_INTERCHANGE");
+    const other = text.replaceAll("IC000112", "IC000113").replaceAll("PO-", "QO-");
+    const una = /^UNA.{6}\s*/.exec(text)?.[0] ?? "";
+    const beside = await received(`${empty}${other.slice(una.length)}`);
+    expect(store.transitions.get(beside)?.some((move) => move.to === "validated")).toBe(true);
+    // The order that comes under the reference of the empty one is not its duplicate; that of the
+    // other is.
+    const order = await received(text);
+    expect(store.transitions.get(order)?.some((move) => move.to === "validated")).toBe(true);
+    const again = await received(`${empty}${other.slice(una.length)}\n`);
+    expect(last(again)).toMatchObject({ to: "duplicate", duplicateOf: beside });
+    // The refusal counts the empty one, and the CONTRL gives the duplicate its own answer.
+    const third = other.replaceAll("IC000113", "IC000114").replaceAll("QO-", "RO-");
+    const partly = await received(`${empty}${other.slice(una.length)}${third.slice(una.length)}`);
+    expect(last(partly)?.error).toMatchObject({
+      code: "INTERCHANGE_RECEIVED_ALREADY",
+      message: expect.stringContaining("interchange 2 was received already"),
+    });
+    const answers = (await contrls()).slice(-3).flatMap(({ reading }) => reading.acknowledgements);
+    expect(answers.map((a) => [a.reference, a.code ?? null])).toEqual([
+      ["IC000112", null],
+      ["IC000113", "26"],
+      ["IC000114", null],
+    ]);
+  });
+
+  it("does not throw away an order without a reference that comes beside a known one (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };
+    const received = async (content: string) => {
+      const id = await receive(new TextEncoder().encode(content), true, "01B", "production", {
+        overrides: [{ directory, severity }],
+      });
+      return store.transitions.get(id) ?? [];
+    };
+    const text = (await read(ASKS)).toString("latin1");
+    expect((await received(text)).some((move) => move.to === "validated")).toBe(true);
+    const una = /^UNA.{6}\s*/.exec(text)?.[0] ?? "";
+    const nameless = text.slice(una.length).replaceAll("IC000112", "").replaceAll("PO-", "QO-");
+    const end = (await received(`${text}${nameless}`)).at(-1);
+    expect([end?.to, end?.error?.code]).toEqual(["failed", "INTERCHANGE_RECEIVED_ALREADY"]);
+  });
+
+  it("claims the interchanges that a partner's rules let go without a recipient (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const severity = { MISSING_MANDATORY_ELEMENT: "warning" as const };
+    const text = (await read(ASKS)).toString("latin1");
+    const nobody = text.replace(/^(UNB\+[^+]*\+[^+]*\+)[^+]*\+/m, "$1+");
+    expect(nobody).not.toBe(text);
+    const ends = [];
+    // The same interchange twice, in other bytes the second time.
+    for (const content of [nobody, `${nobody}\n`]) {
+      const id = await receive(new TextEncoder().encode(content), true, "01B", "production", {
+        overrides: [{ directory, severity }],
+      });
+      const moves = store.transitions.get(id) ?? [];
+      ends.push(moves.some((move) => move.to === "validated") ? "validated" : moves.at(-1)?.to);
+    }
+    expect(ends).toEqual(["validated", "duplicate"]);
+  });
+
+  it("refuses an interchange that names no sender, whatever the partner's rules let through (#921)", async () => {
+    const directory = { agency: "UN", version: "D", release: "01B" };
+    const text = (await read(ASKS)).toString("latin1");
+    const anonymous = text.replace(/^(UNB\+[^+]*\+)[^+]*\+/m, "$1+");
+    expect(anonymous).not.toBe(text);
+    const codes = [];
+    for (const overrides of [
+      [],
+      [{ directory, severity: { MISSING_MANDATORY_ELEMENT: "warning" as const } }],
+    ]) {
+      const id = await receive(new TextEncoder().encode(anonymous), true, "01B", "production", {
+        overrides,
+      });
+      const end = store.transitions.get(id)?.at(-1);
+      codes.push([end?.from, end?.to, end?.error?.code, (await contrls()).length]);
+    }
+    // Without the rule, the check of the envelope says more: what is missing, and where. Neither
+    // gets a CONTRL: nobody is named to send it to.
+    expect(codes).toEqual([
+      ["received", "failed", "MISSING_MANDATORY_ELEMENT", 0],
+      ["received", "failed", "SENDER_NOT_PARTNER", 0],
+    ]);
+  });
+
   it("rejects, in the CONTRL, an interchange whose envelope is wrong, while the message fails", async () => {
     const damaged = new TextDecoder()
       .decode(await read(ASKS))

@@ -250,7 +250,7 @@ function checkAcceptTests(settings: Readonly<Record<string, unknown>> | undefine
   if (value === undefined || typeof value === "boolean") return;
   throw new ConfigurationError(
     400,
-    "settings.acceptTests is true or false: whether production takes the interchanges marked as a test (UNB 0035) as real ones.",
+    "settings.acceptTests is true or false: whether production takes what the partner marks as a test (UNB 0035), the interchanges of an inbound flow or the CONTRLs for what an outbound one sent.",
   );
 }
 

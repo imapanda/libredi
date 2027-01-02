@@ -304,6 +304,16 @@ against the partner's identifiers. So (#480):
 | `scripts/test-sftp-isolation.sh` | Prove that a partner's SFTP account cannot reach another partner's folder: PostgreSQL and SFTPGo of `compose.yaml`, three partners, and every way in two of them try into the third one's folder (needs `docker`, `ssh`, `sftp`, `scp`, `node`): see the [SFTP gateway](sftp-gateway.md#partners-kept-apart). |
 | `e2e/assistant.sh` | A partner put in place through the tools of the MCP server alone, from its specification to two orders in the folder of the ERP, by a sequence of calls without any model ([remote MCP server](mcp-remote.md#from-a-specification-to-a-flow)); builds and removes a stack of its own. |
 
+The long runs (`long-run.test.ts`) use the loops of the worker and of the api again and again while
+everything fails at random, and fail when a message is lost or something is left behind. They take a
+few seconds; `LIBREDI_LONG_RUN` makes them as many times longer, and `LIBREDI_SEED`, which a run that
+fails prints, starts from the same draws. The one of the api needs a PostgreSQL
+(`scripts/test-database.sh` runs it):
+
+```bash
+LIBREDI_LONG_RUN=50 pnpm --filter @libredi/worker exec vitest run --silent=false src/pipeline/long-run.test.ts
+```
+
 Go, from `services/connectors`:
 
 ```bash
