@@ -333,7 +333,7 @@ none, with a warning at start): a production endpoint is a second entry, with
 the one of step 3, and `partners` to the id of the partner: replace `1` with the id that step 3
 printed (`echo $partner`). Each partner, and the ERP, has an SFTPGo user and an api endpoint of its
 own (*Another partner, or the ERP*, below). The sweeper looks at the `in/` folder of each of those
-users every 5 minutes (`interval`); until step 5 makes that folder, the connectors' log says once
+users every minute (`interval`); until step 5 makes that folder, the connectors' log says once
 that the gateway has no in folder of this user (`SFTPGO_NO_IN_FOLDER`). `erp-orders`
 is the ERP's folder: mount it for the connectors, so that `compose.override.yaml` reads, whole:
 
@@ -363,14 +363,17 @@ rules that hand every file uploaded under `in/`, or renamed into it, to the conn
 move it to `in/.processed/` (`infra/sftpgo/upload-rule.json`):
 
 ```bash
-scripts/sftp-gateway.sh rules
-scripts/sftp-gateway.sh user retail --key ~/retail.pub     # --address 198.51.100.10/32, when it has one
+scripts/sftp-gateway.sh rules --keep-processed 30          # days a file already taken stays on the gateway
+scripts/sftp-gateway.sh user retail --key ~/retail.pub --quota 5    # --address 198.51.100.10/32, when it has one
 ```
 
 `~/retail.pub` is the partner's public SSH key, which it sends you (for this walk-through, make one
 outside the installation, and delete both halves after: `ssh-keygen -t ed25519 -N '' -f ~/retail`).
 The partner logs in as `retail` with its key only, from its addresses when `--address` gives them
-(once for each), with two sessions at once at most (`--sessions`). It uploads into `in/`, made for
+(once for each), with two sessions at once at most (`--sessions`), and with files of 50 MiB at most
+that hold in 5 GB in all (`--quota`), a bound to what it takes of the disk; the copies of its files
+go after 30 days (`--keep-processed`), which frees its quota
+([the gateway's disk](sftp-gateway.md#the-gateways-disk)). It uploads into `in/`, made for
 it, where it may rename its files (a client that uploads under a temporary name, `.filepart` or
 `.tmp`, then renames), and takes files from `out/`; it may do nothing else. It may not overwrite a
 file that is still in `in/`: it is there for a fraction of a second, and its client gets an error
