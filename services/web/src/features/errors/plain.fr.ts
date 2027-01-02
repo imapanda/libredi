@@ -29,4 +29,6 @@ export const WORKER_TITLES_FR: Readonly<Record<string, string>> = {
     "Le fichier contient trop de messages\u00A0: demandez au partenaire de le scinder",
   ARCHIVE_FILE_MISSING: "Un fichier du message manque dans l’archive\u00A0: restaurez-le",
   ARCHIVE_FILE_DAMAGED: "Un fichier du message est abîmé dans l’archive\u00A0: restaurez-le",
+  TOO_MANY_DOCUMENTS:
+    "Le fichier de l’ERP contient trop de documents\u00A0: écrivez-les dans plusieurs fichiers",
 };
