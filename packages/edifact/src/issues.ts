@@ -99,10 +99,18 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The UNA service string is not valid",
     meaning:
-      "The UNA string, which declares the six service characters, uses a character that is not punctuation, a decimal mark that is neither . nor ,, or the same character twice.",
+      "The UNA string, which declares the six service characters, uses a character that is not punctuation, a decimal mark that is neither . nor ,, or the same character twice. A space is read as no release character, or no repetition separator, in the position of these two.",
     message:
       "The UNA service string is not valid: the component separator and the element separator are both ':'.",
     hint: "Write UNA followed by six different punctuation marks: component separator, element separator, decimal mark (. or ,), release character, repetition separator (a space before syntax version 4) and segment terminator. The usual string is UNA:+.? '.",
+  },
+  NO_INTERCHANGE: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file holds no interchange",
+    meaning: "The file is empty, or has nothing but line breaks and spaces.",
+    message: "The file holds no interchange: it is empty, or blank.",
+    hint: "Check that the file was written and received whole: an empty file is often one that was picked up before its sender had finished it.",
   },
   UNEXPECTED_END_OF_FILE: {
     layer: "tokenizer",
@@ -120,7 +128,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A segment does not start with a valid tag",
     meaning:
-      "A segment does not begin with three capital letters or digits followed by the element separator or the terminator.",
+      "A segment does not begin with three capital letters or digits followed by the element separator or the terminator. Line breaks, spaces and tabs between segments are read over. When the file starts as UTF-16 or EBCDIC text does, the message says so.",
     message:
       'Segment 4 does not start with a valid tag: a tag is three capital letters or digits followed by the element separator "+" or the segment terminator "\'", but found "a".',
     hint: "A segment starts with a three-character tag such as BGM or NAD, then the element separator or the terminator. Look for a stray character, a lowercase tag or a missing terminator before this point.",
@@ -130,7 +138,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A character is not allowed in the character set",
     meaning:
-      "A value holds a byte that the character set named in UNB does not allow, such as a lowercase letter in UNOA, a control character, or a broken UTF-8 sequence in UNOW.",
+      "A value holds a byte that the character set named in UNB does not allow, such as a lowercase letter in UNOA, a control character (a line break inside a segment is one), or a broken UTF-8 sequence in UNOW.",
     message: 'Invalid character in UNOA: "p" is not a character of UNOA.',
     hint: "Re-encode the file in the character set that UNB declares, or declare a wider one in UNB: UNOB for lowercase letters, UNOC for Western European accents, UNOW (UTF-8) for any character.",
   },
@@ -139,10 +147,39 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The character set is not supported",
     meaning:
-      "The syntax identifier in UNB is not one of the character sets that are read: UNOA, UNOB, UNOC or UNOW. Values are then read as ISO 8859-1 and not checked.",
+      "The syntax identifier in UNB is not one of the character sets that are read: UNOA and UNOB (ASCII), UNOC to UNOL (the parts of ISO 8859) or UNOW (UTF-8). Or UNB names, in the fourth component of its first element, another encoding than the one of the set. Values are then read as ISO 8859-1 and not checked.",
     message:
-      'The character set "UNOZ" is not supported (UNOA, UNOB, UNOC and UNOW are); values are read as ISO 8859-1 and not checked.',
-    hint: "Declare UNOA, UNOB, UNOC or UNOW in the first component of the first element of UNB, and write the file in that set.",
+      'The character set "UNOZ" is not supported (UNOA to UNOL, and UNOW are); values are read as ISO 8859-1 and not checked.',
+    hint: "Declare one of UNOA to UNOL, or UNOW, in the first component of the first element of UNB, and write the file in that set.",
+  },
+  WRONG_ENCODING: {
+    layer: "tokenizer",
+    severity: "error",
+    title: "The file is in UTF-8, and UNB says otherwise",
+    meaning:
+      "The interchange comes after the byte order mark of UTF-8, UNB names a part of ISO 8859 (UNOC to UNOL), and a value has a letter outside ASCII, which the two read differently. Reported once per interchange, at the first value.",
+    message:
+      'The byte order mark before the interchange says that it is in UTF-8, and UNB names UNOC: "Ã©" here would be "é".',
+    hint: "Ask the sender to name UNOW, which is UTF-8, or to write the file in the character set that UNB names, without a byte order mark.",
+  },
+  SUSPECT_ENCODING: {
+    layer: "tokenizer",
+    severity: "warning",
+    title: "The file is probably in UTF-8, and UNB says otherwise",
+    meaning:
+      "UNB names UNOC, UNOK or UNOL, where a byte is a letter, and the accents of a value are the pairs of bytes of UTF-8. The values are read in the set that UNB names, as the syntax requires, so each of these letters comes out as two characters. Reported once per interchange, at the first value. It is a guess: text of the letters U+00A0 to U+00FF is recognised, and other files in UTF-8 may not be.",
+    message: 'UNB names UNOC, but the values are probably in UTF-8: "Ã©" here would be "é".',
+    hint: "Ask the sender to write the file in the character set that UNB names, or to name UNOW, which is UTF-8.",
+  },
+  UNNEEDED_RELEASE_CHARACTER: {
+    layer: "tokenizer",
+    severity: "warning",
+    title: "A release character stands before a character that needs none",
+    meaning:
+      "The release character makes the next character part of the text, and is left out of the value. Before a character that is not a service character, of this file or of the usual ones, it has no use: the sender may have meant it as text, a question mark most often. Reported once per value.",
+    message:
+      'The release character "?" stands before "N", which needs none, and is left out of the value.',
+    hint: 'If the character belongs to the text, the sender must write it twice ("??" for a question mark). If it does not, nothing is missing.',
   },
   MESSAGE_TOO_LARGE: {
     layer: "tokenizer",
@@ -195,9 +232,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "The syntax version is not supported",
     meaning:
-      "The second component of the first element of UNB is not 3 or 4, the ISO 9735 syntax versions that are read. An empty version is a missing mandatory element instead.",
+      "The second component of the first element of UNB is not one of the ISO 9735 syntax versions, 1 to 4. Versions 1 and 2 are read as version 3. An empty version is a missing mandatory element instead.",
     message: "UNB declares syntax version {found}, which is not supported.",
-    hint: "Use syntax version 3 or 4, as the second component of the first element of UNB (for example UNOC:3).",
+    hint: "Use syntax version 3 or 4 (1 and 2 are read too), as the second component of the first element of UNB (for example UNOC:3).",
     example: { found: "9" },
   },
   MISSING_ENVELOPE_SEGMENT: {
@@ -205,7 +242,7 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "An envelope segment is missing",
     meaning:
-      "A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a UNB. The position is the segment found where the missing one belongs, or the one after the last when the file ends.",
+      "A message has no UNT, a group no UNE, an interchange no UNZ, or the messages are not preceded by a UNB, or a UNA string is not followed by one. The position is the segment found where the missing one belongs, or the one after the last when the file ends.",
     message: "The {expected} segment is missing.",
     hint: "Every UNB is closed by UNZ, every UNG by UNE and every UNH by UNT. Add the missing segment, or check that the file was not cut off.",
     example: { expected: "UNT" },
@@ -228,6 +265,16 @@ export const ISSUE_CATALOGUE = {
       "A group holds no message between its UNG and UNE: what ISO 9735 calls a lower level that is empty. The position is its UNE.",
     message: "The group holds no message.",
     hint: "Send a group only with the messages it carries, or leave the group out.",
+    example: {},
+  },
+  GROUPS_AND_MESSAGES_MIXED: {
+    layer: "envelope",
+    severity: "error",
+    title: "An interchange has messages both in groups and in none",
+    meaning:
+      "An interchange has at least one group (UNG to UNE) and at least one message outside any group. ISO 9735 allows one or the other: UNZ counts the groups when there are some, so no count would show that a message outside them was lost. Reported once per interchange, where the second kind begins.",
+    message: "The interchange has groups, and messages that are in none.",
+    hint: "Put every message in a group, or none.",
     example: {},
   },
   UNEXPECTED_SEGMENT: {
@@ -299,6 +346,17 @@ export const ISSUE_CATALOGUE = {
     hint: "Write the interchange control reference of UNB (its fifth element) as the second element of UNZ.",
     example: { expected: "IC000001", found: "IC999999" },
   },
+  INVALID_DATE_TIME: {
+    layer: "envelope",
+    severity: "warning",
+    title: "The date or the time of preparation is not one",
+    meaning:
+      "The date of preparation in UNB or UNG is not a day of the calendar written YYMMDD (CCYYMMDD in syntax version 4), or the time is not HHMM. Nothing of the messages depends on it, so the file is read.",
+    message:
+      "The {tag} segment has {found} for the {name} of preparation, which is not {expected}.",
+    hint: "Write the date as YYMMDD before syntax version 4 and as CCYYMMDD in it, and the time as HHMM.",
+    example: { tag: "UNB", name: "date", found: "20301015", expected: "YYMMDD" },
+  },
   MISSING_MANDATORY_ELEMENT: {
     layer: "element",
     severity: "error",
@@ -314,9 +372,9 @@ export const ISSUE_CATALOGUE = {
     severity: "error",
     title: "A value is not of the right type",
     meaning:
-      "A value does not match the data type of its element: letters where digits are expected, or digits where letters are expected. The counts of UNT, UNE and UNZ are checked without a registry: for them the issue has the layer `envelope`.",
+      "A value does not match the data type of its element: letters where digits are expected, or digits where letters are expected. The envelope segments are checked without a registry, and for them the issue has the layer `envelope`: an error for the counts of UNT, UNE and UNZ, a warning for the flags and dates of UNB and UNG, which change nothing of the messages.",
     message: "The {tag} segment has {found} for {name}, but the value must be {expected}.",
-    hint: "Check the value against the type of the element: numeric elements hold digits (and a minus sign and the decimal mark of the UNA string), alphabetic elements hold letters.",
+    hint: "Check the value against the type of the element: numeric elements hold digits, with a minus sign in front and one decimal mark (the one of the UNA string; before syntax version 4 without a UNA string, and in version 4, a point or a comma), alphabetic elements hold letters.",
     example: { tag: "LIN", name: "line number (1082)", found: "ONE", expected: "a number" },
   },
   MESSAGE_NOT_CHECKED: {
@@ -397,7 +455,7 @@ export const ISSUE_CATALOGUE = {
     meaning:
       "An element uses the repetition separator, which only syntax version 4 has, and the interchange is of an earlier version.",
     message: "The {tag} segment repeats an element, which syntax version {found} does not allow.",
-    hint: "Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a space in its seventh position) and send the values in separate segments.",
+    hint: "Use syntax version 4 in UNB, or declare no repetition separator in the UNA string (a space just before the segment terminator) and send the values in separate segments.",
     example: { tag: "FTX", found: "3" },
   },
   ELEMENT_REPEATED_TOO_OFTEN: {
@@ -409,14 +467,26 @@ export const ISSUE_CATALOGUE = {
     hint: "Remove the extra repetitions.",
     example: { tag: "FTX", expected: "at most 3 times", found: "4 times" },
   },
+  AMBIGUOUS_NUMBER: {
+    layer: "element",
+    severity: "error",
+    title: "A number could be two",
+    meaning:
+      "A number has a point or a comma that the UNA string does not declare, after one to three digits and before three: 1,500 is one and a half, or fifteen hundred for a sender that separates thousands, which ISO 9735 forbids. It is not guessed.",
+    message:
+      "The {tag} segment has {found} for {name}, whose mark could be that of the decimals or a separator of thousands.",
+    hint: "Ask the sender never to separate thousands, and to declare the mark it writes before the decimals in its UNA string.",
+    example: { tag: "QTY", found: "1,500", name: "quantity (6060)" },
+  },
   VALUE_TOO_LONG: {
     layer: "element",
     severity: "error",
     title: "A value is longer than its element allows",
-    meaning: "A value has more characters than the maximum length of its data element.",
+    meaning:
+      "A value has more characters than the maximum length of its data element. In the envelope segments, which are checked without a registry, it is an error for a value that names the interchange, a party, a group, the message or its type, which no partner rule changes, and a warning for the others.",
     message:
       "The {tag} segment has {found} in {name}, where the element allows {expected} at most.",
-    hint: "Shorten the value to the length of the data element, or send it in a longer element if the message has one.",
+    hint: "Shorten the value to the length of the data element. In a message, a longer element may take it; a reference or an identifier of the envelope has to be a shorter one.",
     example: {
       tag: "BGM",
       name: "document identifier (1004)",
@@ -456,6 +526,26 @@ export type IssueCode = keyof typeof ISSUE_CATALOGUE;
 /** Every code of the catalogue, in catalogue order. */
 export const ISSUE_CODES = Object.keys(ISSUE_CATALOGUE) as IssueCode[];
 
+/**
+ * The codes of a file of which a part would be read by no one, and no one told: a segment of its
+ * envelope is missing, as when the file was cut between two segments; or a segment stands outside
+ * any message, as the whole of an order does when its UNH is missing.
+ */
+const NOT_READ: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  "MISSING_ENVELOPE_SEGMENT",
+  "UNEXPECTED_SEGMENT",
+]);
+
+/**
+ * Whether a partner's rules may change the severity of a code. Not for an error of a file that
+ * cannot be read, or not whole: no rule makes it readable. The warnings of the tokenizer are about
+ * values that were read, and can be changed.
+ */
+export function severityMayChange(code: IssueCode): boolean {
+  const { layer, severity }: CodeInfo = ISSUE_CATALOGUE[code];
+  return (layer !== "tokenizer" || severity === "warning") && !NOT_READ.has(code);
+}
+
 export function isIssueCode(value: string): value is IssueCode {
   return Object.hasOwn(ISSUE_CATALOGUE, value);
 }
@@ -474,6 +564,8 @@ export interface IssueDraft {
   /** Layer and severity where they differ from the default of the code. */
   readonly layer?: ValidationLayer;
   readonly severity?: Severity;
+  /** A partner's rule on the code does not change the severity here. */
+  readonly fixed?: boolean;
   /** The message and the hint, when the finder has better ones than the catalogue's. */
   readonly message?: string;
   readonly hint?: string;
@@ -490,18 +582,20 @@ const PLACEHOLDER = /\{(expected|found|tag|unit|name)\}/g;
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 const MAX_SHOWN = 32;
+/** Control and format characters, and the line and paragraph separators. */
+const NOT_SHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 
 /**
- * Text from the file, fit to be quoted in a message: control characters shown as "?" and cut after
- * 32 characters. A reference in a file can hold anything, including line breaks and escape
- * sequences, and must not be able to forge a line of a log.
+ * Text from the file, fit to be quoted in a message: control characters, and those that are not seen
+ * or that turn the direction of the text, shown as "?", and cut after 32 characters. A reference in
+ * a file can hold anything, including line breaks and escape sequences, and must not be able to
+ * forge a line of a log, or to look like another.
  */
 export function shown(text: string): string {
   const cut = text.length > MAX_SHOWN ? `${text.slice(0, MAX_SHOWN)}...` : text;
   let out = "";
   for (const char of cut) {
-    const code = char.codePointAt(0) as number;
-    out += code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "?" : char;
+    out += NOT_SHOWN.test(char) ? "?" : char;
   }
   return out;
 }

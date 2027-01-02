@@ -1,9 +1,10 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AuditLog, audit, audited, recordChange } from "../audit/log.ts";
+import { byAssistant } from "../audit/mcp.ts";
 import { roleAllows } from "../auth/roles.ts";
 import { MAPPING_VERSION_BYTES, SLOW_ROUTE_TIMEOUT_MS } from "../limits.ts";
-import { maskedSettings } from "../masked.ts";
+import { givenBack, hasMasked, maskedSettings } from "../masked.ts";
 import { sendProblem } from "../problem.ts";
 import {
   Endpoint,
@@ -40,6 +41,7 @@ import {
   type ConfigurationService,
   PROMOTION_CHANGED,
   PromotionRefused,
+  secretsOfTheConnectors,
 } from "./service.ts";
 
 const iso = (date: Date) => date.toISOString();
@@ -54,14 +56,31 @@ const numberingView = (numbering: model.InterchangeNumbering) => ({
   ...numbering,
   nextReference: nextReference(numbering),
 });
-/** Only an administrator, who may change them, reads the whole web addresses of the settings (#469). */
-const endpointView = (endpoint: model.Endpoint, admin: boolean) =>
+/**
+ * Whether the caller reads the whole addresses of the settings (#469): an administrator, who may change
+ * them. Not an assistant, whatever its role: what it reads goes to the model of its user (ADR 8).
+ */
+const readsWhole = (request: FastifyRequest) =>
+  request.token !== null && roleAllows(request.token.role, "admin") && !byAssistant(request);
+const endpointView = (endpoint: model.Endpoint, whole: boolean) =>
   timestamps({
     ...endpoint,
-    settings: admin ? { ...endpoint.settings } : maskedSettings(endpoint.settings),
+    settings: whole ? { ...endpoint.settings } : maskedSettings(endpoint.settings),
   });
-const isAdmin = ({ token }: FastifyRequest): boolean =>
-  token !== null && roleAllows(token.role, "admin");
+/** The settings an assistant gives, each address it read masked as it is saved. */
+function unmasked(
+  given: Readonly<Record<string, unknown>>,
+  saved: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const settings = givenBack(given, saved);
+  if (hasMasked(settings)) {
+    throw new ConfigurationError(
+      400,
+      "An address of the settings is masked (it ends with “…”), and is not the one saved there: give the whole address, or the one read for this setting.",
+    );
+  }
+  return settings;
+}
 const flowView = (flow: model.Flow) =>
   timestamps({ ...flow, settings: { ...flow.settings }, mappings: [...flow.mappings] });
 const versionSummary = (version: model.MappingVersionInfo) => ({
@@ -117,6 +136,22 @@ class MappingFileTooLarge extends Error {
   }
 }
 
+/**
+ * An assistant names the secrets a person stored for the endpoint, and no other (ADR 8): refused here,
+ * whatever program calls with its token, as the tools of the MCP server refuse it.
+ */
+function refuseSecretsOfTheConnectors(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  settings: unknown,
+): FastifyReply | undefined {
+  const named = byAssistant(request) ? secretsOfTheConnectors(settings) : [];
+  if (named.length === 0) return undefined;
+  return sendProblem(request, reply, 403, {
+    detail: `The setting "${named[0]}" names a secret by a variable or a file of the connectors, which a person does: an assistant uses {"stored": "<field>"}, whose value a person stores.`,
+  });
+}
+
 /** Configuration: anyone signed in reads it, administrators change it. */
 export function registerConfigurationRoutes(
   app: FastifyInstance,
@@ -128,6 +163,8 @@ export function registerConfigurationRoutes(
   const fields = (body: object) => ({ fields: Object.keys(body).sort() });
   const read = { access: "viewer" } as const;
   const write = { access: "admin" } as const;
+  /** A change an assistant may make too, in test (ADR 8): said route by route. */
+  const draft = { ...write, assistant: true } as const;
 
   api.get(
     "/environments",
@@ -164,7 +201,7 @@ export function registerConfigurationRoutes(
   api.post(
     "/environments/:environment/partners",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewPartner, response: { 201: Partner } },
     },
     async (request, reply) => {
@@ -187,7 +224,7 @@ export function registerConfigurationRoutes(
   api.patch(
     "/environments/:environment/partners/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: PartnerUpdate, response: { 200: Partner } },
     },
     async (request) => {
@@ -226,7 +263,7 @@ export function registerConfigurationRoutes(
   api.put(
     "/environments/:environment/partners/:id/numbering",
     {
-      config: write,
+      config: draft,
       schema: {
         params: EnvironmentIdParams,
         body: NewInterchangeNumbering,
@@ -265,7 +302,7 @@ export function registerConfigurationRoutes(
       pageOf(
         request.query,
         (query) => config.listEndpoints(request.params.environment, query),
-        (endpoint) => endpointView(endpoint, isAdmin(request)),
+        (endpoint) => endpointView(endpoint, readsWhole(request)),
       ),
   );
   api.get(
@@ -274,16 +311,19 @@ export function registerConfigurationRoutes(
     async (request) =>
       endpointView(
         await config.getEndpoint(request.params.environment, request.params.id),
-        isAdmin(request),
+        readsWhole(request),
       ),
   );
   api.post(
     "/environments/:environment/endpoints",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewEndpoint, response: { 201: Endpoint } },
     },
     async (request, reply) => {
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
+      if (byAssistant(request)) unmasked(request.body.settings ?? {}, {});
       const endpoint = await audited(
         log,
         request,
@@ -297,22 +337,31 @@ export function registerConfigurationRoutes(
         }),
       );
       reply.code(201);
-      return endpointView(endpoint, true);
+      return endpointView(endpoint, readsWhole(request));
     },
   );
   api.patch(
     "/environments/:environment/endpoints/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: EndpointUpdate, response: { 200: Endpoint } },
     },
-    async (request) => {
+    async (request, reply) => {
+      const refused = refuseSecretsOfTheConnectors(request, reply, request.body.settings);
+      if (refused !== undefined) return refused;
       const { environment, id } = request.params;
       const { expectedUpdatedAt, ...change } = request.body;
       const endpoint = await audited(
         log,
         request,
-        () => config.updateEndpoint(environment, id, change, expectedOf(expectedUpdatedAt)),
+        () =>
+          config.updateEndpoint(
+            environment,
+            id,
+            change,
+            expectedOf(expectedUpdatedAt),
+            ...(byAssistant(request) ? [unmasked] : []),
+          ),
         (endpoint) => ({
           action: "endpoint.update",
           environment,
@@ -321,7 +370,7 @@ export function registerConfigurationRoutes(
           details: { name: endpoint.name, ...fields(change) },
         }),
       );
-      return endpointView(endpoint, true);
+      return endpointView(endpoint, readsWhole(request));
     },
   );
 
@@ -341,7 +390,7 @@ export function registerConfigurationRoutes(
   );
   api.post(
     "/mappings",
-    { config: write, schema: { body: NewMapping, response: { 201: Mapping } } },
+    { config: draft, schema: { body: NewMapping, response: { 201: Mapping } } },
     async (request, reply) => {
       const mapping = await audited(
         log,
@@ -397,7 +446,7 @@ export function registerConfigurationRoutes(
     scope.withTypeProvider<ZodTypeProvider>().post(
       "/mappings/:id/versions",
       {
-        config: write,
+        config: draft,
         // A mapping version, with its fixtures, can be larger than an ordinary request.
         bodyLimit: MAPPING_VERSION_BYTES,
         schema: { params: IdParams, body: NewMappingVersion, response: { 201: MappingVersion } },
@@ -454,7 +503,7 @@ export function registerConfigurationRoutes(
   api.post(
     "/environments/:environment/flows",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentParams, body: NewFlow, response: { 201: Flow } },
     },
     async (request, reply) => {
@@ -477,7 +526,7 @@ export function registerConfigurationRoutes(
   api.patch(
     "/environments/:environment/flows/:id",
     {
-      config: write,
+      config: draft,
       schema: { params: EnvironmentIdParams, body: FlowUpdate, response: { 200: Flow } },
     },
     async (request) => {
@@ -504,7 +553,7 @@ export function registerConfigurationRoutes(
       // It reads production's endpoints and flows: production is needed to check, as to promote.
       // The fixtures run in the translator, a few seconds each.
       config: {
-        ...write,
+        ...draft,
         environments: ["production"],
         timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
         changesNothing: true,
@@ -520,7 +569,12 @@ export function registerConfigurationRoutes(
     "/environments/:environment/flows/:id/promotion",
     // Production is changed by the promotion: an admin of test alone cannot promote (#274).
     {
-      config: { ...write, environments: ["production"], timeoutMs: SLOW_ROUTE_TIMEOUT_MS },
+      // A person's decision (ADR 8): an assistant is not let in.
+      config: {
+        access: "admin",
+        environments: ["production"],
+        timeoutMs: SLOW_ROUTE_TIMEOUT_MS,
+      },
       schema: {
         params: EnvironmentIdParams,
         body: PromotionRequest,

@@ -392,7 +392,8 @@ func New(ctx context.Context, cfg *Config, getenv func(string) string, log *slog
 		s.outages.most = max(cmp.Or(cfg.Deliver.Concurrency, jobs.DefaultConcurrency)/2, 1)
 		s.retryFor = cmp.Or(time.Duration(cfg.Deliver.RetryFor), DefaultRetryFor)
 		c, err := jobs.NewConsumer(jobs.Options{Queue: queue, Queues: []string{s.queueNm}, RetryFor: s.retryFor, Timeout: deliveryTimeout,
-			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics})
+			Handler: s.handle, Concurrency: cfg.Deliver.Concurrency, Logger: log, Result: s.result, Metrics: opt.Metrics,
+			Busy: s.busyGroups})
 		if err != nil {
 			s.Close()
 			return nil, err
@@ -1046,6 +1047,36 @@ func (s *Service) slot(endpoint string) (release func(), fullFor time.Duration, 
 	}, 0, true
 }
 
+// busyGroups are the endpoints whose deliveries stay in the queue for now: those with as many
+// running as they may have at once (the worker names the group of a delivery as senderKey does).
+// One that has freed no slot for MaxBusyWait is stuck: its deliveries are taken again, to fail as
+// any other, so that a person sees it. A job still counts as running for a moment after it freed
+// its slot: the time an endpoint has been full is counted by its slots only.
+func (s *Service) busyGroups(running map[string]int) []string {
+	s.slotsMu.Lock()
+	defer s.slotsMu.Unlock()
+	var busy []string
+	for group, n := range running {
+		most := cmp.Or(s.perEndpoint, DefaultPerEndpoint)
+		if _, endpoint := s.senders[group]; !endpoint || n < most {
+			continue
+		}
+		if s.busy[group] < most {
+			busy = append(busy, group)
+			continue
+		}
+		now := s.clock()
+		since, full := s.fullSince[group]
+		if !full {
+			s.fullSince[group], since = now, now
+		}
+		if now.Sub(since) <= MaxBusyWait {
+			busy = append(busy, group)
+		}
+	}
+	return busy
+}
+
 // Run starts the pollers and the job consumer and blocks until ctx is done. Then it
 // stops taking jobs, gives the running ones up to grace to finish, gives the others back,
 // and waits for the pollers to return.
@@ -1090,7 +1121,7 @@ func (s *Service) Run(ctx context.Context, grace time.Duration) {
 	if s.consumer != nil {
 		report := s.consumer.Stop(grace)
 		s.log.Info("jobs stopped", "finished", report.Finished, "released", report.Released,
-			"completing", report.Completing)
+			"completing", report.Completing, "left", report.Left)
 	}
 	wg.Wait()
 	s.endChecks()
@@ -1102,7 +1133,10 @@ func (s *Service) watchQueue(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		if st, err := s.queue.Stats(ctx, s.queueNm); err == nil {
+		statsCtx, cancel := context.WithTimeout(ctx, every) // a database that stops answering
+		st, err := s.queue.Stats(statsCtx, s.queueNm)
+		cancel()
+		if err == nil {
 			s.metrics.depth.Set(float64(st.Depth), s.queueNm)
 			s.metrics.oldest.Set(float64(st.OldestAgeSeconds), s.queueNm)
 		} else if ctx.Err() == nil {

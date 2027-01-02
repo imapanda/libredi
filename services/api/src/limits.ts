@@ -1,3 +1,5 @@
+// What the plugin adds to Fastify (createRateLimit), for who reads this file without app.ts.
+import type {} from "@fastify/rate-limit";
 import { holdPlace, type Refusal, refusalOf, retakePlace, yieldPlace } from "@libredi/service-kit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { sendProblem } from "./problem.ts";
