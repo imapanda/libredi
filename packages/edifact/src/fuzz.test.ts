@@ -54,7 +54,33 @@ function positive(name: string, fallback: number): number {
 
 const VALID = samples("valid").map((name) => readSample("valid", name));
 const INVALID = samples("invalid").map((name) => readSample("invalid", name));
-const ALL = [...VALID, ...INVALID];
+
+/** A sample written another way: what the syntax allows, or senders do, and the corpus does not have. */
+const written = (name: string, change: (text: string) => string): Uint8Array =>
+  bytesOf(change(Buffer.from(readSample("valid", name)).toString("latin1")));
+const VARIANTS = [
+  // No release character, and then a question mark that is text.
+  written("orders-d96a-s3-unoa-minimal", (text) =>
+    text.replace("UNA:+.? '", "UNA:+.  '").replace("PO-0001", "PO?0001"),
+  ),
+  // Lines padded to a length, then the block padding of a whole file, then another file.
+  written(
+    "orders-d96a-s3-unoa-crlf",
+    (text) => `${text.replaceAll("\r\n", "   \r\n")}\0\0\x1a\xef\xbb\xbf${text}`,
+  ),
+  // Another part of ISO 8859, and the encoding of the set named next to it.
+  written("orders-d96a-s3-unoc-accents", (text) => text.replace("UNOC:3", "UNOD:3")),
+  written("orders-d01b-s4-unoc-repetition-separator", (text) =>
+    text.replace("UNOC:4", "UNOL:4::2"),
+  ),
+  // UTF-8 under the name of ISO 8859-1.
+  written("orders-d01b-s4-unow-utf8", (text) => text.replace("UNOW:4", "UNOC:4")),
+  // Syntax version 2, and release characters that nobody needs.
+  written("orders-d96a-s3-unoa-free-text", (text) =>
+    text.replace("UNOA:3", "UNOA:2").replaceAll(" ", "? "),
+  ),
+];
+const ALL = [...VALID, ...INVALID, ...VARIANTS];
 
 /** An edit that is meant to break a file in the way files are broken: by a byte, a segment, a cut. */
 type Edit =
@@ -85,9 +111,17 @@ const PIECES = [
   "'UNH+1+ORDERS:D:96A:UN'",
   "UNOC",
   "UNOW:4",
+  "UNOD",
+  "UNOC:4::7",
   "??",
   "?'",
+  "?A",
+  " ",
+  "\t",
+  "\0",
+  "\xef\xbb\xbf",
   "é",
+  "\xc3\xa9",
 ];
 
 const edit: fc.Arbitrary<Edit> = fc.oneof(
@@ -387,13 +421,19 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
             expect(issue?.line).toBeGreaterThanOrEqual(1);
             expect(issue?.column).toBeGreaterThanOrEqual(1);
           }
-          // What the summary says of each interchange adds up to what the report says.
+          // What the summary says of each interchange adds up to what the report says, and a file
+          // without one has that one error and nothing to sum up.
           const inSummary = report.interchanges.reduce(
             (n, one) =>
               n + one.errorCount + one.messages.reduce((m, message) => m + message.errorCount, 0),
             0,
           );
-          expect(inSummary).toBe(report.errorCount);
+          const nothing = report.issues[0]?.code === "NO_INTERCHANGE";
+          expect(nothing).toBe(report.interchanges.length === 0);
+          expect(inSummary).toBe(nothing ? 0 : report.errorCount);
+          if (report.complete) {
+            expect(report.interchanges).toHaveLength(report.interchangeCount);
+          }
           // A file that was read to its end is a file whose parser agrees.
           if (report.complete) {
             expect(parsed(bytes)).not.toBeNull();
@@ -413,7 +453,11 @@ describe(`fuzzing: ${RUNS} runs of each property, seed ${SEED}`, () => {
           const all = validate(bytes, { registries: corpusRegistries, maxIssues: 100_000 });
           const some = validate(bytes, { registries: corpusRegistries, maxIssues: max });
           expect({ ...some, issues: [] }).toEqual({ ...all, issues: [] });
-          expect(some.issues).toEqual(all.issues.slice(0, max));
+          // The errors first, then the warnings that there is room for, in file order.
+          const errors = all.issues.filter((i) => i.severity === "error").slice(0, max);
+          const warnings = all.issues.filter((i) => i.severity === "warning");
+          const first = new Set([...errors, ...warnings.slice(0, max - errors.length)]);
+          expect(some.issues).toEqual(all.issues.filter((issue) => first.has(issue)));
         }),
         settings,
       );

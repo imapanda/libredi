@@ -229,7 +229,7 @@ tests:
           - exp_labels: { severity: critical, endpoint: old-mailbox, environment: production }
             exp_annotations:
               summary: "The endpoint old-mailbox of production is off: no file goes through it"
-              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+              description: "The connectors' log says why (endpoint disabled, or polling paused): fix the endpoint and restart the connectors."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
 
   - name: the api refusing the connectors' token is critical once it lasts, and ends by itself
@@ -257,6 +257,46 @@ tests:
               summary: "The api refuses the connectors for the endpoint acme-sftp of production"
               description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+
+  - name: the api refusing the connectors for an endpoint polled every hour is critical until a poll goes through
+    interval: 1m
+    input_series:
+      # Refused at 60, 120 and 180 minutes, then fixed: the poll at 240 goes through.
+      - series: 'libredi_connector_intake_refusals_total{endpoint="hourly", environment="production"}'
+        values: '0x59 1x59 2x59 3x180'
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{endpoint="hourly", environment="production"}'
+        values: '_x59 3600x59 7200x59 10800x180'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="hourly", environment="production"}'
+        values: '0x239 14400x60'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="hourly", environment="production"}'
+        values: '3600x300'
+      # Refused once, and its server does not answer since: another alert says that.
+      - series: 'libredi_connector_intake_refusals_total{endpoint="gone", environment="production"}'
+        values: '0x9 1x300'
+      - series: 'libredi_connector_last_intake_refusal_timestamp_seconds{endpoint="gone", environment="production"}'
+        values: '_x9 600x300'
+      - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="gone", environment="production"}'
+        values: '0x300'
+      - series: 'libredi_connector_poll_interval_seconds{endpoint="gone", environment="production"}'
+        values: '300x300'
+    alert_rule_test:
+      - eval_time: 115m
+        alertname: LibrediIntakeRefused
+        exp_alerts: &refused-every-hour
+          - exp_labels: { severity: critical, endpoint: hourly, environment: production }
+            exp_annotations:
+              summary: "The api refuses the connectors for the endpoint hourly of production"
+              description: "Its files wait at their source: the connectors' token expired or was revoked, or connectors.json names an endpoint or a partner the api does not have. The connectors' log has the code (INTAKE_TOKEN_REFUSED, INTAKE_REFUSED)."
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediintakerefused"
+      - eval_time: 175m
+        alertname: LibrediIntakeRefused
+        exp_alerts: *refused-every-hour
+      - eval_time: 235m
+        alertname: LibrediIntakeRefused
+        exp_alerts: *refused-every-hour
+      - eval_time: 245m
+        alertname: LibrediIntakeRefused
+        exp_alerts: []
 
   - name: users the sweeper cannot look at for an hour are a warning
     interval: 1m
@@ -673,6 +713,67 @@ tests:
               description: "Not processed, and answered with a CONTRL that rejects them as duplicates (26). A partner that sent them again is fine; a partner whose control references start again loses real orders: look at the duplicates in the console, and replay those that are new. See docs/operations.md#interchanges-received-again."
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediinterchangesreceivedagain"
 
+  - name: messages that wait for something that is down are told, and not as failing jobs
+    interval: 1m
+    input_series:
+      - series: 'libredi_jobs_total{service="worker",queue="messages",type="message.map",outcome="deferred"}'
+        values: '0x10 0+2x30 60x40'
+      - series: 'libredi_jobs_total{service="connectors",queue="connectors_deliver",type="transport.deliver",outcome="deferred"}'
+        values: '0+5x80'
+      - series: 'libredi_circuit_open{service="worker",dependency="translator"}'
+        values: '0x10 1x30 0x40'
+    alert_rule_test:
+      # A delivery that waits for its turn at a busy endpoint is no outage.
+      - eval_time: 10m
+        alertname: LibrediMessagesWaiting
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LibrediDependencyUnavailable
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LibrediMessagesWaiting
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredimessageswaiting"
+              summary: "Messages have waited for the translator or the archive for more than 5 minutes"
+              description: "Nothing is lost: they go on by themselves once it works again. Nothing that needs it is delivered until then. The worker's logs say which (errorName of the deferred jobs)."
+      - eval_time: 30m
+        alertname: LibrediJobsFailing
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: LibrediDependencyUnavailable
+        exp_alerts:
+          - exp_labels: { severity: critical, service: worker, dependency: translator }
+            exp_annotations:
+              runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#libredidependencyunavailable"
+              summary: "The worker has not been able to use translator for 5 minutes"
+              description: "Its calls keep failing, so it leaves translator alone and asks it now and then. What needs it waits. Look at the state and the logs of translator."
+      - eval_time: 42m
+        alertname: LibrediDependencyUnavailable
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: LibrediMessagesWaiting
+        exp_alerts: []
+
+  - name: a restart of the translator, of two minutes, wakes nobody
+    interval: 1m
+    input_series:
+      - series: 'libredi_jobs_total{service="worker",queue="messages",type="message.map",outcome="deferred"}'
+        values: '0x5 0+9x2 18x40'
+      - series: 'libredi_circuit_open{service="worker",dependency="translator"}'
+        values: '0x5 1x2 0x40'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LibrediMessagesWaiting
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: LibrediMessagesWaiting
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: LibrediDependencyUnavailable
+        exp_alerts: []
+
   - name: a replica that hangs is told while another works, and a service with none is down instead
     interval: 1m
     input_series:
@@ -828,7 +929,7 @@ tests:
         values: '0x59 3600x120'
       - series: 'libredi_connector_poll_interval_seconds{endpoint="hourly", environment="production", instance="10.0.0.5:9464"}'
         values: '3600x180'
-      # Its polling stopped on a refused login: LibrediEndpointDisabled says so, and only it.
+      # Its polling is paused on a refused login: LibrediEndpointDisabled says so, and only it.
       - series: 'libredi_connector_last_poll_timestamp_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
         values: '0x180'
       - series: 'libredi_connector_poll_interval_seconds{endpoint="partner-b", environment="production", instance="10.0.0.5:9464"}'
@@ -854,7 +955,7 @@ tests:
             exp_annotations:
               runbook_url: "https://github.com/imapanda/libredi/blob/main/docs/runbook.md#librediendpointdisabled"
               summary: "The endpoint partner-b of production is off: no file goes through it"
-              description: "The connectors' log says why (endpoint disabled, or polling stopped): fix the endpoint and restart the connectors."
+              description: "The connectors' log says why (endpoint disabled, or polling paused): fix the endpoint and restart the connectors."
 
   - name: an endpoint that answers while its files fail at every poll is told apart from one that does not answer
     interval: 1m

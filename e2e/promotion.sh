@@ -29,7 +29,12 @@ orders_flow=$(call "$api/environments/test/flows" |
 # Production has the endpoints of the flow, by their names; the partner comes with the promotion.
 post environments/production/endpoints '{"name":"sftp-gateway","kind":"sftp-folder"}' >/dev/null
 post environments/production/endpoints '{"name":"erp-orders","kind":"local-folder"}' >/dev/null
-promoted=$(post "environments/test/flows/$orders_flow/promotion" '{}')
+# The promotion names the report it follows, by its digest.
+promote() {
+  reviewed=$(post "environments/test/flows/$orders_flow/promotion/check" '{}' | field digest)
+  post "environments/test/flows/$orders_flow/promotion" "{\"reviewed\":\"$reviewed\"}"
+}
+promoted=$(promote)
 production_flow=$(printf '%s' "$promoted" | field flow.id)
 production_partner=$(printf '%s' "$promoted" | field flow.partnerId)
 echo "Flow $orders_flow of test is flow $production_flow of production."
@@ -82,7 +87,7 @@ in_production=$(send production IC000202 "$production_partner")
   { echo "Production did not run the promoted version 1 ($v1) only" >&2; exit 1; }
 echo "Test runs the draft version 2; production runs the promoted version 1 only."
 
-post "environments/test/flows/$orders_flow/promotion" '{}' >/dev/null
+promote >/dev/null
 [ "$(query "SELECT status FROM api.mapping_versions WHERE id = $v2")" = "promoted" ] ||
   { echo "Version 2 of the mapping was not frozen by the second promotion" >&2; exit 1; }
 after=$(send production IC000203 "$production_partner")

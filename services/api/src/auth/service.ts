@@ -14,6 +14,8 @@ export interface NewToken {
   readonly expiresInDays?: number | undefined;
   /** Test only when left out: the least access. */
   readonly environments?: readonly TokenEnvironment[] | undefined;
+  /** For an AI assistant: what is left to a person is refused to it. */
+  readonly assistant?: boolean | undefined;
 }
 
 /** A token asked for an environment its creator does not have (HTTP 403). */
@@ -77,6 +79,9 @@ function isLasting(token: StoredToken, now: number): boolean {
   return token.revokedAt === null && isActive(token, now);
 }
 
+/** An administrator: an assistant's token manages no token, and would leave nobody to do it. */
+const isAdministrator = (token: StoredToken) => token.role === "admin" && !token.assistant;
+
 // Compared with when the token id is unknown, so that a miss costs the same time as a hit.
 const DUMMY_HASH = hashSecret("no such token");
 
@@ -135,6 +140,7 @@ export class TokenService {
         createdAt.getTime() + (request.expiresInDays ?? DEFAULT_TOKEN_DAYS) * DAY_MS,
       ),
       revokedAt: null,
+      assistant: request.assistant ?? false,
       bootstrap: false,
     };
     await this.#repository.insert(token);
@@ -143,7 +149,7 @@ export class TokenService {
     const everywhere = TOKEN_ENVIRONMENTS.every((environment) =>
       environments.includes(environment),
     );
-    if (token.role === "admin" && everywhere && createdBy?.bootstrap === true) {
+    if (isAdministrator(token) && everywhere && createdBy?.bootstrap === true) {
       await this.#repository.revoke(
         createdBy.id,
         new Date(createdAt.getTime() - REVOCATION_MARGIN_MS),
@@ -176,6 +182,7 @@ export class TokenService {
         createdAt: now,
         expiresAt: new Date(now.getTime() + BOOTSTRAP_TOKEN_HOURS * 60 * 60 * 1000),
         revokedAt: null,
+        assistant: false,
         bootstrap: true,
       });
     } catch (error) {
@@ -212,7 +219,10 @@ export class TokenService {
    * Revokes a token, unless it is the last active admin token (LastAdminToken). The PostgreSQL
    * repository must make the check and the revocation one transaction.
    */
-  async revoke(id: string, by?: StoredToken): Promise<StoredToken | undefined> {
+  async revoke(
+    id: string,
+    by?: StoredToken,
+  ): Promise<{ readonly token: StoredToken; readonly changed: boolean } | undefined> {
     const now = this.#now();
     // A token of an environment the caller does not have is not there for it (#274): an admin of
     // test cannot revoke production's tokens. A token's environments never change, so reading them
@@ -224,12 +234,15 @@ export class TokenService {
     // Checked by the repository in the same step as the revocation: two admins revoking each other
     // at the same moment cannot both pass.
     const at = new Date(now.getTime() - REVOCATION_MARGIN_MS);
-    return this.#repository.revoke(id, at, (target, admins) => {
-      if (target.role !== "admin" || !isActive(target, now.getTime())) return;
+    let before: Date | null = null;
+    const token = await this.#repository.revoke(id, at, (target, admins) => {
+      before = target.revokedAt;
+      if (!isAdministrator(target) || !isActive(target, now.getTime())) return;
       // A replaced admin token, which retires soon, does not count: revoking its successor would
       // leave nobody once it retires.
       const others = admins.filter(
-        (token) => token.id !== target.id && isLasting(token, now.getTime()),
+        (token) =>
+          token.id !== target.id && isAdministrator(token) && isLasting(token, now.getTime()),
       );
       if (others.length === 0) throw new LastAdminToken();
       // Nor the last admin of an environment: production would have nobody left to promote to it.
@@ -239,13 +252,17 @@ export class TokenService {
         }
       }
     });
+    if (token === undefined) return undefined;
+    const earlier = before as Date | null;
+    return { token, changed: token.revokedAt?.getTime() !== earlier?.getTime() };
   }
 
   /**
-   * Replaces a token by a new one with the same name, role and environments, and retires the old
-   * one `graceHours` later: both work until then, so that a program takes the new secret without a
-   * gap. Undefined when there is no such token for `by`. Refused (TokenNotRotatable) for the
-   * bootstrap token of .env, and for a token revoked, expired or already retiring.
+   * Replaces a token by a new one with the same name, role and environments, an assistant's as
+   * well, and retires the old one `graceHours` later: both work until then, so that a program takes
+   * the new secret without a gap. Undefined when there is no such token for `by`. Refused
+   * (TokenNotRotatable) for the bootstrap token of .env, and for a token revoked, expired or
+   * already retiring.
    */
   async rotate(
     id: string,
@@ -273,6 +290,7 @@ export class TokenService {
         name: old.name,
         role: old.role,
         environments: [...old.environments],
+        assistant: old.assistant,
         ...(options.expiresInDays === undefined ? {} : { expiresInDays: options.expiresInDays }),
       },
       by,
@@ -310,7 +328,7 @@ export class TokenService {
   async hasActiveAdmin(): Promise<boolean> {
     const now = this.#now().getTime();
     return (await this.#repository.list()).some(
-      (token) => token.role === "admin" && isLasting(token, now),
+      (token) => isAdministrator(token) && isLasting(token, now),
     );
   }
 }

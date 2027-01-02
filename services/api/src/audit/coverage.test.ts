@@ -56,6 +56,7 @@ const SHOWN_ELSEWHERE: Readonly<Record<string, string>> = {
   "sample.validate": "../samples/samples.test.ts",
   "flow.promote": "../configuration/configuration.test.ts",
   "message.replay": "../messages/replay.test.ts",
+  "message.resend-acknowledgement": "../messages/history.test.ts",
   "message.bulk-replay": "../messages/bulk-replay.test.ts",
   "alert.acknowledge": "../alerts/incidents.test.ts",
   "alert-settings.test": "./audit.test.ts",
@@ -151,6 +152,16 @@ describe("the audit log covers every write (#149)", () => {
     await call("updatePartner", "PATCH", `/environments/test/partners/${partner.id}`, {
       name: "Retailer SA",
     });
+    await call(
+      "setPartnerNumbering",
+      "PUT",
+      `/environments/test/partners/${partner.id}/numbering`,
+      {
+        prefix: "IC",
+        width: 6,
+        next: 4712,
+      },
+    );
     const endpoint = await call("createEndpoint", "POST", "/environments/test/endpoints", {
       partnerId: partner.id,
       name: "drop",

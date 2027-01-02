@@ -100,6 +100,84 @@ const SUPERUSER_ATTRIBUTES = {
   rolbypassrls: "BYPASSRLS",
 } as const;
 
+/**
+ * The share of the server's connections that the login of one service may open, in percent: several
+ * replicas have room, and no service, by a fault or by its settings, leaves none to the others
+ * (docs/operations.md#connections).
+ */
+export const LOGIN_SHARE = 75;
+
+/**
+ * The role of the SFTP gateway, which owns the database of the same name (infra/postgres/20-sftpgo.sh),
+ * and its share: a replica takes 5.
+ */
+export const GATEWAY_ROLE = "sftpgo";
+export const GATEWAY_SHARE = 10;
+
+/**
+ * How long PostgreSQL leaves a transaction of a login open with no statement, unless the session
+ * asked for a time of its own, as those of the services do, shorter.
+ */
+const IDLE_IN_TRANSACTION = "10min";
+
+/** The fewest a role is given: two replicas of the gateway, or one that replaces another. */
+const FEWEST = 10;
+
+/** The connections that `share` percent of the server's are, never fewer than {@link FEWEST}. */
+export const connectionsOf = (usable: number, share: number): number =>
+  Math.max(FEWEST, Math.floor((usable * share) / 100));
+
+/** What {@link ensureLogins} did, for the one who runs it to read. */
+export interface LoginLimits {
+  /** The connections each role may open. */
+  readonly connections: Readonly<Record<string, number>>;
+  /**
+   * The gateway's role, when there is one and this role may not change it (a managed server): its
+   * limits are then to be set by hand.
+   */
+  readonly unlimited?: string;
+}
+
+/** What keeps one role from taking the whole server; again on every run, as its share may change. */
+async function limitRole(client: pg.Client, name: string, connections: number): Promise<void> {
+  const role = pg.escapeIdentifier(name);
+  await client.query(`ALTER ROLE ${role} CONNECTION LIMIT ${connections}`);
+  await client.query(
+    `ALTER ROLE ${role} SET idle_in_transaction_session_timeout = '${IDLE_IN_TRANSACTION}'`,
+  );
+}
+
+/**
+ * The gateway's role, when there is one: a role that owns the database of its name. Roles belong to
+ * the whole server, so another application's role of that name is left alone. Returns its
+ * connections, undefined when there is no gateway, and "refused" when this role may not change it.
+ */
+async function limitGateway(
+  client: pg.Client,
+  gateway: string,
+  usable: number,
+): Promise<number | "refused" | undefined> {
+  const { rowCount } = await client.query(
+    `SELECT FROM pg_roles r JOIN pg_database d ON d.datdba = r.oid
+      WHERE r.rolname = $1 AND d.datname = $1`,
+    [gateway],
+  );
+  if (rowCount === 0) return undefined;
+  const connections = connectionsOf(usable, GATEWAY_SHARE);
+  await client.query("SAVEPOINT limit_gateway");
+  try {
+    await limitRole(client, gateway, connections);
+    await client.query("RELEASE SAVEPOINT limit_gateway");
+    return connections;
+  } catch (error) {
+    if ((error as { code?: string }).code !== INSUFFICIENT_PRIVILEGE) throw error;
+    await client.query("ROLLBACK TO SAVEPOINT limit_gateway");
+    return "refused";
+  }
+}
+
+const INSUFFICIENT_PRIVILEGE = "42501";
+
 /** SQLSTATEs of a role created by another session at the same time. */
 const ROLE_EXISTS = new Set(["42710", "23505"]);
 
@@ -157,20 +235,54 @@ async function refuseMoreRights(client: pg.Client, name: string): Promise<void> 
 }
 
 /**
- * Creates each login role that does not exist, as a member of its group, and sets its password
- * and attributes (again, for one that exists). Run as a role that may create roles: the owner of
- * the database. One transaction: either every login is ready, or none changed.
+ * Creates each login role that does not exist, as a member of its group, and sets its password,
+ * attributes and share of the connections (again, for one that exists). Run as a role that may
+ * create roles: the owner of the database. One transaction: either every login is ready, or none
+ * changed.
  */
 export async function ensureLogins(
   connection: string | pg.ClientConfig,
   logins: readonly Login[],
-): Promise<void> {
-  if (logins.length === 0) return;
+  /** For the tests: the gateway's role is one of the whole server. */
+  gateway: string = GATEWAY_ROLE,
+): Promise<LoginLimits> {
+  if (logins.length === 0) return { connections: {} };
+  // Two installations on one server may run this at the same time, each under the lock of its own
+  // database: PostgreSQL then refuses the second change of a role, which is made again.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await ensureOnce(connection, logins, gateway);
+    } catch (error) {
+      if (attempt === 3 || !changedMeanwhile(error)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+    }
+  }
+}
+
+/** PostgreSQL has no SQLSTATE of its own for a row of its catalog that another session changed. */
+export const changedMeanwhile = (error: unknown): boolean =>
+  (error as { code?: string }).code === "XX000" &&
+  /tuple concurrently (updated|deleted)/.test((error as Error).message);
+
+async function ensureOnce(
+  connection: string | pg.ClientConfig,
+  logins: readonly Login[],
+  gateway: string,
+): Promise<LoginLimits> {
   const client = new pg.Client(connection);
   await client.connect();
   try {
+    const connections: Record<string, number> = {};
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [LOGINS_LOCK.toString()]);
+    const { rows } = await client.query<{ usable: number }>(
+      `SELECT current_setting('max_connections')::int
+          - current_setting('superuser_reserved_connections')::int
+          - coalesce(current_setting('reserved_connections', true), '0')::int AS usable`,
+    );
+    const usable = rows[0]?.usable;
+    if (usable === undefined)
+      throw new Error("PostgreSQL does not say how many connections it has");
     for (const login of logins) {
       const groupExists = await client.query("SELECT FROM pg_roles WHERE rolname = $1", [
         login.group,
@@ -181,11 +293,16 @@ export async function ensureLogins(
         );
       }
       await createOrAlter(client, login.role, login.password);
+      connections[login.role] = connectionsOf(usable, LOGIN_SHARE);
+      await limitRole(client, login.role, connectionsOf(usable, LOGIN_SHARE));
       await client.query(
         `GRANT ${pg.escapeIdentifier(login.group)} TO ${pg.escapeIdentifier(login.role)}`,
       );
     }
+    const limited = await limitGateway(client, gateway, usable);
     await client.query("COMMIT");
+    if (typeof limited === "number") connections[gateway] = limited;
+    return { connections, ...(limited === "refused" ? { unlimited: gateway } : {}) };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
