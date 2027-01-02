@@ -1,9 +1,9 @@
 {{- /*
 The `migrate` service of compose.yaml: one Job, before the services of an installation or of an
-upgrade are created or changed. When the release adds migrations, `maintenance` has stopped the
-services of the one before (docs/kubernetes.md, "Upgrades"); otherwise it finds nothing to apply, and
-they go on. A migration that fails stops the upgrade there. It has no hook on a rollback: a migration
-is never undone.
+upgrade are created or changed. `maintenance` has stopped the services of the version before
+(docs/kubernetes.md, "Upgrades"): the runner refuses to migrate while it sees one connected. With
+nothing to apply, as when only values change, they go on. A migration that fails stops the upgrade
+there. It has no hook on a rollback: a migration is never undone.
 */ -}}
 {{- if not .Values.maintenance -}}
 apiVersion: batch/v1
@@ -18,7 +18,7 @@ metadata:
     # The last one stays, with its logs, until the next.
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  # What is applied is recorded: a second try goes on where the first one stopped.
+  # The missing migrations are applied all or none: a second try starts from the same database.
   backoffLimit: 2
   activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
   template:
@@ -40,6 +40,8 @@ spec:
             {{- range list "LIBREDI_API_DB_PASSWORD" "LIBREDI_WORKER_DB_PASSWORD" "LIBREDI_CONNECTORS_DB_PASSWORD" }}
             {{- include "libredi.secretEnv" (dict "root" $ "name" .) | nindent 12 }}
             {{- end }}
+            - name: LIBREDI_MIGRATE_MAX_WAIT_SECONDS
+              value: {{ .Values.migrate.maxWaitSeconds | quote }}
             {{- if or .Values.worker.autoscaling.enabled .Values.connectors.autoscaling.enabled }}
             # The login that KEDA counts the waiting jobs with.
             {{- include "libredi.secretEnv" (dict "root" . "name" "LIBREDI_AUTOSCALER_DB_PASSWORD") | nindent 12 }}

@@ -787,6 +787,11 @@
           "minimum": 60,
           "maximum": 86400
         },
+        "maxWaitSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86399
+        },
         "resources": {
           "type": "object",
           "additionalProperties": false,

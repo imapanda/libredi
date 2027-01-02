@@ -664,6 +664,14 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
     const pod = workloads(jobs)[0]?.pod;
     expect(pod?.["restartPolicy"]).toBe("Never");
     expect(pod?.containers[0]?.command).toEqual(["node", "dist/migrate.js"]);
+    // The wait it accepts is the one of Compose, which leaves it to the runner.
+    const wait = /MAX_WAIT_SECONDS = (\d+);/.exec(
+      readFileSync(join(root, "packages/db/src/migrate.ts"), "utf8"),
+    )?.[1];
+    expect(pod?.containers[0]?.env).toContainEqual({
+      name: "LIBREDI_MIGRATE_MAX_WAIT_SECONDS",
+      value: wait,
+    });
     // What it needs exists before the chart does: no object of the chart but its own policy.
     const made = objects("full")
       .filter((o) => o.metadata.annotations?.["helm.sh/hook"] === undefined)
@@ -1033,6 +1041,11 @@ describe.skipIf(helm === "")("the Helm chart", { timeout: 60_000 }, () => {
       "a least above the most",
       /minReplicas is greater than maxReplicas/,
       { translator: { autoscaling: { enabled: true, minReplicas: 9 } } },
+    ],
+    [
+      "migrations longer than their job",
+      /maxWaitSeconds is not below migrate\.activeDeadlineSeconds/,
+      { migrate: { maxWaitSeconds: 1800 } },
     ],
     ["TLS that checks nothing", /sslMode/, { database: { sslMode: "require" } }],
     [

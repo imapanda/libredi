@@ -59,6 +59,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("an owner that is no superuser", () =>
 
   it("acts, in a migration, as the role that a migration creates", async () => {
     const acting = role("acting");
+    const second = role("second");
     const directory = await mkdtemp(join(tmpdir(), "libredi-migrations-"));
     try {
       await writeFile(
@@ -69,7 +70,16 @@ describe.skipIf(TEST_DATABASE_URL === "")("an owner that is no superuser", () =>
         join(directory, "0002_table.sql"),
         `SET LOCAL ROLE ${acting};\nCREATE TABLE own.made (id integer);\n`,
       );
-      expect((await migrate({ connection: owner, directory })).applied).toEqual([1, 2]);
+      // Each migration starts from the settings of the runner, whatever the one before set.
+      await writeFile(
+        join(directory, "0003_second.sql"),
+        `SET createrole_self_grant = '';\nSELECT 1;\n`,
+      );
+      await writeFile(
+        join(directory, "0004_second_role.sql"),
+        `CREATE ROLE ${second} NOLOGIN;\nSET LOCAL ROLE ${second};\nSELECT 1;\n`,
+      );
+      expect((await migrate({ connection: owner, directory })).applied).toEqual([1, 2, 3, 4]);
     } finally {
       await rm(directory, { recursive: true });
     }

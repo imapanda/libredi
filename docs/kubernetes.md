@@ -284,33 +284,38 @@ Adding workers helps while they are what is slow. When PostgreSQL is, it does no
 
 ## Upgrades
 
-Read the upgrade notes of each version in between ([upgrades](upgrades.md)), back up, then:
-
-```bash
-infra/helm/image-digests.sh 1.1.0 > images.yaml     # and the chart of the same version
-helm upgrade libredi infra/helm/libredi --namespace libredi \
-  --values images.yaml --values values.yaml --wait --timeout 35m
-```
-
-The migration job comes before the services change. When the new version **adds no migration**, it finds
-nothing to apply, and the pods are replaced one by one while the others serve.
-
-When it **adds migrations** (its upgrade notes say so), the services of the version before must be
-stopped first, as on one machine: they do not all work on the newer schema. `maintenance` does it, in
-two steps, with no other tool:
+Read the upgrade notes of each version in between ([upgrades](upgrades.md)). As on one machine, the
+services stop, the database is migrated, and they start again: two versions do not run side by side
+([why](upgrades.md#why-the-services-stop)). `maintenance` does it, with no other tool:
 
 ```bash
 # 1. With the chart and the images that run: stop the api, the worker and the connectors.
 helm upgrade libredi infra/helm/libredi --namespace libredi --reuse-values --set maintenance=true --wait
-# 2. Back up, then upgrade as above, with the new chart and images: it migrates, then starts them.
+# 2. Back up (below).
+# 3. With the chart of the new version: migrate, then start everything again.
+infra/helm/image-digests.sh 1.1.0 > images.yaml
+helm upgrade libredi infra/helm/libredi --namespace libredi \
+  --values images.yaml --values values.yaml --wait --timeout 35m
 ```
 
 Meanwhile the console does not work, partners' files wait where they are, and the SFTP gateway keeps
 what it receives for the sweeper of the connectors ([files left in in](sftp-gateway.md#files-left-in-in)).
 
+Without the first step, the migration job refuses to change a database that it sees a service of the
+version before connected to. It cannot see them all: an api with nothing to do holds no connection.
+
+A change of your values, on the same version, needs none of this: the job finds nothing to apply, and
+the pods are replaced one by one while the others serve.
+
 If the job fails, `helm` stops there: the services stay as they were, running or stopped, and its logs
-are kept (`kubectl --namespace libredi logs job/libredi-migrate`). It has 30 minutes
-(`migrate.activeDeadlineSeconds`); keep `--timeout` above it.
+are kept (`kubectl --namespace libredi logs job/libredi-migrate`). The migrations are applied all or
+none, and the logs say which: as long as they say that nothing was changed, the version before can
+start again (`helm rollback libredi <revision>`, the one before `maintenance`). Two limits can stop it:
+
+- **`migrate.maxWaitSeconds`**, 60: the migrations would hold large tables for longer than that. The
+  job says how long: set it to accept that time, and upgrade again.
+- **`migrate.activeDeadlineSeconds`**, 30 minutes: the job itself. Keep it above the first one, and
+  `--timeout` above it.
 
 `helm rollback` brings back the pods of a version before, and undoes no migration: once one is applied,
 the way back is the backup ([upgrades](upgrades.md)).

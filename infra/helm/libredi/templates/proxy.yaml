@@ -1,7 +1,7 @@
 {{- /*
 The files of infra/caddy, as Compose mounts them (files/caddy holds links to them). Only the names
 of the services behind the proxy change: here, the headless Services that give the address of each
-pod, so that Caddy balances between the pods and sets aside the one that does not answer.
+pod, so that Caddy balances between the pods and passes over one that takes no connection.
 */ -}}
 {{- define "libredi.proxy.routes" -}}
 {{- $routes := .Files.Get "files/caddy/routes.caddy" -}}

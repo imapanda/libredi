@@ -11,6 +11,7 @@
 {{- end -}}
 {{- if and .Values.ingress.enabled (not .Values.ingress.tlsSecret) }}{{ fail (printf "ingress.tlsSecret is empty: tokens and files must not travel in clear, %s" $doc) }}{{ end -}}
 {{- if and .Values.sftpGateway.service.loadBalancerSourceRanges (ne .Values.sftpGateway.service.type "LoadBalancer") }}{{ fail "sftpGateway.service.loadBalancerSourceRanges needs the type LoadBalancer" }}{{ end -}}
+{{- if ge (int .Values.migrate.maxWaitSeconds) (int .Values.migrate.activeDeadlineSeconds) }}{{ fail (printf "migrate.maxWaitSeconds is not below migrate.activeDeadlineSeconds: the job would be stopped before the migrations it accepts are done, %s" $doc) }}{{ end -}}
 {{- range $name := list "api" "worker" "translator" "connectors" -}}
 {{- $scale := (index $.Values $name).autoscaling -}}
 {{- if and $scale.enabled (gt (int $scale.minReplicas) (int $scale.maxReplicas)) }}{{ fail (printf "%s.autoscaling.minReplicas is greater than maxReplicas" $name) }}{{ end -}}

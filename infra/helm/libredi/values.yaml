@@ -176,13 +176,16 @@ connectors:
     limits: { cpu: "1", memory: 256Mi }
 
 # true stops the services that use the database (api, worker, connectors) and runs no migration: the
-# first step of an upgrade that adds migrations (docs/kubernetes.md, "Upgrades").
+# first step of an upgrade (docs/kubernetes.md, "Upgrades").
 maintenance: false
 
 # The migrations, before the services of an installation or of an upgrade change.
 migrate:
   # A migration can build an index on a large table. `helm --timeout` must be longer than this.
   activeDeadlineSeconds: 1800
+  # How long the missing migrations may hold the large tables, by their own estimate: over it, the job
+  # changes nothing, and says the time to accept here (docs/upgrades.md).
+  maxWaitSeconds: 60
   resources:
     requests: { cpu: 50m, memory: 160Mi }
     limits: { cpu: 500m, memory: 512Mi }
