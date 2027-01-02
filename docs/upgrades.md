@@ -327,14 +327,25 @@ applied file recorded.
   the new schema, so a release only adds (tables, nullable columns, columns with a default,
   functions, values in data tables). Removing or renaming goes over two releases: the first stops
   using the old thing and writes both if needed, the next removes it.
-- **No long lock on a busy table.** Add a column with a constant default (instant since
-  PostgreSQL 11), not one that rewrites the table; create an index with `CREATE INDEX
-  CONCURRENTLY`, in a file of its own outside a transaction; add a constraint `NOT VALID`, then
-  `VALIDATE` it in a later step. Set `lock_timeout` in a migration that takes a strong lock.
+- **No long lock on a busy table, without saying how long.** Add a column with a constant default
+  (instant since PostgreSQL 11), not one that rewrites the table; add a constraint `NOT VALID`,
+  then `VALIDATE` it in a later migration. An index on a table that grows with the traffic is
+  built in the migration's transaction, while every write of the table waits: the upgrade stops the
+  services that take files first, and the migration says how long the index takes on 2 million
+  messages. (`CREATE INDEX CONCURRENTLY` cannot run in a transaction, and the runner has no other
+  way to apply a file.)
+- **No long wait for a lock.** Everything that uses a table waits behind a migration that waits for
+  its strong lock. The runner gives each migration 5 seconds per lock (`lock_timeout`); one that
+  times out has changed nothing and can be run again. A migration may set its own limit, which the
+  linter keeps to 10 seconds.
 - **No large backfill in a migration.** Copying or recomputing data for millions of rows is a job
   of the worker, in batches, after the migration has added what it fills.
 - **States and codes are data.** A new state of the message lifecycle, or a new environment, is a
   row in a table, not an `ALTER TYPE`, so that it is added like the rest.
+- **Linted.** The tests of `@libredi/db` read every migration with PostgreSQL's own parser and
+  refuse what breaks these rules, with what to do instead
+  ([the linter](../packages/db/README.md#the-linter)). A statement that is safe all the same says
+  why above it, for the reviewer: `-- lint: allow <rule>: <reason>`.
 - **Tested from an empty database and from the previous release.** The tests of `@libredi/db`
   apply every migration to an empty database; the [upgrade drill](#the-upgrade-drill) upgrades
   the previous release, with its data, to the pull request, in CI on every pull request that adds
