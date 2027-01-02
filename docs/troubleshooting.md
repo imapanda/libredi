@@ -45,7 +45,7 @@ registry or a document of overrides cannot be read or is not valid; 4: anything 
 | `UNEXPECTED_END_OF_FILE` | The file is cut off | Get the whole file again: a transfer stopped, or a mail client cut it |
 | `UNT_COUNT_MISMATCH`, `UNZ_COUNT_MISMATCH` | A count in the trailer is wrong | A tool of the partner counts wrongly; their hint says how to count |
 | `UNZ_REFERENCE_MISMATCH`, `UNT_REFERENCE_MISMATCH` | The trailer does not close what the header opened | The partner's software reuses or mixes references |
-| `UNKNOWN_CODE` that the partner uses on purpose | The partner adds codes of its own | Allow them in the partner's [overrides](partner-overrides.md), not in the registry. The worker does not read overrides yet ([#711](https://github.com/imapanda/libredi/issues/711)) |
+| `UNKNOWN_CODE` that the partner uses on purpose | The partner adds codes of its own | Allow them in the partner's [overrides](partner-overrides.md), not in the registry |
 | Strange characters in the output of the terminal | A value that holds control characters | They are shown as `?` on purpose, so that a file cannot act on your terminal; `--json` gives the exact value |
 
 ## `libredi test` (testing a mapping)
@@ -125,6 +125,7 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `SENDER_NOT_PARTNER`, `SENDER_AMBIGUOUS` | The sender in the file (UNB) is not an identifier of the partner it came from, or could be two partners' | *Partners*: add the identifier, with its qualifier, or give each partner its own ([details](validation-errors.md#sender_not_partner)) |
 | `TOO_MANY_SENDERS` | The interchanges of one file name more than 50 senders: it gathers the files of several companies, and gets no CONTRL | Ask for one file per company, each through its own endpoint ([details](validation-errors.md#too_many_senders)) |
 | `FLOW_NOT_CONFIGURED` | The flow cannot run as it is stored; the sentence says what it lacks | [A failed message](operations.md#a-failed-message-and-replay). `The message has no flow` cannot be replayed yet ([#680](https://github.com/imapanda/libredi/issues/680)) |
+| `MESSAGE_NOT_READ` | The partner's [rules](partner-overrides.md) in the flow make the file valid, and hide an error on something the mapping cannot see | Allow it in the rules (`maxOccurs`) rather than hide the error, or ask the partner to leave it out ([details](validation-errors.md#message_not_read)) |
 | `UNEXPECTED_MESSAGE` | The file is valid, and holds another type or directory than the flow reads (an INVOIC on the flow of the ORDERS, D.01B for D.96A) | A flow and an endpoint for that type, or ask the partner |
 | `MISSING_PARTY`, `UNEXPECTED_PARTY` | A message names no expected party, or another one ([expected parties](partner-onboarding.md#7-put-it-in-test-and-promote-it)) | Correct the list of the flow, or ask the partner which party is right |
 | `INTERCHANGE_RECEIVED_ALREADY` | The file repeats some interchanges received before, among new ones | [Interchanges received again](operations.md#interchanges-received-again) |
@@ -134,6 +135,8 @@ replay the message** from its page: the same file sent again is a `duplicate`, a
 | `DOCUMENT_NOT_EDIFACT`, `EDIFACT_NOT_WRITTEN` | Outbound: the mapping gave something that is no EDIFACT message, or the envelope of the flow cannot be written | The mapping (`libredi test`), or `envelope` in the flow. No interchange number was spent |
 | `CONTRL_REJECTED` | The partner's CONTRL rejected what was sent; the sentence says why | Fix the mapping or the envelope, then replay: the partner gets a new interchange |
 | `CONTRL_NOT_MATCHED` | A CONTRL names an interchange that was not sent, or not delivered yet | If it came before the delivery ended, replay the CONTRL; else ask the partner which interchange it means |
+| `CONTRL_MIXED` | One file holds CONTRLs and other messages: neither was processed | Ask for the CONTRLs in files of their own, and for the file again without them ([details](validation-errors.md#contrl_mixed)) |
+| `CONTRL_NOT_UNDERSTOOD` | The CONTRL does not say accepted, rejected or received of each interchange it names: none of it was applied, as it could be a rejection | Ask the partner what it means, and for a correct one ([details](validation-errors.md#contrl_not_understood)) |
 | `CONTRL_NO_PARTNER`, `CONTRL_SENDER_NOT_PARTNER`, `CONTRL_SENDER_AMBIGUOUS` | The CONTRL came through an endpoint of no partner, or its sender is not (only) that partner's | *Endpoints* or *Partners*, as for a file, then replay the CONTRL |
 | `NOT_A_CONTRL`, `EMPTY_INTERCHANGE` | Nothing in the file can be read as what it says it is | Ask the partner for the file again |
 | `TOO_MANY_MESSAGES` | More than 10,000 interchanges, groups and messages in one file | Ask for several files ([details](validation-errors.md#too_many_messages)) |

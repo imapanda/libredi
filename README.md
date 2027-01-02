@@ -26,8 +26,7 @@ In the release candidate:
   positioned errors in plain language ([validation errors](docs/validation-errors.md)). The
   directories are built on your machine from the official UN/ECE files
   ([registry generator](docs/registry-generator.md)); partner rules go in
-  [overrides](docs/partner-overrides.md), for checking files today
-  ([#711](https://github.com/imapanda/libredi/issues/711)).
+  [overrides](docs/partner-overrides.md).
 - **Mappings**: declarative JSONata files, with fixtures as tests, run in a sandbox
   ([mapping reference](docs/mapping-reference.md)), and
   [reference flows](examples/README.md) for orders in, and for order responses, despatch advices
@@ -69,8 +68,8 @@ configure. Libredi aims to be the simple, reliable one.
 
 ## Planned features
 
-- **Formats**: ANSI X12, and the partner's rules ([overrides](docs/partner-overrides.md)) applied to
-  its real files.
+- **Formats**: ANSI X12, whose envelope a package already reads and writes
+  ([x12](packages/x12/README.md)).
 - **Transports**: AS2, after v1.0.
 - **Acknowledgements**: APERAK, beside the CONTRL written and matched today.
 - **Several machines**: Kubernetes, a managed PostgreSQL, an S3 archive.

@@ -31,7 +31,8 @@ const FAMILIES: Record<string, { section: string; raised: string[] }> = {
     raised: [
       ...codes(
         sources("services/worker/src/pipeline") + read("packages/edifact/src/parties.ts"),
-        /(?:\bcode: |\bfail\(\s*)"([A-Z_]+)"/g,
+        // In place, or by a constant of its own name.
+        /(?:\bcode: |\bfail\(\s*|^const [A-Z_]+ = )"([A-Z_]+)"/gm,
       ),
       ...codes(read("services/worker/src/runtime/translator.ts"), /\?\? "([A-Z_]+)"/g),
     ],
