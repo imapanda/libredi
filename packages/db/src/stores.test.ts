@@ -1047,6 +1047,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
         expect(await repository.findById("a")).toEqual({
           ...token("a", "2026-01-01T00:00:00Z"),
           environments: ["test"],
+          assistant: false,
         });
         expect(await repository.findById("b")).toBeUndefined();
         await repository.insert(token("old", "2025-01-01T00:00:00Z"));
@@ -1070,6 +1071,19 @@ describe.skipIf(TEST_DATABASE_URL === "")("the stores of the services", () => {
       ).rejects.toThrow(/permission denied/);
       await expect(
         as("libredi_worker", (client) => client.query("SELECT * FROM api.tokens")),
+      ).rejects.toThrow(/permission denied/);
+    });
+
+    it("keeps whether a token is an assistant's, which nobody changes", async () => {
+      await as("libredi_api", async (client) => {
+        const repository = new PgTokenRepository(client);
+        await repository.insert({ ...token("robot", "2026-01-01T00:00:00Z"), assistant: true });
+        await repository.insert(token("person", "2026-01-01T00:00:00Z"));
+        expect((await repository.findById("robot"))?.assistant).toBe(true);
+        expect((await repository.findById("person"))?.assistant).toBe(false);
+      });
+      await expect(
+        as("libredi_api", (client) => client.query("UPDATE api.tokens SET assistant = false")),
       ).rejects.toThrow(/permission denied/);
     });
 

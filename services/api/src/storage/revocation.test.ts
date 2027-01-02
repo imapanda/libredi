@@ -46,6 +46,7 @@ describe.skipIf(TEST_DATABASE_URL === "")("two revocations of the last two admin
           createdAt: new Date("2026-01-01T00:00:00Z"),
           expiresAt: null,
           revokedAt: null,
+          assistant: false,
           bootstrap: false,
         });
       }
