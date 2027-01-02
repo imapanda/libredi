@@ -233,7 +233,9 @@ here. Every inbound file has a partner: the endpoint it came through names it, o
   configuration too: a larger file is then not even downloaded.
 - **429 is a wait, not a loss**: the answer says when to retry (`Retry-After`: a minute, or the
   next day UTC). The connectors keep the file, on the partner's server, in the mailbox or in the
-  SFTP gateway's `in/` folder, and send it again later.
+  SFTP gateway's `in/` folder, and send it again later. Once you raise a daily limit, restart them
+  too (`docker compose restart connectors`): they wait as long as they were told, until the next
+  day, before they ask again.
 - **413 is for good**: the connectors set the file aside, code `REFUSED`, until a person releases
   it or it changes ([files that keep failing](connectors.md#files-that-keep-failing)); the SFTP
   gateway's upload goes to `in/.rejected/`. Tell the partner, or raise the limit of the endpoint,
@@ -667,8 +669,9 @@ A message failed with **`FLOW_NOT_CONFIGURED`** found its flow unable to run: no
 version missing, no ERP format or destination endpoint, a draft in production. The message says
 which. Fix the flow (import it again in test, then promote it), then replay the message: retrying
 the job would find the same flow. A message that had no flow, because its file came before the flow
-or while it was disabled, is replayed with the one that handles it now. When the partner has several
-and none takes the files of the endpoint, the replay asks which one.
+or while it was disabled, is replayed with the one that handles it now. When several could (two on
+the endpoint, or the partner's when none takes the files of the endpoint), the replay asks which
+one.
 
 ## Interchanges received again
 

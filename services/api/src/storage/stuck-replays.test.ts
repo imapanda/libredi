@@ -118,6 +118,9 @@ describe.skipIf(TEST_DATABASE_URL === "")("a replay, on PostgreSQL", () => {
       state: "received",
       versions: null,
     });
+    const stopped = await receive(supplier, "UNB+STOPPED'");
+    await failed(stopped, "PROCESSING_STOPPED");
+    expect((await replay(stopped)).status).toBe(201);
     const order = await receive(supplier, "UNB+ORDER'");
     await failed(order, "FLOW_NOT_CONFIGURED");
     await expect(
@@ -149,6 +152,14 @@ describe.skipIf(TEST_DATABASE_URL === "")("a replay, on PostgreSQL", () => {
     expect(made.status, JSON.stringify(made.body)).toBe(201);
     expect(made.body).toMatchObject({ state: "received", duplicateOf: null, replayOf: reused });
     expect((await row(made.body.id)).flow).toBe(shopFlow);
+    // The first message, which a mapping fails after that, does not go after its copy either.
+    await failed(original, "MAPPING_FAILED");
+    expect((await replay(original)).body).toMatchObject({
+      code: "WOULD_DELIVER_AGAIN",
+      detail: expect.stringContaining(
+        `Message ${made.body.id}, whose interchanges have the same references, is received`,
+      ),
+    });
     // On its way: it is not sent beside its replay without a word either.
     expect((await replay(reused, { newOrders: true })).body.code).toBe("WOULD_DELIVER_AGAIN");
   });

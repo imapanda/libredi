@@ -14,6 +14,7 @@
 SET LOCAL ROLE libredi_owner;
 SET LOCAL lock_timeout = '5s';
 
+-- lint: allow contract-step: made again below; the calls of the release before find it, by its defaults
 DROP FUNCTION api.replay_message(uuid, text, text, bigint[], text, text);
 CREATE FUNCTION api.replay_message(
   p_message_id uuid,
@@ -95,8 +96,10 @@ BEGIN
         p_flow_id, p_message_id
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
-    -- An acknowledgement (CONTRL) is read without a flow. Nothing else is.
-    IF message.direction <> 'inbound' OR NOT coalesce(message.error->>'code', '') ^@ 'CONTRL_' THEN
+    -- An acknowledgement (CONTRL) is read without a flow, and a file that the worker gave up
+    -- before it read it may be one. Nothing else is.
+    IF message.direction <> 'inbound' OR NOT (coalesce(message.error->>'code', '') ^@ 'CONTRL_'
+      OR coalesce(message.error->>'code', '') IN ('PROCESSING_STOPPED', 'TOO_MANY_SENDERS')) THEN
       RAISE EXCEPTION 'message % has no flow: name the one that handles it', p_message_id
         USING ERRCODE = 'invalid_parameter_value';
     END IF;
