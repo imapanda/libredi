@@ -18,4 +18,6 @@ await runService({
   createServer: () => createServer(app),
   onShutdown: () => app.drain(),
   onClose: () => app.close(),
+  // Its own (server.ts): it looks at the archive and at the workers.
+  readiness: false,
 });

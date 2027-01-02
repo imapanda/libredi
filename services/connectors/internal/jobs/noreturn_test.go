@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/imapanda/libredi/services/connectors/internal/commit"
 	"github.com/imapanda/libredi/services/connectors/internal/retry"
 )
 
@@ -327,6 +328,47 @@ func TestNoReturnIsRefusedWhenTheJobIsLost(t *testing.T) {
 	}
 	if err := NoReturn(t.Context()); err != nil {
 		t.Fatalf("outside a consumer: %v", err)
+	}
+}
+
+// A job past NoReturn has CommitGrace to hear its answer once the grace of the stop is over: the mail
+// server that takes two seconds to say that it has the mail does not cost a person a question.
+func TestStopWaitsForTheAnswerOfAJobPastNoReturn(t *testing.T) {
+	q := &Memory{}
+	send(t, q, `{}`)
+	var got outcomes
+	past, answer := make(chan struct{}), make(chan struct{})
+	c := consumer(t, q, func(ctx context.Context, _ ClaimedJob, _ JobContext) error {
+		if err := NoReturn(ctx); err != nil {
+			return err
+		}
+		close(past)
+		select {
+		case <-answer:
+			return nil
+		case <-ctx.Done():
+			return retry.Permanent(errUnknown)
+		}
+	}, got.option)
+	c.Start()
+	<-past
+	stopped := make(chan StopReport)
+	go func() { stopped <- c.Stop(time.Millisecond) }()
+	// It answers once the grace is over: Stop has closed the steps, and waits.
+	for closed := false; !closed; time.Sleep(time.Millisecond) {
+		c.mu.Lock()
+		for r := range c.running {
+			_, err := commit.Begin(commit.With(t.Context(), &r.steps))
+			closed = errors.Is(err, commit.ErrStopping)
+		}
+		c.mu.Unlock()
+	}
+	close(answer)
+	if report := <-stopped; report != (StopReport{Finished: 1}) {
+		t.Fatalf("stop: %+v, want the job finished", report)
+	}
+	if errs := got.all(); len(errs) != 1 || errs[0] != nil || len(q.Dead("deliver")) != 0 {
+		t.Fatalf("results %v, want the job done", errs)
 	}
 }
 

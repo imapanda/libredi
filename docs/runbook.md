@@ -108,7 +108,8 @@ needs someone now, even at night; `warning` the same day.
 - **Confirm**: `docker compose ps <dependency>` and its logs: stopped, restarting (`OOMKilled` in
   `docker inspect`), or too busy to answer.
 - **Do**: start it again, give it more memory, or add replicas
-  (`docker compose up --detach --scale translator=2`).
+  (`docker compose up --detach --scale translator=2`). When it is the `api`, look first at what it
+  needs: [the database](operations.md#is-my-install-healthy).
 - **Resolved when**: a call has worked, or nothing has needed it for 10 minutes.
 
 ### LibrediDeadLetters
