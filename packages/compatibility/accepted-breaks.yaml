@@ -89,3 +89,25 @@ accepted:
       A file cut between two segments, or with a segment out of its place, would lose its end or
       that segment without a word if its error could be turned off (#836).
     note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: response MappingVersion.document: is no longer given"
+    why: >-
+      A document holds its fixtures and can take 5 MiB, and a list gave them all at once. The list
+      now gives the versions alone, 50 a page, and a document is read on its own (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - 'contracts/openapi/api.yaml: GET /usage: query parameter from: format none becomes "date"'
+      - 'contracts/openapi/api.yaml: GET /usage: query parameter to: format none becomes "date"'
+    why: >-
+      A day that does not exist, such as 30 February, was taken for another one, and the figures
+      were of that one. It is refused now (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1
+
+  - breaks:
+      - "contracts/openapi/api.yaml: POST /environments/{environment}/flows/{id}/promotion: request body: is now required"
+    why: >-
+      A promotion is the one that a person read: the request names the report it read, and nothing
+      is promoted when the flow changed since (#1006).
+    note: docs/upgrades.md#contracts-changed-since-100-rc1

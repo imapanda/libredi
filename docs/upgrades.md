@@ -530,8 +530,8 @@ upgrade with Libredi, so every contract is read by the version before and after 
 ### Contracts changed since 1.0.0-rc.1
 
 A script, a dashboard, a flow or a configuration written for 1.0.0-rc.1 works as it is with this
-version, except for what follows, for the [senders](#running-an-upgrade) that the checks before an
-upgrade list, and for the [padded numbers](#numbers-read-from-edifact-534) below. The
+version, except for what follows, for the changes that [running an upgrade](#running-an-upgrade)
+lists, and for the [padded numbers](#numbers-read-from-edifact-534) below. The
 [compatibility tests](../packages/compatibility/README.md) compare the contracts with that release
 and run its example flows: a pull request that breaks something they see fails until it is added
 here. What they do not see (a limit, a default of SFTPGo) is added by hand.
@@ -553,6 +553,9 @@ here. What they do not see (a limit, a default of SFTPGo) is added by hand.
 | `deliver.concurrency` of the connectors' configuration is at most 16: they refuse to start with more | Write 16 or less, and add replicas to deliver more at once |
 | In a mapping, `$toMillis` fails on a date that does not exist, such as 31 February, which it moved to another day ([#538](https://github.com/imapanda/libredi/issues/538)) | Nothing, unless a partner sends such dates: its message now fails, with the date in the error, instead of carrying a wrong one |
 | An overrides file can no longer lower the severity of `MISSING_ENVELOPE_SEGMENT` nor of `UNEXPECTED_SEGMENT`, which hid that a part of a file was lost | Remove these lines from the overrides files that have them, before the upgrade |
+| `GET /mappings/{id}/versions` gives the versions without their documents, 50 a page | Read a document with `GET /mappings/{id}/versions/{version}`, and follow `nextCursor` for the next page |
+| `GET /usage` refuses a day that does not exist, such as `2027-02-30` | Give the last day of the month |
+| A promotion (`POST .../flows/{id}/promotion`) names the report that was read: `{"reviewed": "<digest>"}` | Ask for the report first (`POST .../promotion/check`) and send back its `digest`; the console does |
 | `LIBREDI_MASTER_KEYS` is replaced by `LIBREDI_SEAL_PRIVATE_KEYS` (the connectors) and `LIBREDI_SEAL_PUBLIC_KEY` (the api) | `scripts/init-env.sh` adds both. Then store the secrets of the endpoints again ([the sealing keys](operations.md#the-sealing-keys-of-the-secrets)) |
 | The metric `libredi_acknowledgements_overdue`, which the shipped alert read and no service wrote, is gone | In your own alerts, read `libredi_acknowledgement_oldest_wait_seconds` |
 | The fixtures of a mapping must be valid canonical documents to promote it ([#537](https://github.com/imapanda/libredi/issues/537)); two of `examples/flows/csv-to-desadv` were not | A mapping already promoted keeps running. Run `libredi test` on your mapping files and complete the fixtures it names |
