@@ -160,6 +160,7 @@ was, its file name included: after a change of the flow or of its ERP format, re
 | `UNKNOWN_ENDPOINT`, `WRONG_ENVIRONMENT` | `connectors.json` has no endpoint of that name, or only one of the other environment | Add the endpoint, with the `environment` of the message, and restart the connectors |
 | `DESTINATION_FORBIDDEN` | The address is inside your network | `egress.allow`, if it is meant ([connectors](connectors.md)) |
 | `FILE_UNAVAILABLE` | The file is missing from the archive, or damaged | [Get it out of a backup](day-2.md#one-file-out-of-a-backup), and find out why: the disk, or a folder restored by hand |
+| `ARCHIVE_UNAVAILABLE` | The archive did not answer, at any attempt: the file is not known to be lost | The disk or the store of the archive; then send the delivery again |
 | `NOT_TEXT` | A mail endpoint that sends the file as its text got a file that is no UTF-8 text, or too large | Send it as an attachment |
 | `WORKER_STOPPED` | The delivery stopped its service at every attempt | The connectors' log and memory, then an issue: this is a bug |
 | `INVALID_JOB` | The job breaks its contract: services of two versions, or a file name that partners' systems do not keep (`: * ? " < > \|`, a space at the end, more than 200 bytes) | One version for every service; or another file name in the ERP format, and replay |
