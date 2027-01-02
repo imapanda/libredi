@@ -4,7 +4,6 @@ import { openapi } from "@libredi/contracts/openapi";
 import { errorDetails, errorFields } from "@libredi/service-kit";
 import Fastify, {
   type FastifyInstance,
-  type FastifyRequest,
   type FastifyServerOptions,
   type RouteOptions,
 } from "fastify";
@@ -29,10 +28,11 @@ import {
   type ApiLimits,
   DEFAULT_LIMITS,
   registerRouteTimeouts,
+  registerServiceLimit,
   registerTokenRateLimit,
 } from "./limits.ts";
 import { IntakeService, type ReplayPolicy } from "./messages/intake.ts";
-import { fromInside, registerMessageRoutes } from "./messages/routes.ts";
+import { registerMessageRoutes } from "./messages/routes.ts";
 import { registerProblemHandlers, sendProblem } from "./problem.ts";
 import { type ReadinessCheck, runChecks } from "./readiness.ts";
 import { EMPTY_LIBRARY } from "./samples/library.ts";
@@ -286,22 +286,20 @@ function v1Routes(
         });
       }
     });
-    // A service of the deployment speaks for every partner: the limit of one client would be that of
-    // all of them together, and one that sends many files would leave none to the others.
-    const most = (client: number) => (request: FastifyRequest) =>
-      request.routeOptions.config.service === true && fromInside(request)
-        ? limits.serviceRequestsPerMinute
-        : client;
+    registerServiceLimit(scope, limits.serviceRequestsPerMinute);
     // Before authentication, so that failed attempts count too.
     scope.addHook(
       "onRequest",
-      scope.rateLimit({ max: most(limits.requestsPerMinute), timeWindow: 60_000 }),
+      scope.rateLimit({
+        max: (request) => request.servicePerMinute || limits.requestsPerMinute,
+        timeWindow: 60_000,
+      }),
     );
     registerRouteTimeouts(scope, limits.routeTimeoutMs);
     try {
       registerAuth(scope, tokens);
       // After authentication: only a token that exists counts against its own limit.
-      registerTokenRateLimit(scope, most(limits.requestsPerMinutePerToken));
+      registerTokenRateLimit(scope, limits.requestsPerMinutePerToken);
       registerMcpAudit(scope, audit);
       registerAuthRoutes(scope, tokens, audit);
       extra?.(scope);

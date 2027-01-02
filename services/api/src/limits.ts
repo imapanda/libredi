@@ -1,22 +1,23 @@
 // The type of `createRateLimit`, for whoever compiles this file without app.ts.
 import type {} from "@fastify/rate-limit";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { fromInside } from "./messages/routes.ts";
 import { sendProblem } from "./problem.ts";
 
 declare module "fastify" {
+  interface FastifyRequest {
+    /** The requests a minute of a service of the deployment, on its route; 0 for anyone else. */
+    servicePerMinute: number;
+  }
   interface FastifyContextConfig {
+    /** The route of a service of the deployment (registerServiceLimit). */
+    service?: boolean;
     /**
      * Most milliseconds the route may take to answer once the request is received (body
      * included), instead of the api's default (`ApiLimits.routeTimeoutMs`). Past it the caller
      * gets 503; receiving the request is bounded by `requestTimeoutMs` instead.
      */
     timeoutMs?: number;
-    /**
-     * The route of a service of the deployment, which speaks for every partner with one address and
-     * one token: from the private network, `ApiLimits.serviceRequestsPerMinute` counts its requests,
-     * not the limits of one client.
-     */
-    service?: boolean;
   }
 }
 
@@ -178,17 +179,29 @@ function timedOut(request: FastifyRequest, reply: FastifyReply, ms: number): voi
 }
 
 /**
+ * A service of the deployment speaks for every partner, with one address and one token: the limits
+ * of one client would be those of all the partners together, and one that sends many files would
+ * leave none to the others. On its route (`config.service`), from the private network, it has a
+ * limit of its own, which the limits by address and by token read. Registered before them.
+ */
+export function registerServiceLimit(scope: FastifyInstance, perMinute: number): void {
+  scope.decorateRequest("servicePerMinute", 0);
+  scope.addHook("onRequest", async (request) => {
+    if (request.routeOptions.config.service === true && fromInside(request)) {
+      request.servicePerMinute = perMinute;
+    }
+  });
+}
+
+/**
  * Limits the requests of each token, whichever addresses they come from, so that a token used
  * from many places cannot flood the api. Keyed on the token the authentication found, never on a
  * header: a made-up token is refused before it can count. Registered after the authentication.
  */
-export function registerTokenRateLimit(
-  scope: FastifyInstance,
-  perMinute: (request: FastifyRequest) => number,
-): void {
+export function registerTokenRateLimit(scope: FastifyInstance, client: number): void {
   // A limiter of its own: the plugin's hooks run one limiter per request, the per-address one.
   const limit = scope.createRateLimit({
-    max: (request) => perMinute(request),
+    max: (request) => request.servicePerMinute || client,
     timeWindow: 60_000,
     keyGenerator: (request) => `token:${request.token?.id ?? ""}`,
   });
@@ -196,9 +209,10 @@ export function registerTokenRateLimit(
     if (request.token === null) return;
     const result = await limit(request);
     if (result.isAllowed || !result.isExceeded) return;
+    const perMinute = request.servicePerMinute || client;
     reply.header("retry-after", String(result.ttlInSeconds));
     return sendProblem(request, reply, 429, {
-      detail: `A token may make ${perMinute(request)} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
+      detail: `A token may make ${perMinute} requests a minute. Retry in ${result.ttlInSeconds} seconds.`,
     });
   });
 }

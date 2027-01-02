@@ -1108,6 +1108,8 @@ export class PgIntakeUnitOfWork implements IntakeUnitOfWork {
 }
 
 export interface PostgresStorage {
+  /** What PostgreSQL has left for the services. */
+  room(): Promise<ConnectionRoom>;
   readonly tokens: TokenRepository;
   readonly messages: MessageRepository;
   readonly duplicates: DuplicateCheck;
@@ -1125,8 +1127,6 @@ export interface PostgresStorage {
   readonly figures: MessageFiguresSource;
   readonly alertSettings: AlertSettingsRepository;
   readonly alertTests: AlertOutbox;
-  /** What PostgreSQL has left for the services. */
-  room(): Promise<ConnectionRoom>;
   close(): Promise<void>;
 }
 
@@ -1173,6 +1173,7 @@ export async function postgresStorage(
     client.on("error", () => {});
   });
   return {
+    room: () => connectionRoom(pool),
     tokens: new PgTokens(pool),
     messages: new PgMessageRepository(pool),
     duplicates: new PgDuplicateCheck(pool),
@@ -1189,7 +1190,6 @@ export async function postgresStorage(
     alertSettings: new PgAlertSettingsRepository(pool),
     alertTests: new PgAlertOutbox(pool),
     archive: await FilesystemArchive.open(archiveDir),
-    room: () => connectionRoom(pool),
     close: () => pool.end(),
   };
 }
